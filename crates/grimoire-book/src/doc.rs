@@ -13,7 +13,7 @@
 use crate::fresh_id;
 use crate::ids::{Edit, edits, follow, spans};
 use crate::working::details;
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, bail};
 use grimoire_core::typst_text::turn;
 use loro::{
     Container, ContainerTrait, ExpandType, ExportMode, LoroDoc, LoroMap, LoroText, LoroValue,
@@ -631,6 +631,11 @@ impl Book {
             .into_iter()
             .map(|s| details(&state, s).file.to_lowercase())
             .collect();
+        let mut files: HashMap<_, _> = here
+            .iter()
+            .map(|scene| (scene.as_str(), details(&state, scene).file))
+            .collect();
+        let mut described = Vec::new();
         for scene in come {
             let mut scene_details = details(&state, scene);
             let stem = scene_details.file.trim_end_matches(".md").to_string();
@@ -639,17 +644,27 @@ impl Book {
                 n += 1;
                 scene_details.file = format!("{stem}-{n}.md");
             }
+            files.insert(scene, scene_details.file.clone());
             if !elsewhere.contains(scene) {
-                self.describe(scene, &scene_details)?;
+                described.push((scene.clone(), scene_details));
                 continue;
             }
             let own = fresh_id();
-            self.describe(&own, &scene_details)?;
+            described.push((own.clone(), scene_details));
             let lines = words.split('\n').map(|line| match scene_in(line) {
                 Some(there) if there == scene => format!("#scene(\"{own}\")"),
                 _ => line.to_string(),
             });
             words = lines.collect::<Vec<_>>().join("\n");
+        }
+        if !new
+            .windows(2)
+            .all(|pair| files[pair[0].as_str()] < files[pair[1].as_str()])
+        {
+            bail!("The scene order would change. Add or move the scenes in the outline first.");
+        }
+        for (scene, details) in described {
+            self.describe(&scene, &details)?;
         }
         Ok(words)
     }

@@ -117,6 +117,13 @@ pub fn forget(root: &Path) -> Result<()> {
     if sessions::store(root) == Store::InBook {
         bail!("the project has a Git history of its own, in its .git folder");
     }
+    forget_outside(root)
+}
+
+/// Clear only the local WrOS timeline. A writer's own Git folder is untouched.
+/// A Forget that already began must clear its timeline even if that folder appeared since.
+pub fn forget_outside(root: &Path) -> Result<()> {
+    let root = &std::path::absolute(root)?;
     let Some(repo) = sessions::outside_dir(root) else {
         return Ok(());
     };

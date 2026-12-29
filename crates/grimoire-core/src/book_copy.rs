@@ -28,6 +28,19 @@ pub struct MergeReport {
 /// Keep a folder under the project open while reading it. Descend from
 /// each checked descriptor so swapping a parent cannot redirect the read.
 pub fn project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, PathBuf)> {
+    open_project_folder(root, relative, false)
+}
+
+/// Make missing folders from their open parents, then hold the final folder.
+pub fn create_project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, PathBuf)> {
+    open_project_folder(root, relative, true)
+}
+
+fn open_project_folder(
+    root: &Path,
+    relative: &Path,
+    create: bool,
+) -> io::Result<(fs::File, PathBuf)> {
     #[cfg(target_os = "linux")]
     {
         use std::os::fd::AsRawFd;
@@ -44,7 +57,18 @@ pub fn project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, Pat
             let std::path::Component::Normal(name) = part else {
                 return Err(io::ErrorKind::InvalidInput.into());
             };
-            dir = open(&pinned(&dir).join(name))?;
+            let child = pinned(&dir).join(name);
+            dir = match open(&child) {
+                Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                    match fs::create_dir(&child) {
+                        Ok(()) => crate::atomic::sync_parent(&child),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e),
+                    }
+                    open(&child)?
+                }
+                result => result?,
+            };
         }
         let path = pinned(&dir);
         Ok((dir, path))
@@ -52,8 +76,27 @@ pub fn project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, Pat
     #[cfg(not(target_os = "linux"))]
     {
         let path = root.join(relative);
+        if create {
+            fs::create_dir_all(&path)?;
+        }
         Ok((fs::File::open(&path)?, path))
     }
+}
+
+/// Open or create a project lock without following an existing link.
+pub fn open_project_lock(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
 }
 
 /// Copy into a hidden sibling, check every file, then publish the finished book.

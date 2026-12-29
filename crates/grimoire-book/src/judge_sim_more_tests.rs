@@ -317,7 +317,8 @@ fn cuts() -> Shape {
 fn shared_words_survive_cuts() {
     for seed in [10714408, 38343799] {
         let k = cuts();
-        check_replay(play(k, &script(k, seed), seed), seed);
+        let acts = script(k, seed);
+        check_replay(seed, || play(k, &acts, seed));
     }
 }
 
@@ -365,6 +366,7 @@ fn scripts() -> Shape {
 fn shared_words_survive_scripts() {
     for seed in [16178518, 22790883, 28278750] {
         let k = scripts();
-        check_replay(play(k, &script(k, seed), seed), seed);
+        let acts = script(k, seed);
+        check_replay(seed, || play(k, &acts, seed));
     }
 }

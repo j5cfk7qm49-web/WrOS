@@ -108,6 +108,8 @@ in the new format with its history, and all of Commonplace with its books, PDFs 
 Turn it on in *Settings › Backups and accounts › Backups*: choose *Keep a complete copy of
 everything on Google Drive*. It starts only after you say yes there.
 
+WrOS needs the laptop's saved ID to keep adding to its copies. If the ID file can't be read, WrOS stops and reports the problem.
+
 **The complete copy isn't encrypted.** Anyone who can open your Google account can read it. For a
 copy that only you can read, use the encrypted backups above. It also takes as much room on Drive
 as your files take here. The page says how much that is before you say yes.

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// One file of prose.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -78,6 +78,7 @@ const SOURCES: u64 = 4 * 1024 * 1024;
 /// Reads the folder again and again, and only the files that changed.
 #[derive(Default)]
 pub struct Reader {
+    root: PathBuf,
     known: HashMap<String, (sync::Stat, Page)>,
 }
 
@@ -125,6 +126,11 @@ pub(crate) fn mark_of(bytes: &[u8]) -> String {
 impl Reader {
     /// What the project's folder holds now.
     pub fn read(&mut self, root: &Path) -> Result<Working> {
+        let absolute = std::path::absolute(root)?;
+        if self.root != absolute {
+            self.known.clear();
+            self.root = absolute;
+        }
         let mut out = Working::default();
         self.chapters(root, "manuscript", &mut out)?;
         for dir in PAGES {

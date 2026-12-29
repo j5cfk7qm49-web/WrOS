@@ -32,6 +32,7 @@ fn go(old: &Path) -> Result<PathBuf> {
 fn moved(old: &Path, new: &Path, project: &str, trying: bool) -> Moved {
     let line = serde_json::json!({
         "old": old,
+        "source": source_directory(old),
         "new": new,
         "hidden": hidden_for(new),
         "project": project,

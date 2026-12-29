@@ -26,6 +26,8 @@ struct Moved {
     /// The old project's own ID, if it has one: its folder may be renamed.
     #[serde(default)]
     id: Option<String>,
+    #[serde(default)]
+    source: Option<SourceDirectory>,
     new: PathBuf,
     /// Written before anything is made. The power can go at any moment, so then
     /// only the new folder itself says whether it appeared.
@@ -36,18 +38,51 @@ struct Moved {
     hidden: Option<PathBuf>,
     #[serde(default)]
     token: Option<String>,
+    #[serde(default)]
+    staging: Option<SourceDirectory>,
     /// The ID of the new project, once it has one. Another project may get the
     /// folder's name first.
     #[serde(default)]
     project: Option<String>,
 }
 
+/// A local folder keeps this identity if it is renamed on the same drive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct SourceDirectory {
+    device: u64,
+    inode: u64,
+    born: Option<std::time::SystemTime>,
+}
+
+fn source_directory(old: &Path) -> Option<SourceDirectory> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = fs::symlink_metadata(old).ok()?;
+        if !meta.is_dir() {
+            return None;
+        }
+        Some(SourceDirectory {
+            device: meta.dev(),
+            inode: meta.ino(),
+            born: meta.created().ok(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = old;
+        None
+    }
+}
+
 impl Moved {
     fn same_source(&self, old: &Path, id: Option<&str>) -> bool {
-        match (self.id.as_deref(), id) {
-            (Some(a), Some(b)) => a == b,
-            (Some(_), None) => false,
-            _ => self.old == old,
+        match self.id.as_deref() {
+            Some(known) => id == Some(known),
+            None => match &self.source {
+                Some(source) => source_directory(old).as_ref() == Some(source),
+                None => !cfg!(unix) && self.old == old,
+            },
         }
     }
 
@@ -57,19 +92,40 @@ impl Moved {
             && self.same_source(old, projects_shelf::project_id_of(old).as_deref())
     }
 
-    fn clear_staging(&self) {
-        let Some(path) = &self.hidden else { return };
-        if path.is_symlink() {
-            return;
+    fn clear_staging(&self) -> Result<()> {
+        let Some(path) = &self.hidden else {
+            return Ok(());
+        };
+        let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        let clearing = || {
+            format!(
+                "The unfinished copy in {} could not be cleared.",
+                path.display()
+            )
+        };
+        match path.symlink_metadata() {
+            Ok(meta) if !meta.is_dir() => return Ok(()),
+            Err(e) if missing(&e) => return Ok(()),
+            found => {
+                found.with_context(clearing)?;
+            }
         }
-        let marked = self.token.as_ref().is_some_and(|token| {
-            path.join(format!("{MARKER}-{token}"))
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file())
-        });
-        if marked || self.project.is_some() && project_of(path) == self.project {
-            let _ = fs::remove_dir_all(path);
+        let ours = if let Some(staging) = &self.staging {
+            source_directory(path).as_ref() == Some(staging)
+        } else if let Some(token) = &self.token {
+            match path.join(format!("{MARKER}-{token}")).symlink_metadata() {
+                Ok(meta) => meta.is_file(),
+                Err(e) if missing(&e) => false,
+                Err(e) => return Err(e).with_context(clearing),
+            }
+        } else {
+            // An older attempt had no wrapper.
+            self.project.is_some() && project_of(path) == self.project
+        };
+        if ours {
+            fs::remove_dir_all(path).with_context(clearing)?;
         }
+        Ok(())
     }
 
     fn happened(&self) -> bool {
@@ -176,6 +232,13 @@ pub fn unsettled(p: &Project) -> Result<Vec<Unsettled>> {
     Ok(out)
 }
 
+fn require_settled(project: &Project) -> Result<()> {
+    if let Some(first) = unsettled(project)?.into_iter().next() {
+        bail!("Settle this before moving: {} {}", first.what, first.why);
+    }
+    Ok(())
+}
+
 /// Where the new project goes: beside the old one.
 pub fn place_for(old: &Path) -> Result<PathBuf> {
     let (dir, name) = (old.parent(), old.file_name());
@@ -207,18 +270,25 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     if is_there(old) {
         bail!("this project is in the new format already");
     }
+    if had_one(old) {
+        bail!("This project already used the new format. Its project file is missing.");
+    }
     if let Some(new) = moved_to(old) {
         bail!("this project was moved already, to {}", new.display());
     }
+    let project = Project::load(old)?;
+    require_settled(&project)?;
     // A pending name alone could belong to somebody else.
     let before = list()?.1.into_iter().filter(|m| m.is_a_try_at(old));
     for pending in before {
-        pending.clear_staging();
+        pending.clear_staging()?;
     }
     let new = place_for(old)?;
     let mut moved = Moved {
         old: old.clone(),
         id: projects_shelf::project_id_of(old),
+        source: source_directory(old),
+        staging: None,
         hidden: Some(hidden_for(&new)),
         token: Some(crate::fresh_id()),
         new,
@@ -227,13 +297,16 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     };
     remember(&moved)?;
     if let Err(e) = make(&mut moved, stop, step) {
-        moved.clear_staging();
-        let _ = give_up(&moved);
+        moved.clear_staging()?;
+        give_up(&moved)?;
         return Err(e);
     }
     moved.trying = false;
-    moved.hidden = None;
-    moved.token = None;
+    if moved.clear_staging().is_ok() {
+        moved.hidden = None;
+        moved.token = None;
+        moved.staging = None;
+    }
     // It's there now, and the list says so already. The old folder's note is
     // for other computers, and it may be a folder nobody can write in.
     let _ = remember(&moved);
@@ -252,10 +325,15 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     let token = moved.token.as_deref().context("missing conversion ID")?;
     let marker = hidden.join(format!("{MARKER}-{token}"));
     File::create_new(&marker)?;
+    moved.staging = source_directory(&hidden);
+    // A failed cleanup may remove the marker before something else stops it.
+    remember(moved)?;
     let project = hidden.join("project");
     let at = project.as_path();
     let old = &moved.old.clone();
     let files = book_copy::ConversionFiles::read(old, stop)?;
+    // Anything that gets saved from here is caught by the inventory recheck.
+    require_settled(&Project::load(old)?)?;
     book_copy::copy_book_without_sync_identity(old, at, stop, &mut |p| {
         step(Step::Copying { files: p.files });
     })?;
@@ -286,7 +364,6 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     // appears can't lead to a second one.
     remember(moved)?;
     book_copy::rename_new(at, &moved.new)?;
-    moved.clear_staging();
     atomic::sync_parent(&moved.new);
     Ok(())
 }

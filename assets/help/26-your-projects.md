@@ -33,15 +33,15 @@ If emphasis is nested too deeply, WrOS keeps the paragraph as written in `#md`. 
 
 A Typst comment can mention `#scene(` without starting a scene. Keep the scene lines in their original order. To move scenes, use the outline. Words added after the opening commands on the first line come in with the rest. Keep the plain copies in the project folder. WrOS stops if a link leads elsewhere.
 
-The last scene keeps its final line breaks. If you save a scene while WrOS is taking in a plain copy, the new save stays. Check both versions before you try again.
+The last scene keeps its final line breaks. If you rename a chapter or note, its edited copy still waits for your choice. Add or move scenes in the outline first if their order would change when WrOS takes in a copy. If you save a scene while WrOS is taking in a plain copy, the new save stays. Check both versions before you try again.
 
-A scene you copy into another chapter's copy becomes a new scene there, with a number after its name if that name is taken. One scene can't be in the same copy twice: WrOS says so and leaves everything as it is, until you take one of the two out. If another program saves in a copy at the very moment WrOS writes it, your version stays and WrOS asks about it. Its own is beside yours, with your laptop's name and the date.
+A scene you copy into another chapter's copy gets its own file. If the name is taken, WrOS adds a number. If the new name would put the scene in the wrong place, WrOS keeps the copy for you to check. One scene can't be in the same copy twice: WrOS says so and leaves everything as it is, until you take one of the two out. If another program saves in a copy at the very moment WrOS writes it, your version stays and WrOS asks about it. Its own is beside yours, with your laptop's name and the date.
 
 ## Moving an older project to the new format
 
 A project from RC36 or earlier has no book file. You can go on writing in it as before. To move it, open *Project › This project › Where this project is kept…* and press `n`.
 
-WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so does the scene history. Before it opens, WrOS checks the words and attachments against the old project. Wait for the move to finish before saving or syncing in another window. If anything differs, it stops and changes nothing. Press `Esc` to ask WrOS to stop. If the move has already finished, WrOS opens the new project.
+WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so does the scene history. Before it opens, WrOS checks the words and attachments against the old project. Wait for the move to finish before saving or syncing in another window. If anything differs, it stops and changes nothing. Press `Esc` to ask WrOS to stop. If the move has already finished, WrOS opens the new project. If an unfinished copy can't be cleared, WrOS names the folder and waits to try again.
 
 A few things to know first:
 

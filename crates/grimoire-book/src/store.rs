@@ -29,6 +29,7 @@ use crate::working::{
 use crate::{Kind, Taken};
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
+use grimoire_core::book_copy::{create_project_folder, project_folder};
 use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
 use loro::VersionVector;
 use serde::{Deserialize, Serialize};
@@ -69,6 +70,20 @@ struct Seen {
     working: BTreeMap<String, String>,
     /// The plain copies.
     copies: BTreeMap<String, String>,
+    /// The text a copy came from, including edited copies at a former path.
+    #[serde(default)]
+    copy_texts: BTreeMap<String, String>,
+}
+
+impl Seen {
+    fn keep_copy(&mut self, before: &Seen, at: &str) {
+        if let Some(mark) = before.copies.get(at) {
+            self.copies.insert(at.to_string(), mark.clone());
+        }
+        if let Some(text) = before.copy_texts.get(at) {
+            self.copy_texts.insert(at.to_string(), text.clone());
+        }
+    }
 }
 
 /// A change from elsewhere on its way into the folder: for each file, a mark of
@@ -113,14 +128,24 @@ pub struct Store {
     seen: Seen,
     /// Something that went wrong with the file and was put right.
     pub notice: Option<String>,
+    storage: Storage,
+}
+
+struct Storage {
+    path: PathBuf,
+    _directory: File,
     _lock: Alone,
 }
 
 /// Is there a book file in this project? One that can't be looked at just now
 /// counts: without it, a new one would be made in its place.
 pub fn is_there(root: &Path) -> bool {
+    is_there_at(&root.join(DIR))
+}
+
+fn is_there_at(dir: &Path) -> bool {
     [BOOK, BEFORE].into_iter().any(|name| {
-        let there = root.join(DIR).join(name).try_exists();
+        let there = dir.join(name).try_exists();
         there.unwrap_or_else(|e| e.kind() != ErrorKind::NotADirectory)
     })
 }
@@ -216,8 +241,8 @@ fn has_newer(mut changes: &[u8]) -> bool {
 }
 
 /// The changes that were saved after the book, unless a newer WrOS wrote one.
-fn changes_of(root: &Path) -> Result<Vec<u8>> {
-    let changes = bytes_at(&root.join(DIR).join(CHANGES)).context(SHUT)?;
+fn changes_of(dir: &Path) -> Result<Vec<u8>> {
+    let changes = bytes_at(&dir.join(CHANGES)).context(SHUT)?;
     let changes = changes.unwrap_or_default();
     if has_newer(&changes) {
         return Err(Newer).context(SHUT);
@@ -229,15 +254,15 @@ impl Store {
     /// Make the book file of a project that has none, from its folder.
     pub fn create(root: &Path) -> Result<Store> {
         // Two windows may both want to: whoever comes second finds the book.
-        let lock = lock(root)?;
-        if is_there(root) {
+        let storage = lock(root)?;
+        if is_there_at(&storage.path) {
             bail!("this project has a book file already");
         }
-        changes_of(root)?;
-        Store::from_folder(root, lock)
+        changes_of(&storage.path)?;
+        Store::from_folder(root, storage)
     }
 
-    fn from_folder(root: &Path, lock: Alone) -> Result<Store> {
+    fn from_folder(root: &Path, storage: Storage) -> Result<Store> {
         let mut out = Store {
             root: root.to_path_buf(),
             book: Book::new(),
@@ -246,7 +271,7 @@ impl Store {
             begins: VersionVector::new(),
             seen: Seen::default(),
             notice: None,
-            _lock: lock,
+            storage,
         };
         let now = out.reader.read(root)?;
         out.book.take_in(&now, true)?;
@@ -257,12 +282,12 @@ impl Store {
 
     /// Every book file is damaged. The folder still has the words, so there's a
     /// new one; only what the old ones knew of the past is gone.
-    fn again(root: &Path, lock: Alone) -> Result<Store> {
+    fn again(root: &Path, storage: Storage) -> Result<Store> {
         if !root.join("manuscript").is_dir() {
             bail!("{AWAY}");
         }
         for (name, away) in DAMAGED {
-            let dir = root.join(DIR);
+            let dir = &storage.path;
             match fs::rename(dir.join(name), dir.join(away)) {
                 Err(e) if e.kind() != ErrorKind::NotFound => {
                     return Err(e).context("keeping the damaged book file");
@@ -270,7 +295,7 @@ impl Store {
                 _ => {}
             }
         }
-        let mut out = Store::from_folder(root, lock)?;
+        let mut out = Store::from_folder(root, storage)?;
         out.notice =
             Some("The book file was damaged. It was made again from your folder.".to_string());
         Ok(out)
@@ -280,28 +305,25 @@ impl Store {
     /// then to the folder. One from a newer WrOS ([`Newer`]) or one that can't be read just now
     /// doesn't: then nothing on the disk changes.
     pub fn open(root: &Path) -> Result<Store> {
-        if crate::forget::is_under_way(root) {
-            no_copy_link(root, DIR)?;
-        }
-        let lock = lock(root)?;
-        let dir = root.join(DIR);
+        let storage = lock(root)?;
+        let dir = storage.path.clone();
         let before = dir.join(BEFORE);
         // Looked at beside a good book too: the next whole one would be
         // written over it.
         if is_newer(&first_bytes(&before).context(SHUT)?) {
             return Err(Newer).context(SHUT);
         }
-        let changes = changes_of(root)?;
+        let changes = changes_of(&dir)?;
         let mut notice = None;
         let (book, whole) = match read_book(&dir.join(BOOK)) {
             Ok(book) => (book, true),
-            Err(e) if is_damage(&e) && is_there(root) => match read_book(&before) {
+            Err(e) if is_damage(&e) && is_there_at(&dir) => match read_book(&before) {
                 Ok(book) => {
                     notice =
                         Some("The book file was damaged. The one before it is open.".to_string());
                     (book, false)
                 }
-                Err(e) if is_damage(&e) => return Store::again(root, lock),
+                Err(e) if is_damage(&e) => return Store::again(root, storage),
                 Err(e) => return Err(e).context(SHUT),
             },
             Err(e) => return Err(e).context(SHUT),
@@ -323,10 +345,17 @@ impl Store {
         }
         // A change may have made it a book of a later format.
         book.check_format().context(SHUT)?;
-        let seen = bytes_at(&dir.join(SEEN))
+        let mut seen: Seen = bytes_at(&dir.join(SEEN))
             .context(SHUT)?
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        if seen.copy_texts.is_empty() && !seen.copies.is_empty() {
+            for (text, (at, _)) in copies(&book.state()) {
+                if seen.copies.contains_key(&at) {
+                    seen.copy_texts.insert(at, text);
+                }
+            }
+        }
         let mut out = Store {
             root: root.to_path_buf(),
             saved: book.version(),
@@ -335,7 +364,7 @@ impl Store {
             reader: Reader::default(),
             seen,
             notice,
-            _lock: lock,
+            storage,
         };
         if torn || !whole {
             if !whole {
@@ -354,7 +383,7 @@ impl Store {
     /// saved with them, else the old ones, and the change comes again. A file
     /// somebody wrote in since is left as it is.
     fn settle(&mut self) -> Result<()> {
-        let path = self.root.join(DIR).join(WRITING);
+        let path = self.storage_path().join(WRITING);
         let note = match fs::read(&path) {
             Ok(note) => note,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -372,8 +401,22 @@ impl Store {
                     change();
                 }
             });
-            let file = self.root.join(at);
-            let now = bytes_at(&file).with_context(|| format!("reading {at}"))?;
+            let relative = Path::new(at);
+            let (parent, name) = relative
+                .parent()
+                .zip(relative.file_name())
+                .context("missing file name")?;
+            let held = match project_folder(&self.root, parent) {
+                Ok(held) => Some(held),
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(e) => return Err(e).with_context(|| format!("reading {at}")),
+            };
+            let now = match &held {
+                Some((_, dir)) => {
+                    bytes_at(&dir.join(name)).with_context(|| format!("reading {at}"))?
+                }
+                None => None,
+            };
             let want = want.get(at);
             if now.as_deref() == want.map(|t| t.as_bytes())
                 || !marks.contains(&now.as_deref().map(mark_of))
@@ -382,17 +425,18 @@ impl Store {
             }
             match want {
                 Some(text) => {
-                    if let Some(dir) = file.parent() {
-                        fs::create_dir_all(dir)?;
-                    }
+                    let (_held, dir) = match held {
+                        Some(held) => held,
+                        None => create_project_folder(&self.root, parent)?,
+                    };
                     let seen = now.as_deref().map(Fingerprint::of_bytes);
                     // `Conflict`: somebody wrote in it just now. Their words stay.
-                    save_guarded(&file, text, seen)?;
+                    save_guarded(&dir.join(name), text, seen)?;
                 }
                 None => {
                     // As above, for whoever writes in it just now.
-                    if let Some(now) = now {
-                        remove_same(&file, &mark_of(&now))?;
+                    if let (Some(now), Some((_held, dir))) = (now, held) {
+                        remove_same(&dir.join(name), &mark_of(&now))?;
                     }
                 }
             }
@@ -404,6 +448,10 @@ impl Store {
         fs::remove_file(&path)?;
         atomic::sync_parent(&path);
         Ok(())
+    }
+
+    pub(crate) fn storage_path(&self) -> &Path {
+        &self.storage.path
     }
 
     pub fn root(&self) -> &Path {
@@ -490,7 +538,7 @@ impl Store {
         if now == self.saved {
             return Ok(());
         }
-        let path = self.root.join(DIR).join(CHANGES);
+        let path = self.storage_path().join(CHANGES);
         let size = fs::metadata(&path).map_or(0, |m| m.len());
         if size > TOGETHER {
             return self.snapshot();
@@ -516,7 +564,7 @@ impl Store {
     }
 
     fn snapshot(&mut self) -> Result<()> {
-        let dir = self.root.join(DIR);
+        let dir = self.storage_path();
         let path = dir.join(BOOK);
         let new = to_file(&self.book)?;
         if let Some(old) = bytes_at(&path).context("keeping the book before")? {
@@ -542,7 +590,7 @@ impl Store {
 
     /// Put this book in the place of the one before it, which has a past.
     pub(crate) fn forget_the_one_before(&self) -> Result<()> {
-        let path = self.root.join(DIR).join(BEFORE);
+        let path = self.storage_path().join(BEFORE);
         atomic::write(&path, &to_file(&self.book)?).context("replacing the book before")
     }
 
@@ -555,10 +603,10 @@ impl Store {
         for (at, text) in &now.files {
             working.insert(at.clone(), mark_of(text.as_bytes()));
         }
-        let copies = self.write_copies()?;
-        let seen = Seen { working, copies };
+        let mut seen = self.write_copies()?;
+        seen.working = working;
         if seen != self.seen {
-            let path = self.root.join(DIR).join(SEEN);
+            let path = self.storage_path().join(SEEN);
             atomic::write(&path, &serde_json::to_vec_pretty(&seen)?)?;
             self.seen = seen;
         }
@@ -603,7 +651,7 @@ impl Store {
         for at in note.keys() {
             may_write(&self.root, at)?;
         }
-        let writing = self.root.join(DIR).join(WRITING);
+        let writing = self.storage_path().join(WRITING);
         if !note.is_empty() {
             atomic::write(&writing, &serde_json::to_vec_pretty(&note)?)
                 .context("noting what is about to be written")?;
@@ -642,7 +690,7 @@ impl Store {
         if self.book.merged || taking_copy {
             self.check_seen(&there)?;
         }
-        let writing = self.root.join(DIR).join(WRITING);
+        let writing = self.storage_path().join(WRITING);
         let noted = self.note_write(&there, &want, &had, &folders)?;
         // Somebody may type between the look and the write. Their words win.
         let root = self.root.clone();
@@ -655,7 +703,7 @@ impl Store {
         };
         let mut done = Vec::new();
         // A project may have no scene yet, and a chapter neither.
-        fs::create_dir_all(self.root.join("manuscript"))?;
+        create_project_folder(&self.root, Path::new("manuscript"))?;
         for at in folders.difference(&had) {
             put_folder(&self.root, at, &folders)?;
         }
@@ -694,17 +742,22 @@ impl Store {
     /// Every plain copy that isn't what WrOS wrote there.
     pub fn edited_copies(&self) -> Result<Vec<Edited>> {
         let mut out = Vec::new();
-        for (text, (at, wrote)) in copies(&self.book.state()) {
-            let Some(mark) = self.seen.copies.get(&at) else {
+        let current = copies(&self.book.state());
+        for (at, text) in &self.seen.copy_texts {
+            let Some((place, wrote)) = current.get(text).filter(|_| !text.is_empty()) else {
                 continue;
             };
-            let Ok(now) = fs::read_to_string(self.root.join(&at)) else {
+            let Some(mark) = self.seen.copies.get(at) else {
                 continue;
             };
-            if mark_of(now.as_bytes()) != *mark && now != wrote {
+            no_copy_link(&self.root, at)?;
+            let Ok(now) = fs::read_to_string(self.root.join(at)) else {
+                continue;
+            };
+            if mark_of(now.as_bytes()) != *mark && (at != place || now != *wrote) {
                 out.push(Edited {
-                    text,
-                    file: at,
+                    text: text.clone(),
+                    file: at.clone(),
                     typst: now,
                 });
             }
@@ -719,62 +772,80 @@ impl Store {
         now.is_ok_and(|now| mark == Some(&mark_of(&now)))
     }
 
-    fn write_copies(&mut self) -> Result<BTreeMap<String, String>> {
-        let mut marks = BTreeMap::new();
-        for (at, new) in copies(&self.book.state()).into_values() {
-            no_copy_link(&self.root, &at)?;
+    fn write_copies(&self) -> Result<Seen> {
+        let mut seen = Seen {
+            working: self.seen.working.clone(),
+            ..Seen::default()
+        };
+        let current = copies(&self.book.state());
+        for (text, (at, new)) in &current {
+            no_copy_link(&self.root, at)?;
             let mark = mark_of(new.as_bytes());
-            let path = self.root.join(&at);
-            let before = self.seen.copies.get(&at);
-            if before != Some(&mark) || !path.exists() {
+            let relative = Path::new(at);
+            let parent = relative.parent().context("missing copy folder")?;
+            let (_held, dir) = create_project_folder(&self.root, parent)?;
+            let path = dir.join(relative.file_name().context("missing copy name")?);
+            let before = self.seen.copies.get(at);
+            let changed_owner = self.seen.copy_texts.get(at).is_some_and(|old| old != text);
+            if before != Some(&mark) || changed_owner || !path.exists() {
                 let Ok(there) = bytes_at(&path) else {
                     // It may be somebody's work. The next change tries again.
-                    marks.extend(before.map(|b| (at, b.clone())));
+                    seen.keep_copy(&self.seen, at);
                     continue;
                 };
-                let mut seen = there.as_deref().map(Fingerprint::of_bytes);
+                let mut read = there.as_deref().map(Fingerprint::of_bytes);
                 let there = there.map(|b| mark_of(&b));
-                if there.is_some() && there.as_ref() != before && there.as_ref() != Some(&mark) {
+                if there.is_some()
+                    && there.as_ref() != before
+                    && (changed_owner || there.as_ref() != Some(&mark))
+                {
                     // Somebody worked in it. It waits until they were asked.
-                    if let Some(before) = before {
-                        marks.insert(at, before.clone());
+                    if before.is_some() {
+                        seen.keep_copy(&self.seen, at);
                         continue;
                     }
                     // A book made again has new IDs for the same words.
-                    if !fs::read_to_string(&path).is_ok_and(|old| same_words(&old, &new)) {
+                    if !fs::read_to_string(&path).is_ok_and(|old| same_words(&old, new)) {
                         set_aside(&path)?;
-                        seen = None;
+                        read = None;
                     }
                 }
-                if let Some(dir) = path.parent() {
-                    fs::create_dir_all(dir)?;
-                }
-                if save_guarded(&path, &new, seen)? != SaveOutcome::Written {
+                if save_guarded(&path, new, read)? != SaveOutcome::Written {
                     // Somebody saved in it just now. They're asked too.
-                    marks.extend(before.map(|b| (at, b.clone())));
+                    seen.keep_copy(&self.seen, at);
                     continue;
                 }
             }
-            marks.insert(at, mark);
+            seen.copies.insert(at.clone(), mark);
+            seen.copy_texts.insert(at.clone(), text.clone());
         }
         for (at, mark) in &self.seen.copies {
             no_copy_link(&self.root, at)?;
-            let path = self.root.join(at);
-            if !marks.contains_key(at)
-                && fs::read(&path).is_ok_and(|b| mark_of(&b) == *mark)
-                && remove_same(&path, mark)?
-            {
-                // Folders with nothing left in them go too.
-                let mut dir = path.parent();
-                while let Some(d) = dir.filter(|d| *d != self.root) {
-                    if fs::remove_dir(d).is_err() {
-                        break;
-                    }
-                    dir = d.parent();
+            if seen.copies.contains_key(at) {
+                continue;
+            }
+            let relative = Path::new(at);
+            let parent = relative.parent().context("missing copy folder")?;
+            let (_held, dir) = match project_folder(&self.root, parent) {
+                Ok(held) => held,
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            let file = dir.join(relative.file_name().context("missing copy name")?);
+            match bytes_at(&file) {
+                Ok(None) => {}
+                Ok(Some(bytes)) if mark_of(&bytes) == *mark && remove_same(&file, mark)? => {
+                    // Folders with nothing left in them go too.
+                    prune_folders(
+                        &self.root,
+                        parent.to_str().context("invalid copy folder")?,
+                        |_| false,
+                    )?;
                 }
+                _ => seen.keep_copy(&self.seen, at),
             }
         }
-        Ok(marks)
+        Ok(seen)
     }
 
     /// The changed copy goes into the book and into the project's folder. The
@@ -809,10 +880,14 @@ impl Store {
         for (at, _) in copies(&self.book.state()).into_values() {
             no_copy_link(&self.root, &at)?;
         }
-        set_aside(&self.root.join(&edited.file))?;
+        let relative = Path::new(&edited.file);
+        let parent = relative.parent().context("missing copy folder")?;
+        let (_held, dir) = project_folder(&self.root, parent)?;
+        set_aside(&dir.join(relative.file_name().context("missing copy name")?))?;
         self.seen.copies.remove(&edited.file);
-        self.seen.copies = self.write_copies()?;
-        let path = self.root.join(DIR).join(SEEN);
+        self.seen.copy_texts.remove(&edited.file);
+        self.seen = self.write_copies()?;
+        let path = self.storage_path().join(SEEN);
         atomic::write(&path, &serde_json::to_vec_pretty(&self.seen)?)
     }
 }
@@ -835,15 +910,22 @@ fn every_folder(w: &Working) -> BTreeSet<String> {
 /// there empty, it would be a new chapter. One with anything in it stays.
 fn put_folder(root: &Path, place: &str, want: &BTreeSet<String>) -> Result<()> {
     if want.contains(place) {
-        let path = root.join(place);
-        fs::create_dir_all(&path).with_context(|| format!("making {place}"))?;
-        atomic::sync_parent(&path);
+        create_project_folder(root, Path::new(place)).with_context(|| format!("making {place}"))?;
         return Ok(());
     }
-    // The part it was in goes too, if nothing else is in there.
-    let mut place = place;
-    while let Some((above, _)) = place.rsplit_once('/').filter(|_| !want.contains(place)) {
-        match fs::remove_dir(root.join(place)) {
+    prune_folders(root, place, |at| at == "manuscript" || want.contains(at))
+}
+
+/// The part it was in goes too, if nothing else is in there.
+fn prune_folders(root: &Path, mut place: &str, keep: impl Fn(&str) -> bool) -> Result<()> {
+    while !place.is_empty() && !keep(place) {
+        let (above, name) = place.rsplit_once('/').unwrap_or(("", place));
+        let (_held, dir) = match project_folder(root, Path::new(above)) {
+            Ok(held) => held,
+            Err(e) if e.kind() == ErrorKind::NotFound => break,
+            Err(e) => return Err(e).with_context(|| format!("looking for {place}")),
+        };
+        match fs::remove_dir(dir.join(name)) {
             Err(e) if e.kind() != ErrorKind::NotFound => break,
             _ => place = above,
         }
@@ -863,7 +945,9 @@ fn may_write(root: &Path, at: &str) -> Result<()> {
 }
 
 fn no_copy_link(root: &Path, at: &str) -> Result<()> {
-    if at.split('/').any(|part| matches!(part, "" | "." | "..")) {
+    if at.split('/').any(|part| matches!(part, "" | "." | ".."))
+        || cfg!(windows) && at.contains(['\\', ':'])
+    {
         bail!("The file must be inside the project.");
     }
     let mut path = root.to_path_buf();
@@ -906,7 +990,7 @@ fn bytes_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 /// moved is looked at. `false`: somebody wrote in it, and it's back.
 fn remove_same(path: &Path, mark: &str) -> Result<bool> {
     let away = atomic::temp_path(path);
-    fs::rename(path, &away)?;
+    atomic::publish_new(path, &away)?;
     if fs::read(&away).is_ok_and(|b| mark_of(&b) == mark) {
         fs::remove_file(&away)?;
         return Ok(true);
@@ -934,26 +1018,26 @@ fn set_aside(path: &Path) -> Result<()> {
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
     for n in 1..1000 {
         let to = path.with_file_name(format!("{stem}.changed-{n}.typ"));
-        if !to.exists() {
-            return fs::rename(path, &to).with_context(|| format!("keeping {}", path.display()));
+        match atomic::publish_new(path, &to) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            result => return result.with_context(|| format!("keeping {}", path.display())),
         }
     }
     bail!("too many changed copies of {}", path.display())
 }
 
-fn lock(root: &Path) -> Result<Alone> {
-    let dir = root.join(DIR);
-    fs::create_dir_all(&dir)?;
-    let file = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("lock"))?;
+fn lock(root: &Path) -> Result<Storage> {
+    let (directory, path) = create_project_folder(root, Path::new(DIR))
+        .context("Opening the project's storage folder")?;
+    let file = grimoire_core::book_copy::open_project_lock(&path.join("lock"))?;
     match file.try_lock() {
-        Ok(()) => Ok(Alone(file)),
         Err(fs::TryLockError::WouldBlock) => Err(Busy.into()),
         // A drive without locks has one writer, or has to do without.
-        Err(fs::TryLockError::Error(_)) => Ok(Alone(file)),
+        _ => Ok(Storage {
+            path,
+            _directory: directory,
+            _lock: Alone(file),
+        }),
     }
 }
 

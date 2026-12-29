@@ -488,11 +488,20 @@ fn a_disk_that_gets_full_in_the_middle_of_a_save_loses_nothing() {
         out.env(SMALL_DISK, &top);
         out
     };
-    if !lend("try")
-        .arg("true")
-        .output()
-        .is_ok_and(|o| o.status.success())
-    {
+    let reason = match lend("try").arg("true").output() {
+        Ok(out) if out.status.success() => None,
+        Ok(out) => Some(String::from_utf8_lossy(&out.stderr).trim().to_owned()),
+        Err(e) => Some(e.to_string()),
+    };
+    if let Some(reason) = reason {
+        use std::io::Write as _;
+        let note = format!("The full-disk test needs unshare and tmpfs. {reason}");
+        assert!(
+            std::env::var_os("WROS_NEED_SMALL_DISK").as_deref() != Some(std::ffi::OsStr::new("1")),
+            "{note}"
+        );
+        // Keep skips visible even with libtest's passing-output capture.
+        let _ = writeln!(std::io::stderr().lock(), "Skipped: {note}");
         return;
     }
     let name = "judge::sim::disk::a_disk_that_gets_full_in_the_middle_of_a_save_loses_nothing";
@@ -677,7 +686,8 @@ fn a_carried_paragraph_is_known_in_every_script() {
 
 #[test]
 fn shared_words_survive_a_join_and_deletion() {
-    check_replay(play_on(None, &script(6469824)), 6469824);
+    let acts = script(6469824);
+    check_replay(6469824, || play_on(None, &acts));
 }
 
 #[test]

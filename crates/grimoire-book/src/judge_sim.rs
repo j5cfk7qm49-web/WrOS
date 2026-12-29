@@ -1033,8 +1033,16 @@ fn a_forgotten_history_loses_no_words() {
     many(Shape { forgets: 50, ..TWO }, 120);
 }
 
-fn check_replay(p: Play, seed: u64) {
-    assert!(p.faults.is_empty(), "{seed}: {:?}", p.log);
+fn check_replay(seed: u64, mut play: impl FnMut() -> Play) {
+    // Sample fresh book IDs as often as hunt does when reporting reproduction rates.
+    for attempt in 1..=20 {
+        let p = play();
+        assert!(
+            p.faults.is_empty(),
+            "{seed}, attempt {attempt}: {:?}",
+            p.log
+        );
+    }
 }
 
 #[test]
@@ -1045,6 +1053,7 @@ fn shared_words_survive_three_devices() {
         ..TWO
     };
     for seed in [10975735, 16867471, 27328470, 27803610] {
-        check_replay(play(k, &script(k, seed), seed), seed);
+        let acts = script(k, seed);
+        check_replay(seed, || play(k, &acts, seed));
     }
 }

@@ -73,7 +73,10 @@ pub fn drive_is_clear(root: &Path) -> Result<()> {
 /// ([`count`]). `false`: it was forgotten again since, here or in another
 /// window, so Drive may have what went then and has to be asked again.
 pub fn drive_is_clear_of(root: &Path, times: u64) -> Result<bool> {
-    let path = root.join(DIR).join(DONE);
+    let Ok((_held, dir)) = grimoire_core::book_copy::project_folder(root, Path::new(DIR)) else {
+        return Ok(false);
+    };
+    let path = dir.join(DONE);
     let Ok(was) = fs::read(&path) else {
         return Ok(false);
     };
@@ -184,21 +187,28 @@ fn is_put_aside(path: &Path) -> bool {
 }
 
 fn put_aside(root: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
+    put_aside_at(root, &root.join(DIR), wrong)
+}
+
+fn put_aside_at(root: &Path, storage: &Path, wrong: &mut Vec<anyhow::Error>) -> Vec<PathBuf> {
     let mut all = Vec::new();
-    for dir in [COPIES, DIR] {
-        match no_link(root, dir) {
-            Ok(()) => all.extend(look_below(&root.join(dir), wrong)),
-            Err(e) => wrong.push(e),
-        }
+    match no_link(root, COPIES) {
+        Ok(()) => all.extend(
+            look_below(&root.join(COPIES), wrong)
+                .into_iter()
+                .filter(|p| is_put_aside(p)),
+        ),
+        Err(e) => wrong.push(e),
     }
-    let copies = root.join(COPIES);
-    all.retain(|p| {
-        if p.starts_with(&copies) {
-            is_put_aside(p)
-        } else {
-            p.to_string_lossy().ends_with(".damaged.wros")
-        }
-    });
+    match no_link(root, DIR) {
+        Ok(()) => all.extend(
+            // The held directory may be spelled through /proc/self/fd.
+            look_below(&storage.join("."), wrong)
+                .into_iter()
+                .filter(|p| p.to_string_lossy().ends_with(".damaged.wros")),
+        ),
+        Err(e) => wrong.push(e),
+    }
     all
 }
 
@@ -276,7 +286,7 @@ impl Store {
             keep_drafts,
             drive: false,
         };
-        let path = self.root().join(DIR).join(NOTE);
+        let path = self.storage_path().join(NOTE);
         atomic::write(&path, &serde_json::to_vec(&note)?).context("beginning to forget")?;
         atomic::sync_parent(&path);
         self.go_on_forgetting()
@@ -285,7 +295,7 @@ impl Store {
     /// Finish a Forget that was begun.
     pub(crate) fn go_on_forgetting(&mut self) -> Result<()> {
         let root = self.root().to_path_buf();
-        let path = root.join(DIR).join(NOTE);
+        let path = self.storage_path().join(NOTE);
         let note: Note = match fs::read(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
             Err(e) => return Err(e).context("reading what was being forgotten"),
@@ -307,10 +317,8 @@ impl Store {
         // What can go goes. If anything can't, all of this comes again at the
         // next opening.
         let mut wrong: Vec<anyhow::Error> = Vec::new();
-        if !sessions::history_in_book(&root) {
-            wrong.extend(timeline::forget(&root).err());
-        }
-        let mut gone = put_aside(&root, &mut wrong);
+        wrong.extend(timeline::forget_outside(&root).err());
+        let mut gone = put_aside_at(&root, self.storage_path(), &mut wrong);
         gone.extend(PAST.map(|at| root.join(at)));
         if note.keep_drafts {
             match moved_out(&root) {
@@ -352,7 +360,6 @@ mod tests {
     use super::*;
     use crate::working::tests::project;
 
-
     #[cfg(target_os = "linux")]
     #[test]
     fn r5_reopening_forget_clears_the_outside_timeline_even_with_a_new_git_folder() {
@@ -367,7 +374,10 @@ mod tests {
                 .output()
                 .unwrap();
             let stdout = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && stdout.contains("1 passed"), "{stdout}");
+            assert!(
+                out.status.success() && stdout.contains("1 passed"),
+                "{stdout}"
+            );
             return;
         }
         let root = project(dir.path());
@@ -378,17 +388,32 @@ mod tests {
         let damaged = timeline.with_file_name("testforget.git.damaged-previous");
         for repo in [&timeline, &damaged] {
             fs::create_dir_all(repo).unwrap();
-            fs::write(repo.join("grimoire-book"), root.canonicalize().unwrap().as_os_str().as_encoded_bytes()).unwrap();
+            fs::write(
+                repo.join("grimoire-book"),
+                root.canonicalize().unwrap().as_os_str().as_encoded_bytes(),
+            )
+            .unwrap();
             fs::write(repo.join("old-words"), "Summer thunder.").unwrap();
         }
-        let note = Note { number: store.book.number().0, keep_drafts: false, drive: false };
-        put(&root, &format!("{DIR}/{NOTE}"), &serde_json::to_string(&note).unwrap());
+        let note = Note {
+            number: store.book.number().0,
+            keep_drafts: false,
+            drive: false,
+        };
+        put(
+            &root,
+            &format!("{DIR}/{NOTE}"),
+            &serde_json::to_string(&note).unwrap(),
+        );
         drop(store);
         put(&root, ".git/keep", "Independent history.");
         finish(&root).unwrap();
         assert!(!timeline.exists());
         assert!(!damaged.exists());
-        assert_eq!(fs::read_to_string(root.join(".git/keep")).unwrap(), "Independent history.");
+        assert_eq!(
+            fs::read_to_string(root.join(".git/keep")).unwrap(),
+            "Independent history."
+        );
         assert!(!is_under_way(&root));
     }
 

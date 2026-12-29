@@ -301,8 +301,9 @@ fn a_scene_put_in_another_chapters_copy_takes_no_other_ones_place() {
     assert_eq!(own(&root), before);
     assert_eq!(store.edited_copies().unwrap(), edited);
 
-    let first = copy.find("#scene(").unwrap();
-    let copy = format!("{}{scene}\n\n{}", &copy[..first], &copy[first..]);
+    // The new name fits after the night scene and before the other Wren scene.
+    let place = copy.match_indices("#scene(").nth(1).unwrap().0;
+    let copy = format!("{}{scene}\n\n{}", &copy[..place], &copy[place..]);
     fs::write(root.join(STORM), copy).unwrap();
     let edited = store.edited_copies().unwrap();
     store.take_copy(&edited[0], guarded).unwrap();
