@@ -4,8 +4,8 @@
 //! for: pictures, exports, the Trash, dated copies.
 
 use crate::manifest::{Waiting, places};
-use crate::shelf::{Result, Trouble};
-use crate::source::{Source, What, stamp_files};
+use crate::shelf::{Mark, Result, Trouble};
+use crate::source::{Source, What, copy_root, stamp_files};
 use grimoire_book::forget;
 use grimoire_book::store::{BOOK, COPIES, DIR, Store, to_file};
 use grimoire_book::working::{Reader, working};
@@ -40,8 +40,8 @@ pub(crate) fn here(e: anyhow::Error) -> Trouble {
 /// folder just before. Its file is written to `dir`; `today` is a date like
 /// 2026-12-25.
 pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
-    let root = store.root();
-    let book = dir.join(BOOK);
+    let root = copy_root(store.root())?;
+    let book = copy_root(dir)?.join(BOOK);
     let bytes = to_file(&store.book).map_err(here)?;
     atomic::write(&book, &bytes).map_err(here)?;
     let mut out = Project {
@@ -54,10 +54,10 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
         left: Vec::new(),
     };
     let mut all = Vec::new();
-    walk(root, "", &mut all, &mut out.left);
+    walk(&root, "", &mut all, &mut Vec::new(), &mut out.left);
     // What the book takes in never goes along as a file: one that is newer
     // than the book comes with the next copy.
-    let now = Reader::default().read(root).map_err(here)?;
+    let now = Reader::default().read(&root).map_err(here)?;
     let mut held: BTreeSet<String> = now.prose().into_keys().collect();
     held.extend(now.files.into_keys());
 
@@ -99,16 +99,24 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
 /// and until its past is forgotten: a copy from before has to go.
 pub fn stamp(root: &Path) -> String {
     let mut all = Vec::new();
-    walk(root, "", &mut all, &mut Vec::new());
+    let mut chapters = Vec::new();
+    walk(root, "", &mut all, &mut chapters, &mut Vec::new());
     let files = stamp_files(all.into_iter().map(|(at, _)| (root.join(&at), at)));
+    let contents = Mark::of_bytes(format!("{files} {chapters:?}").as_bytes()).sha256;
     match forget::count(root) {
-        0 => files,
-        n => format!("{files} {n}"),
+        0 => contents,
+        n => format!("{contents} {n}"),
     }
 }
 
 /// Every file, with its size. Nothing that can't be read holds up the rest.
-fn walk(root: &Path, dir: &str, out: &mut Vec<(String, u64)>, left: &mut Vec<Waiting>) {
+fn walk(
+    root: &Path,
+    dir: &str,
+    out: &mut Vec<(String, u64)>,
+    chapters: &mut Vec<String>,
+    left: &mut Vec<Waiting>,
+) {
     let mut leave = |at: &str, why: String| {
         left.push(Waiting {
             name: at.to_string(),
@@ -145,7 +153,12 @@ fn walk(root: &Path, dir: &str, out: &mut Vec<(String, u64)>, left: &mut Vec<Wai
             continue;
         }
         match fs::symlink_metadata(entry.path()) {
-            Ok(meta) if meta.is_dir() => folders.push(format!("{at}/")),
+            Ok(meta) if meta.is_dir() => {
+                if at.starts_with("manuscript/") && !name.starts_with('.') {
+                    chapters.push(at.clone());
+                }
+                folders.push(format!("{at}/"));
+            }
             Ok(meta) if meta.is_file() => out.push((at, meta.len())),
             Ok(meta) if meta.is_symlink() => leave(&at, "a link to somewhere else".into()),
             Ok(_) => leave(&at, "it isn't a file".into()),
@@ -154,7 +167,7 @@ fn walk(root: &Path, dir: &str, out: &mut Vec<(String, u64)>, left: &mut Vec<Wai
         }
     }
     for folder in folders {
-        walk(root, &folder, out, left);
+        walk(root, &folder, out, chapters, left);
     }
 }
 
@@ -304,6 +317,10 @@ pub(crate) fn unpack(
     for n in 0..zip.len() {
         let mut one = zip.by_index(n).map_err(|e| bad(e.to_string()))?;
         let at = one.name().map_err(|e| bad(e.to_string()))?.into_owned();
+        if one.size() > most {
+            left.push(at);
+            continue;
+        }
         let fits = places([at.as_str()].into_iter()).is_ok();
         let path = fits.then_some(&at).and_then(|at| place(at));
         let Some(path) = path.filter(|p| !p.exists()) else {
@@ -323,7 +340,7 @@ pub(crate) fn unpack(
         #[cfg(all(test, target_os = "linux"))]
         let room = tests::ROOM.with(|limit| limit.get().unwrap_or(room));
         let full = || Trouble::Here("There is not enough space to unpack the copy.".into());
-        if one.size() > room && one.size() <= most {
+        if one.size() > room {
             return Err(full());
         }
         let mut input = one.by_ref().take(most.min(room).saturating_add(1));
@@ -375,7 +392,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let (mut out, mut left) = (Vec::new(), Vec::new());
-        walk(&root, "net/", &mut out, &mut left);
+        walk(&root, "net/", &mut out, &mut Vec::new(), &mut left);
         ended.wait().unwrap();
         let names: Vec<_> = left.iter().map(|w| w.name.as_str()).collect();
         assert_eq!(names, ["net/"]);

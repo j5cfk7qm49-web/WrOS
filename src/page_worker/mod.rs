@@ -365,8 +365,19 @@ impl Printer {
                     let _ = outbox.send(Told::Letters(told));
                 }
             }
-            let told = match (chapter, draw) {
-                (Some((turn, typst, pictures)), None) => {
+            if let Some((turn, cuts)) = draw {
+                let told = match self.draw(&cuts) {
+                    Ok(drawn) => Some(Told::Drawn(turn, drawn)),
+                    // The newer layout can start a helper and give its own answer.
+                    Err(_) if chapter.is_some() => None,
+                    Err(Trouble::Unreadable(why) | Trouble::Gone(why)) => Some(Told::Gone(why)),
+                };
+                if told.is_some_and(|told| outbox.send(told).is_err()) {
+                    return;
+                }
+            }
+            if let Some((turn, typst, pictures)) = chapter {
+                let told = {
                     let last = std::mem::replace(&mut self.typst, typst);
                     let files = std::mem::replace(&mut self.pictures, pictures);
                     self.fresh = false;
@@ -382,15 +393,10 @@ impl Printer {
                             }
                         }
                     }
+                };
+                if outbox.send(told).is_err() {
+                    return;
                 }
-                (_, Some((turn, cuts))) => match self.draw(&cuts) {
-                    Ok(drawn) => Told::Drawn(turn, drawn),
-                    Err(Trouble::Unreadable(why) | Trouble::Gone(why)) => Told::Gone(why),
-                },
-                (None, None) => continue,
-            };
-            if outbox.send(told).is_err() {
-                return;
             }
         }
     }
@@ -464,7 +470,6 @@ impl Printer {
     }
 
     fn draw(&mut self, cuts: &[Cut]) -> Result<Vec<(Cut, Vec<u8>)>, Trouble> {
-        self.afresh();
         let mut drawn = Vec::new();
         for &cut in cuts {
             if !self.fresh || self.helper.is_none() {
@@ -611,7 +616,11 @@ mod tests {
             pictures: Vec::new(),
         })
         .unwrap();
-        send.send(Ask::Draw { turn, cuts: vec![cut] }).unwrap();
+        send.send(Ask::Draw {
+            turn,
+            cuts: vec![cut],
+        })
+        .unwrap();
         drop(send);
         let mut helper = big_helper();
         helper.lay_out("The old chapter.").unwrap();
@@ -627,7 +636,10 @@ mod tests {
         }
         .run(&inbox, &outbox);
         let answers: Vec<_> = answers.try_iter().collect();
-        assert!(matches!(answers.as_slice(), [Told::Drawn(1, _), Told::Laid(2, _)]));
+        assert!(matches!(
+            answers.as_slice(),
+            [Told::Drawn(1, _), Told::Laid(2, _)]
+        ));
     }
 
     #[test]

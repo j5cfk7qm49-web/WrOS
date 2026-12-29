@@ -358,7 +358,12 @@ mod tests {
             line: 0,
             letters: text
                 .char_indices()
-                .map(|(i, c)| Said { byte: i as u32, c, from: i, to: i + 1 })
+                .map(|(i, c)| Said {
+                    byte: i as u32,
+                    c,
+                    from: i,
+                    to: i + 1,
+                })
                 .collect(),
             locked: false,
         });

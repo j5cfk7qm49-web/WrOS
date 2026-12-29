@@ -41,19 +41,15 @@ pub(crate) struct Ready {
 }
 
 impl Source {
-    fn paths(&self) -> Vec<&PathBuf> {
-        match &self.what {
-            What::File(path) => vec![path],
-            What::Pack(all) => all.iter().map(|(_, path)| path).collect(),
-        }
-    }
-
     /// How its files are now, or `None` if that can't tell a change.
-    fn stats(&self) -> Option<Vec<(PathBuf, Stat)>> {
-        let paths = self.paths().into_iter();
-        paths
-            .map(|p| Some((p.clone(), settled(Stat::of(p))?)))
-            .collect()
+    fn stats(&self) -> Option<Vec<Input>> {
+        match &self.what {
+            What::File(path) => Some(vec![Input::read(None, path)?]),
+            What::Pack(all) => all
+                .iter()
+                .map(|(name, path)| Input::read(Some(name), path))
+                .collect(),
+        }
     }
 
     pub(crate) fn ready(&self, dir: &Path) -> Result<Ready> {
@@ -102,6 +98,29 @@ impl Source {
     }
 }
 
+#[derive(PartialEq, Eq)]
+struct Input {
+    member: Option<String>,
+    path: PathBuf,
+    stat: Stat,
+}
+
+impl Input {
+    fn read(member: Option<&str>, path: &Path) -> Option<Self> {
+        Some(Self {
+            member: member.map(str::to_owned),
+            path: path.to_path_buf(),
+            stat: settled(Stat::of(path))?,
+        })
+    }
+}
+
+/// Resolve only roots chosen by the app. The Drive helper checks each
+/// descendant it opens and still refuses links inside the project.
+pub(crate) fn copy_root(path: &Path) -> Result<PathBuf> {
+    fs::canonicalize(path).map_err(|e| Trouble::Here(format!("{}: {e}", path.display())))
+}
+
 /// One text for how all these files are, by their sizes and times.
 pub(crate) fn stamp_files(all: impl Iterator<Item = (PathBuf, String)>) -> String {
     let mut text = String::new();
@@ -118,7 +137,7 @@ pub(crate) fn stamp_files(all: impl Iterator<Item = (PathBuf, String)>) -> Strin
 
 /// Files that were read before. One that didn't change isn't read again.
 #[derive(Default)]
-pub struct Marks(HashMap<String, (Vec<(PathBuf, Stat)>, Mark)>);
+pub struct Marks(HashMap<String, (Vec<Input>, Mark)>);
 
 impl Marks {
     pub(crate) fn known(&self, source: &Source) -> Option<Mark> {

@@ -69,7 +69,10 @@ fn r5_a_copy_can_read_a_project_and_staging_reached_through_a_link() {
     let real = real.canonicalize().unwrap();
     for (name, wants) in [
         ("book.wros", real.join("made/book.wros")),
-        ("files/exports/The Lamp.pdf", real.join("project/exports/The Lamp.pdf")),
+        (
+            "files/exports/The Lamp.pdf",
+            real.join("project/exports/The Lamp.pdf"),
+        ),
     ] {
         let source = packed.files.iter().find(|f| f.name == name).unwrap();
         assert!(matches!(&source.what, What::File(path) if *path == wants));

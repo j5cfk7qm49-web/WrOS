@@ -7,7 +7,7 @@
 use crate::manifest::{Waiting, is_sum};
 use crate::project::unpack;
 use crate::shelf::{Result, Trouble};
-use crate::source::{Source, What, stamp_files};
+use crate::source::{Source, What, copy_root, stamp_files};
 use grimoire_brain::bounded_store::bundle::{
     BundleError, ExportOptions, RestoreOptions, export_store_dir, restore_bundle_isolated,
 };
@@ -82,7 +82,8 @@ pub fn stamp_of(folders: &[PathBuf]) -> String {
 /// to `dir`. An empty library has nothing to copy.
 pub fn brain(library: &Path, places: &[(&str, PathBuf)], dir: &Path) -> Result<Option<Brain>> {
     let io = |e: std::io::Error| Trouble::Here(e.to_string());
-    let notes = dir.join("notes");
+    let library = copy_root(library)?;
+    let notes = copy_root(dir)?.join("notes");
     // Without a folder for them, every book is reported as missing: that's the
     // list of them. They aren't read here.
     let options = ExportOptions::default();

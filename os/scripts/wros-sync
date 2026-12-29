@@ -112,6 +112,13 @@ def rename_with(source, target, flags):
     raise OSError(error, os.strerror(error), str(target))
 
 
+def publish_new(source, target):
+    """Publish staged bytes without replacing anything at the new name."""
+    if not rename_with(source, target, RENAME_NOREPLACE):
+        os.link(source, target, follow_symlinks=False)
+        source.unlink()
+
+
 @contextmanager
 def swap_turn(directory):
     """Held while a scene in this folder is swapped, and swapped back if it has to be. The editor
@@ -687,7 +694,7 @@ class Service:
             return {'cleared': False}
         folder = identity['drive_folder']
         require(self.config.is_file() and not self.config.is_symlink(), 'Connect Google Drive first.')
-        require(self.marker(folder) == identity['project_id'],
+        require(self.marker(folder) in (None, identity['project_id']),
                 f'Drive folder {LIVE}/{folder} belongs to another WrOS book or computer.')
         history = REMOTE + f'{HISTORY}/{folder}'
         gone = self.rclone('purge', history, '--drive-use-trash=false', check=False)
@@ -856,7 +863,7 @@ class Service:
                     self.copy_duplicates(at, staged, size, sha256, room)
                     if staged.stat().st_size != size or digests(staged)[1] != sha256:
                         raise CopyTrouble('missing', 'No file with that name matches the copy.')
-                os.link(staged, pinned, follow_symlinks=False)
+                publish_new(staged, pinned)
         except OSError as error:
             raise CopyTrouble('here', f'The download could not be saved: {error}') from None
         return {}
@@ -1078,16 +1085,20 @@ class Service:
                 try:
                     # Even an undo back to the shared version can be a new save.
                     # Let the next checkpoint record it before replacing it.
-                    if (timeline and self.checkpoint_ns is not None and path in local
-                            and action in ('download', 'delete_local')
-                            and (root / path).lstat().st_ctime_ns >= self.checkpoint_ns):
-                        summary['skipped'].append(path)
-                        continue
                     # The timeline leaves out exports, and every folder with this name, the
                     # writer's too.
+                    recorded = timeline and not is_copy(path) and not path.startswith('exports/')
+                    if (timeline and self.checkpoint_ns is not None and path in local
+                            and action in ('download', 'delete_local')):
+                        changed = (root / path).lstat().st_ctime_ns
+                        if changed > time.time_ns():
+                            # The clock went back. Keep the old bytes in Drive history.
+                            recorded = False
+                        elif changed >= self.checkpoint_ns:
+                            summary['skipped'].append(path)
+                            continue
                     done = self.apply(root, folder, home, base, path, action, local.get(path),
-                                      remote.get(path), stamp,
-                                      timeline and not is_copy(path) and not path.startswith('exports/'))
+                                      remote.get(path), stamp, recorded)
                 except BaseException as exc:
                     if self.replaced or len(self.landed) > landed:
                         summary['changed'].append(path)
@@ -1420,9 +1431,7 @@ class Service:
             kept = temp.with_name(name)
             try:
                 # A USB stick has no hard links, but it can rename without replacing.
-                if not rename_with(temp, kept, RENAME_NOREPLACE):
-                    os.link(temp, kept)
-                    temp.unlink()
+                publish_new(temp, kept)
                 return kept
             except FileExistsError:
                 continue
@@ -1461,8 +1470,7 @@ class Service:
         Returns the name beside it."""
         aside = None
         try:
-            if not rename_with(temp, local, RENAME_NOREPLACE):
-                os.link(temp, local)
+            publish_new(temp, local)
         except FileExistsError:
             aside = self.keep_beside(temp, local)
         temp.unlink(missing_ok=True)
@@ -1490,7 +1498,7 @@ class Service:
             with temp.open('rb') as stream:
                 os.fsync(stream.fileno())
             try:
-                os.link(temp, target)
+                publish_new(temp, target)
             except FileExistsError:
                 require(stat.S_ISREG(target.lstat().st_mode) and digests(target)[1] == sha,
                         'Existing Drive history copy differs.')
@@ -1581,8 +1589,7 @@ class Service:
                         f'{path.stem} (from Drive, {stamp:%Y-%m-%d %H-%M}){count}{path.suffix}')
                     # Another program can have made a file with this name, even just now.
                     with suppress(FileExistsError):
-                        if not rename_with(temp, root / name, RENAME_NOREPLACE):
-                            os.link(temp, root / name)
+                        publish_new(temp, root / name)
                         parked = name
             finally:
                 temp.unlink(missing_ok=True)  # Drive still has it

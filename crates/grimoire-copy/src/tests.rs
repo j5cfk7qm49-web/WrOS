@@ -921,7 +921,10 @@ fn r5_a_pack_uses_its_current_member_names() {
     let (got, bad) = bring(&shelf, &current);
     assert!(bad.is_empty());
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&got["places.zip"])).unwrap();
-    assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "second/place.json");
+    assert_eq!(
+        zip.by_index(0).unwrap().name().unwrap(),
+        "second/place.json"
+    );
 }
 
 #[test]

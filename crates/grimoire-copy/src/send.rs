@@ -6,7 +6,7 @@ use crate::manifest::{
     plain,
 };
 use crate::shelf::{Entry, Mark, Result, Shelf, Trouble};
-use crate::source::{Marks, Source};
+use crate::source::{Marks, Source, copy_root};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -54,7 +54,7 @@ pub struct Sent {
 pub fn explain(shelf: &dyn Shelf) -> Result<()> {
     let here = |e: std::io::Error| Trouble::Here(e.to_string());
     let dir = tempfile::tempdir().map_err(here)?;
-    let from = dir.path().join("Read me.txt");
+    let from = copy_root(dir.path())?.join("Read me.txt");
     fs::write(&from, README).map_err(here)?;
     shelf.put(&from, "Read me.txt", &Mark::of_bytes(README.as_bytes()))
 }
@@ -199,6 +199,7 @@ pub fn send(
         waiting: out.left.clone(),
     };
     let packs = tempfile::tempdir().map_err(|e| Trouble::Here(e.to_string()))?;
+    let pack_root = copy_root(packs.path())?;
     let (mut uploaded, mut bytes, mut later) = (0, 0, false);
     let (own, rest): (Vec<_>, Vec<_>) = out.files.iter().partition(|f| f.own.is_some());
     for source in own.into_iter().chain(rest) {
@@ -223,7 +224,7 @@ pub fn send(
                     if later {
                         return Ok(None);
                     }
-                    let ready = marks.ready(source, packs.path())?;
+                    let ready = marks.ready(source, &pack_root)?;
                     let must = source.must.as_ref();
                     if must.is_some_and(|(sum, _)| *sum != ready.mark.sha256) {
                         return Err(Trouble::Here("it's damaged on this computer".into()));
@@ -279,7 +280,7 @@ pub fn send(
         }
         let mark = Mark::of_bytes(&text);
         let dir = tempfile::tempdir().map_err(|e| here(e.to_string()))?;
-        let from = dir.path().join("copy.json");
+        let from = copy_root(dir.path())?.join("copy.json");
         fs::write(&from, &text).map_err(|e| here(e.to_string()))?;
         let name = manifest_name(new.number, &mark);
         there.put(&from, &format!("{device}/{name}"), &mark)?;
@@ -316,7 +317,7 @@ fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) ->
             })
     };
     if keep.len() == 2
-        && keep.values().all(|m| !complete(m))
+        && good.clone().nth(1).is_some_and(|(_, m)| !complete(m))
         && let Some(complete) = good
             .clone()
             .skip(2)

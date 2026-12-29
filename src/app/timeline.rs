@@ -133,6 +133,7 @@ impl Timeline {
             let mut worker = Worker {
                 root,
                 uploader,
+                closing: Arc::clone(&stop_uploads),
                 ready: false,
                 status,
                 failed,
@@ -338,7 +339,7 @@ pub(super) fn import_history(
 
 /// A Forget that was cut off clears the timeline too, so it ends first. The
 /// book file's thread may be at it already.
-fn finish_forgetting(root: &Path) -> Result<()> {
+fn finish_forgetting(root: &Path, closing: &AtomicBool) -> Result<()> {
     #[cfg(test)]
     let attempts = tests::ATTEMPTS.with(|n| n.get());
     #[cfg(not(test))]
@@ -349,6 +350,9 @@ fn finish_forgetting(root: &Path) -> Result<()> {
         }
         match forget::finish(root) {
             Err(e) if e.is::<Busy>() => {
+                if closing.load(Ordering::Acquire) {
+                    break;
+                }
                 #[cfg(test)]
                 if tests::no_actual_retry() {
                     break;
@@ -367,6 +371,7 @@ fn finish_forgetting(root: &Path) -> Result<()> {
 struct Worker<U> {
     root: PathBuf,
     uploader: U,
+    closing: Arc<AtomicBool>,
     ready: bool,
     status: Arc<AtomicBool>,
     failed: mpsc::SyncSender<String>,
@@ -384,7 +389,7 @@ impl<U: FnMut(Value) -> Result<Value, String>> Worker<U> {
     }
 
     fn enable(&mut self) -> Result<()> {
-        finish_forgetting(&self.root)?;
+        finish_forgetting(&self.root, &self.closing)?;
         // Check existing outside repositories before enable can allocate a new id
         // for an unreadable one. Only confirmed damage triggers a rebuild; an
         // inconclusive probe (timeout, launch, or I/O error) propagates so the
@@ -590,11 +595,17 @@ mod tests {
             let closing = Arc::new(AtomicBool::new(true));
             Timeline::start_closing(root.into(), no_upload, closing).finish();
             assert!(forget::is_under_way(root));
-            assert!(!RETRIED.load(Ordering::Acquire), "waited to retry after closing");
+            assert!(
+                !RETRIED.load(Ordering::Acquire),
+                "waited to retry after closing"
+            );
             drop(store);
             let closing = Arc::new(AtomicBool::new(true));
             Timeline::start_closing(root.into(), no_upload, closing).finish();
-            assert!(!forget::is_under_way(root), "a free project still finishes Forget");
+            assert!(
+                !forget::is_under_way(root),
+                "a free project still finishes Forget"
+            );
         });
     }
 
@@ -608,7 +619,7 @@ mod tests {
             )
             .unwrap();
             ATTEMPTS.with(|n| n.set(1));
-            let result = finish_forgetting(root);
+            let result = finish_forgetting(root, &AtomicBool::new(false));
             assert!(!forget::is_under_way(root));
             result.unwrap();
         });

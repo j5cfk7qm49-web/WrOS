@@ -282,6 +282,7 @@ impl PageView {
                 Told::Unreadable(turn, why) => {
                     if let Some((_, sheets)) = self.asked.take_if(|a| a.0 == turn) {
                         self.failed = Some(sheets.revision);
+                        self.drawing = false;
                         self.says = Some(format!("the page can't be laid out: {why}"));
                     }
                 }

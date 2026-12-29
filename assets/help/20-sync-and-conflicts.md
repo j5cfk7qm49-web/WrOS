@@ -137,8 +137,8 @@ WrOS leaves them alone and reports the problem.
 **To bring something back,** open Backups › *Bring back from Google Drive* and choose *See which
 copies are on Google Drive*. On a new laptop you can also get there with *File › Open another
 project… › Import a project… › A complete copy on Google Drive*. Each one says its date, its size and the laptop it's from. There can be
-two of each project. If files are still waiting, WrOS keeps the last complete copy alongside
-the newest one. Keep project sync on until Drive confirms that Forget history has cleared earlier copies. With sync off, old copies can stay on Drive. If the newest copy is
+two of each project. WrOS keeps the newest copy and prefers a complete older one.
+Keep project sync on until Drive confirms that Forget history has cleared earlier copies. With sync off, old copies can stay on Drive. If the newest copy is
 damaged, try the other one.
 If several files have the same name, WrOS looks for one that matches the copy. Leave room to unpack your notes. WrOS stops if that would leave less than 256 MiB free.
 The latest copy from the same laptop comes first even if its clock went back or you renamed the project.
@@ -153,7 +153,9 @@ WrOS reports the problem and keeps the previous copy.
   stay as they are. WrOS adds only missing places. If some reading places can't be saved,
   WrOS tells you and brings back the others. If Commonplace was empty, open views refresh
   when the notes come back.
-- WrOS won't download a file through a symbolic link.
+- WrOS won't download a file through a symbolic link. It can save downloads on
+  drives that support saving to a new name without replacing a file, including
+  USB sticks without hard links.
 - WrOS saves the download list before putting your notes in place. If that fails,
   check the folder and try again. Downloads go on after a restart. If WrOS cannot
   read a list, it tells you. Reopen WrOS once the folder is available.
