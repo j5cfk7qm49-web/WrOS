@@ -359,6 +359,12 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     step(Step::Checking);
     files.check(old, at, stop)?;
     same_words(old, at)?;
+    #[cfg(test)]
+    tests::AFTER_COMPARE.with(|add| {
+        if let Some(add) = add.take() {
+            add(old);
+        }
+    });
     stopped()?;
     // In the list first, so that a power loss right after the new folder
     // appears can't lead to a second one.

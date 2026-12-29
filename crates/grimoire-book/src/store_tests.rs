@@ -32,6 +32,73 @@ fn guarded(path: &Path, text: Option<&str>) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn r6_book_reads_do_not_wait_for_pipes() {
+    use std::os::unix::fs::FileTypeExt as _;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (say, said) = mpsc::channel();
+    let targets = [
+        BOOK,
+        BEFORE,
+        CHANGES,
+        SEEN,
+        WRITING,
+        "forgetting.json",
+        "forgot.json",
+        HARBOUR,
+    ];
+    for (i, at) in targets.into_iter().enumerate() {
+        let base = dir.path().join(i.to_string());
+        fs::create_dir(&base).unwrap();
+        let root = project(&base);
+        let store = Store::create(&root).unwrap();
+        let path = if at == HARBOUR {
+            root.join(at)
+        } else {
+            book_file(&root, at)
+        };
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let say = say.clone();
+        std::thread::spawn(move || {
+            match at {
+                HARBOUR => {
+                    assert!(store.edited_copies().unwrap().is_empty());
+                    assert!(!store.is_plain_copy(HARBOUR));
+                }
+                "forgot.json" => assert_eq!(crate::forget::count(&root), 0),
+                _ => {
+                    drop(store);
+                    assert!(Store::open(&root).is_err());
+                }
+            }
+            assert!(path.symlink_metadata().unwrap().file_type().is_fifo());
+            say.send(at).unwrap();
+        });
+    }
+    drop(say);
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut waiting: BTreeSet<_> = targets.into_iter().collect();
+    while !waiting.is_empty() {
+        let at = said
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|e| panic!("did not finish reading {waiting:?}: {e}"));
+        waiting.remove(at);
+    }
+}
+
 #[test]
 fn making_a_book_changes_nothing_that_was_there() {
     let dir = tempfile::tempdir().unwrap();

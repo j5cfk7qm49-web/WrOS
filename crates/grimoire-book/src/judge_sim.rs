@@ -775,6 +775,49 @@ fn check_answer(t: &Trial, pick: Pick, s: &State, known: &mut Known, d: usize) -
     faults
 }
 
+#[test]
+fn r6_the_simulation_rejects_losing_an_edited_chapter_to_deletion() {
+    let mut original = first_book();
+    original.folders.truncate(1);
+    original.folders[0].scenes.truncate(1);
+    original.folders[0].scenes[0].typst = "Lantern river stone".into();
+    let mut book = Book::new();
+    book.take_in(&original, true).unwrap();
+    let base = book.state();
+    let bytes = book.bytes().unwrap();
+    let mut gone = Book::read(&bytes).unwrap();
+    let mut edited = Book::read(&bytes).unwrap();
+    let mut changed = original.clone();
+    original.folders.clear();
+    gone.take_in(&original, true).unwrap();
+    changed.folders[0].scenes[0].typst = "Lantern stone".into();
+    edited.take_in(&changed, true).unwrap();
+
+    let mut before = Known::default();
+    before.did(0, &State::default(), &base);
+    let mut left = before.clone();
+    let mut right = before;
+    left.did(1, &base, &gone.state());
+    right.did(2, &base, &edited.state());
+    let known = left.with(&right);
+
+    for (mine, theirs) in [(&gone, &edited), (&edited, &gone)] {
+        let Judged::Asks(trial) = mine.judge(&theirs.bytes().unwrap()).unwrap() else {
+            panic!("the edit and deletion should be shown together");
+        };
+        let mut result = Book::read(&mine.bytes().unwrap()).unwrap();
+        let Judged::Asks(question) = result.judge(&theirs.bytes().unwrap()).unwrap() else {
+            panic!("the reloaded book should ask the same question");
+        };
+        assert!(result.answer_with(&question, Pick::Both).unwrap());
+        assert!(
+            check_answer(&trial, Pick::Both, &result.state(), &mut known.clone(), 0).is_empty()
+        );
+        let faults = check_answer(&trial, Pick::Both, &gone.state(), &mut known.clone(), 0);
+        assert!(!faults.is_empty(), "the checker accepted the deleted chapter");
+    }
+}
+
 fn two_of_a_name(book: &Book) -> Vec<String> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();

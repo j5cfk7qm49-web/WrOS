@@ -333,6 +333,12 @@ impl Store {
                 }
             }
         }
+        #[cfg(test)]
+        tests::BEFORE_CLEAR.with(|change| {
+            if let Some(change) = change.take() {
+                change(&root);
+            }
+        });
         wrong.extend(gone.iter().filter_map(|at| clear(at).err()));
         if let Some(e) = wrong.into_iter().next() {
             return Err(e);
@@ -359,6 +365,55 @@ pub fn finish(root: &Path) -> Result<()> {
 mod tests {
     use super::*;
     use crate::working::tests::project;
+
+    type BeforeClear = Box<dyn FnOnce(&Path)>;
+    thread_local! {
+        pub(super) static BEFORE_CLEAR: std::cell::Cell<Option<BeforeClear>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r6_forget_does_not_clear_through_a_replaced_parent() {
+        use std::os::unix::fs::symlink;
+
+        for (parent, entry, keep_drafts) in [
+            ("typst/chapter", "Tide.changed-1.typ", false),
+            (".grimoire/trash", ".git-moved-out-2026/old.txt", true),
+            (".grimoire/writingdeck", "variants.json", false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let outside = dir.path().join("outside");
+            put(&outside, entry, "Independent words.");
+            let root = project(dir.path());
+            let mut store = Store::create(&root).unwrap();
+            put(&root.join(parent), entry, "Previous project words.");
+            let kept = dir.path().join("kept");
+            let swap = kept.clone();
+            let link = outside.clone();
+            BEFORE_CLEAR.with(|change| {
+                change.set(Some(Box::new(move |root| {
+                    let folder = root.join(parent);
+                    fs::rename(&folder, swap).unwrap();
+                    symlink(link, folder).unwrap();
+                })));
+            });
+            let result = store.forget(keep_drafts);
+            assert_eq!(
+                fs::read_to_string(outside.join(entry)).as_deref().ok(),
+                Some("Independent words."),
+                "{parent}"
+            );
+            assert!(result.is_err() && is_under_way(&root), "{parent}: {result:?}");
+            fs::remove_file(root.join(parent)).unwrap();
+            fs::rename(kept, root.join(parent)).unwrap();
+            drop(store);
+            finish(&root).unwrap();
+            assert!(
+                !is_under_way(&root) && !root.join(parent).join(entry).exists(),
+                "{parent}"
+            );
+        }
+    }
 
     #[cfg(target_os = "linux")]
     #[test]

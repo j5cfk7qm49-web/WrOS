@@ -64,6 +64,50 @@ fn an_old_project_moves_once_and_the_new_one_opens() {
     assert!(!d.shows("Move it to the new format"));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn r6_a_waiting_save_names_the_old_project_after_a_move() {
+    if !shelf_home_exact(
+        "ui_tests::new_format_ui_tests::r6_a_waiting_save_names_the_old_project_after_a_move",
+    ) {
+        return;
+    }
+    own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Desk::open(scaffold_book(dir.path().join("Lantern"), true), 120, 40);
+    let root = d.app.project.root.clone();
+    let scene = first_scene(&root);
+    let i = d
+        .app
+        .project
+        .nodes
+        .iter()
+        .position(|n| n.path == scene)
+        .unwrap();
+    let words = "These words belong to the earlier window.";
+    d.app.project.nodes[i].body = words.into();
+    d.app.project.nodes[i].dirty = true;
+    let new = grimoire_book::convert::convert(
+        &root,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut |step| {
+            if step == grimoire_book::convert::Step::Checking {
+                assert_eq!(d.app.project.save_dirty().waiting, [i]);
+            }
+        },
+    )
+    .unwrap();
+    assert!(d.app.commit_saves());
+    assert!(fs::read_to_string(&scene).unwrap().contains(words));
+    let new_scene = new.join(scene.strip_prefix(&root).unwrap());
+    assert!(!fs::read_to_string(new_scene).unwrap().contains(words));
+    let said = d.app.deck.shell.notices.latest().unwrap_or_default();
+    assert!(
+        said.contains("saved in the old project") && said.contains(&books::pretty(&new)),
+        "{said:?}"
+    );
+}
+
 #[test]
 fn what_isnt_settled_is_named_and_nothing_moves() {
     let mut d = Desk::open(book("format-unsettled", true), 120, 40);
