@@ -8269,12 +8269,16 @@ fn r4_box_clearing_the_finish_date_clears_the_month_preset() {
     d.app.run_action(palette::Action::Goals);
     d.keys(&[KeyCode::Up, KeyCode::Left, KeyCode::Enter]);
     d.app.run_action(palette::Action::Goals);
+    d.key(KeyCode::Up);
+    assert!(d.shows("50,000 words in 30 days"));
+    d.key(KeyCode::Down);
     d.key(KeyCode::Down);
     d.key(KeyCode::End);
     while matches!(&d.app.overlay, Overlay::Goals { by, .. } if !by.is_empty()) {
         d.key(KeyCode::Backspace);
     }
-    assert!(!d.shows("a month of drafting"));
+    d.keys(&[KeyCode::Up, KeyCode::Up]);
+    assert!(!d.shows("50,000 words in 30 days"));
     assert!(d.shows("1,667"));
 }
 
