@@ -708,6 +708,16 @@ mod tests {
     }
 
     #[test]
+    fn r5_text_a_written_run_keeps_a_literal_slash_before_a_bullet() {
+        for italic in [false, true] {
+            let text = r"Words \• beside ink";
+            let printed = written(&[Run { text: text.into(), bold: false, italic }]);
+            let read: String = inline(&printed).into_iter().map(|r| r.text).collect();
+            assert_eq!(read, text, "{printed:?}");
+        }
+    }
+
+    #[test]
     fn italics_and_bold_as_people_type_them() {
         for (typed, want) in [
             (

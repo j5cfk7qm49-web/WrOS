@@ -1006,6 +1006,29 @@ mod tests {
     }
 
     #[test]
+    fn r5_text_a_picture_in_a_page_footnote_keeps_its_source_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let chapter = root.join("manuscript/01-Water");
+        std::fs::create_dir_all(&chapter).unwrap();
+        std::fs::write(root.join("project.toml"), "template = 'essay'").unwrap();
+        let text = "First[^é].\n\n[^é]: ![Foot](pictures/mill.png)\n\n    ![Next](pictures/mill.png)\n\n![Main](pictures/mill.png)";
+        std::fs::write(chapter.join("01-Lamp.md"), text).unwrap();
+        let p = Project::load(root).unwrap();
+        let c = laid(&p, 0, text, 0);
+        assert_eq!(c.pictures, ["a1.png"]);
+        assert_eq!(c.typst.matches("#shown(\"/a1.png\"").count(), 3, "{}", c.typst);
+        assert_eq!(c.typst.matches("Fig. 1. ").count(), 1);
+        assert!(!c.typst.contains("Fig. 2. "));
+        for (line, from, caption) in [(2, 6, "Foot"), (4, 4, "Next")] {
+            let piece = c.pieces.iter().find(|p| p.line == line).unwrap();
+            assert_eq!(words(piece), caption);
+            let to = text.lines().nth(line).unwrap().chars().count();
+            assert!(piece.letters.iter().all(|l| (l.from, l.to) == (from, to)));
+        }
+    }
+
+    #[test]
     fn a_paper_numbers_its_figures_from_the_start() {
         let root = std::env::temp_dir().join(format!("grimoire-leaf-fig-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

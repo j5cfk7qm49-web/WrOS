@@ -114,6 +114,13 @@ fn numbered_lists_in_typst_keep_dates_and_the_number_after_a_paragraph() {
 }
 
 #[test]
+fn r5_text_explicit_typst_list_items_go_back_to_the_same_typst() {
+    for typst in ["1984. That year", "1. First\n\n7. Seventh", "10. Ten\n11. Next"] {
+        assert_eq!(to_typst(&to_working(typst)), typst);
+    }
+}
+
+#[test]
 fn each_form_is_said_one_way_and_comes_back() {
     for (text, typst) in FORMS {
         assert_eq!(&to_typst(text), typst, "{text:?}");

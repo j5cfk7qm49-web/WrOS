@@ -883,6 +883,12 @@ pub fn bring_cover(root: &Path, from: &Path) -> Result<String> {
         ),
     };
     for n in 1.. {
+        #[cfg(test)]
+        tests::COVER_NAMES.with(|try_name| {
+            if let Some(visit) = try_name.get() {
+                visit(n);
+            }
+        });
         let name = match n {
             1 => format!("cover.{ext}"),
             n => format!("cover-{n}.{ext}"),
@@ -3393,6 +3399,55 @@ mod tests {
     use std::fs;
     use std::io::Read as _;
     use std::path::Path;
+
+    thread_local! {
+        pub(super) static COVER_NAMES: std::cell::Cell<Option<fn(usize)>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn r5_text_cover_reports_a_failed_name_lookup() {
+        let d = tempfile::tempdir().unwrap();
+        let image = d.path().join("lake.png");
+        let root = d.path().join("project");
+        fs::write(&root, "This is a file now.").unwrap();
+        fs::write(&image, crate::pictures::samples::png(2, 2)).unwrap();
+        COVER_NAMES.set(Some(|n| assert_eq!(n, 1, "retried a failed lookup")));
+        let failure = bring_cover(&root, &image).unwrap_err();
+        COVER_NAMES.set(None);
+        assert_eq!(fs::read_to_string(root).unwrap(), "This is a file now.");
+        assert!(failure.downcast_ref::<std::io::Error>().is_some());
+    }
+
+    #[test]
+    fn r5_text_a_paperback_accepts_language_tags_with_a_script() {
+        let d = tempfile::tempdir().unwrap();
+        put(
+            d.path(),
+            "project.toml",
+            "title = 'Water and Ink'\n[ebook]\nlanguage = 'zh-Hant-TW'",
+        );
+        put(d.path(), "manuscript/01-Shore/01-Lamp.md", "Ink on the shore.");
+        let p = Project::load(d.path()).unwrap();
+        let b = book(&p, None, Scope::Whole).unwrap();
+        let pr = crate::export_print::Print {
+            layout: crate::export_print::Layout::from_meta(&p.meta.paperback),
+            meta: &p.meta.ebook,
+            back: Vec::new(),
+        };
+        let face = crate::export_print::Face {
+            family: "Libertinus Serif".into(),
+            small_caps: true,
+        };
+        let pages = crate::export_print::typeset(&b, &pr, &face).unwrap();
+        let pdf = d.path().join("water.pdf");
+        if crate::pdf::has_typst() {
+            crate::pdf::print(&pages, &b.pictures, &pdf).unwrap();
+            assert!(pdf.is_file());
+        }
+        assert!(pages.contains("lang: \"zh\", region: \"TW\""), "{pages}");
+        let (_, fodt) = crate::export_print::paperback(&b, &pr).unwrap();
+        assert!(fodt.contains("fo:language=\"zh\" fo:country=\"TW\""));
+    }
 
     fn put(root: &Path, rel: &str, text: &str) {
         let path = root.join(rel);

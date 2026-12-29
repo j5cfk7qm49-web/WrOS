@@ -2471,6 +2471,78 @@ mod tests {
     }
 
     #[test]
+    fn r5_text_word_matches_numeric_notes_and_comments() {
+        let body = "<w:p><w:r><w:t>The lamp.</w:t><w:footnoteReference w:id='7'/><w:endnoteReference w:id='08'/><w:commentReference w:id='+9'/></w:r></w:p>";
+        let note = format!("<w:footnote w:id='07'>{}</w:footnote>", wp("Blue wick."));
+        let end = format!("<w:endnote w:id='+8'>{}</w:endnote>", wp("Clay rim."));
+        let comment = format!("<w:comment w:id='09'>{}</w:comment>", wp("Keep this."));
+        let d = word_with(
+            "numeric-notes",
+            body,
+            &[
+                ("word/footnotes.xml", &note),
+                ("word/endnotes.xml", &end),
+                ("word/comments.xml", &comment),
+            ],
+        );
+        let chapters = chapters_of(&d);
+        let text = chapters[0].1[0];
+        for wanted in ["[^docx-7]: Blue wick.", "[^docx-end-8]: Clay rim.", "Keep this."] {
+            assert!(text.contains(wanted), "{text}");
+        }
+    }
+
+    #[test]
+    fn r5_text_word_keeps_words_at_an_invalid_list_level() {
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='8'><w:numFmt w:val='decimal'/><w:lvlText w:val='%9.'/></w:lvl></w:abstractNum>
+            <w:num w:numId='4'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='8'><w:startOverride w:val='12'/></w:lvlOverride></w:num>";
+        let item = |n, text| wps(
+            &format!("<w:numPr><w:ilvl w:val='{n}'/><w:numId w:val='4'/></w:numPr>"),
+            text,
+        );
+        let body = item(9, "Loose handle.") + &item(8, "Steady flame.");
+        let d = word_with("list-level", &body, &[("word/numbering.xml", lists)]);
+        assert_eq!(chapters_of(&d)[0].1, ["Loose handle.\n\n12. Steady flame."]);
+    }
+
+    #[test]
+    fn r5_text_word_distinguishes_literal_and_actual_note_references() {
+        let notes = format!("<w:footnote w:id='7'>{}</w:footnote>", wp("Blue wick."));
+        let body = [
+            wp("Chapter One"),
+            "<w:p><w:r><w:t>Here [^docx-7] is typed.</w:t><w:footnoteReference w:id='7'/></w:r></w:p>".into(),
+            wp("Chapter Two"),
+            wp("Here [^docx-7] is only typed."),
+        ].concat();
+        let d = word_with("literal-notes", &body, &[("word/footnotes.xml", &notes)]);
+        let chapters = chapters_of(&d);
+        assert_eq!(
+            chapters[0].1,
+            [r"Here \[^docx-7] is typed.[^docx-7]
+
+[^docx-7]: Blue wick."]
+        );
+        assert_eq!(chapters[1].1, [r"Here \[^docx-7] is only typed."]);
+    }
+
+    #[test]
+    fn r5_text_markdown_code_keeps_literal_backslashes() {
+        let text = r"Before.
+
+```text
+C:\
+Two \\
+# Still inside the fence
+```
+
+After.";
+        let d = read_bytes("markdown-code", "lamp.md", text.as_bytes());
+        let chapters = chapters_of(&d);
+        assert_eq!(chapters.len(), 1);
+        assert_eq!(chapters[0].1, [text]);
+    }
+
+    #[test]
     fn a_chapter_line_that_is_only_bold_in_word_starts_a_chapter() {
         let bold = |t: &str| format!("<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>{t}</w:t></w:r></w:p>");
         let d = word(

@@ -202,6 +202,39 @@ fn a_picture_under_a_fence_that_never_ends_is_shown() {
     fs::remove_dir_all(&d).unwrap();
 }
 
+#[test]
+fn r5_text_markdown_shows_pictures_after_unfinished_fences() {
+    use pulldown_cmark::{Event, Parser, Tag};
+    for fence in ["```rust", "~~~"] {
+        let text = format!("Before.\n\n{fence}\n\n![Mill](pictures/mill.png)\n");
+        let d = with_pictures("r5-open-fence", &text);
+        let p = Project::load(&d).unwrap();
+        let out = export(&p, &all_options()).unwrap();
+        let md = String::from_utf8(made(&out, "md")).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        assert!(Parser::new(&md).any(|event| matches!(
+            event, Event::Start(Tag::Image { dest_url, .. }) if dest_url == "../pictures/mill.png"
+        )), "{md}");
+    }
+}
+
+#[test]
+fn r5_text_epub_flushes_the_paragraph_after_a_picture_and_before_a_note() {
+    let text = "Before.\n\n![Mill](pictures/mill.png)\n\nAfter[^a].\n\n[^a]: Note.";
+    let d = with_pictures("r5-picture-indent", text);
+    let p = Project::load(&d).unwrap();
+    let out = export(&p, &all_options()).unwrap();
+    let files = unzip_bytes(&made(&out, "epub"));
+    fs::remove_dir_all(&d).unwrap();
+    let page = files
+        .iter()
+        .filter(|(name, _)| name.ends_with(".xhtml"))
+        .map(|(_, bytes)| std::str::from_utf8(bytes).unwrap())
+        .find(|page| page.contains("After"))
+        .unwrap();
+    assert!(page.contains("<p class=\"first\">After"), "{page}");
+}
+
 /// Word wants a number for each drawing that no other one in the file has.
 #[test]
 fn a_picture_that_is_shown_twice_has_two_numbers() {

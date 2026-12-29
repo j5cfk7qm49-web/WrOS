@@ -320,6 +320,34 @@ fn convert_here(office: &Office, docx: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r5_text_a_stalled_font_query_falls_back() {
+        use std::os::unix::fs::PermissionsExt;
+        if std::env::var_os("R5_FONT_QUERY").is_some() {
+            assert!(has_typst(), "the fixture must be used by font discovery");
+            assert_eq!(face("Caslon").family, BOOK_FACE);
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("typst-fixture");
+        std::fs::write(d.path().join("LiberationSerif-Regular.ttf"), []).unwrap();
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n[ \"$1\" = fonts ] || exit 1\nsleep 1\nprintf 'Caslon\\n'\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "pdf::tests::r5_text_a_stalled_font_query_falls_back"])
+            .env("R5_FONT_QUERY", "1")
+            .env("WROS_TYPST", bin)
+            .env("WROS_MLA_FONT_DIR", d.path())
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+    }
+
     #[cfg(unix)]
     #[test]
     fn r3_late_edit() {
