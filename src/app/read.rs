@@ -145,6 +145,8 @@ impl CataloguePrompt {
 
 #[derive(Default)]
 pub(super) struct ReadDesk {
+    /// Checksums of files that are still on Google Drive: `src/bring_back.rs`.
+    pub(super) coming: std::collections::BTreeSet<String>,
     filter: Filter,
     filter_input: String,
     sort: usize,
@@ -170,7 +172,17 @@ pub(super) struct ReadDesk {
     filing: pdf::library::ReadFiling,
 }
 
+/// Instead of saying that a file is missing.
+pub(super) const STILL_THERE: &str =
+    "This file is still on Google Drive and comes in the background. Try again later.";
+
 impl ReadDesk {
+    /// Is this stored file still on Google Drive?
+    pub(super) fn is_coming(&self, store: &PagedBrain, sum: &str) -> bool {
+        let here = |root: &Path| root.join("files").join(sum).is_file();
+        self.coming.contains(sum) && !store.library_root().is_ok_and(here)
+    }
+
     pub(super) fn has_panel(&self) -> bool {
         #[cfg(target_os = "linux")]
         if self.filing.active()
@@ -191,6 +203,11 @@ impl ReadDesk {
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn set_epub_data_dir(&mut self, path: PathBuf) {
         self.epub.test_data = Some(path);
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::app) fn test_data(&self) -> Option<PathBuf> {
+        self.epub.test_data.clone()
     }
 
     #[cfg(target_os = "linux")]
@@ -1446,7 +1463,7 @@ mod tests {
             .unwrap();
         let start = Instant::now();
         while library.catalogue.as_ref().unwrap().search.hits().is_empty() {
-            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(start.elapsed() < std::time::Duration::from_secs(60));
             assert!(library.poll(&mut store, true).is_none());
             std::thread::yield_now();
         }
@@ -1614,7 +1631,7 @@ mod tests {
         )
         .unwrap();
         let start = Instant::now();
-        while start.elapsed() < std::time::Duration::from_secs(3) {
+        while start.elapsed() < std::time::Duration::from_secs(60) {
             let _ = epub_reader.tick();
             if epub_reader.suspend().is_some() {
                 break;

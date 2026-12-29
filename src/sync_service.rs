@@ -1,11 +1,12 @@
 //! The readable Google Drive sync helper (`wros-sync`), run like the backup
 //! helper: its own session, no terminal, cancellable, progress on stderr.
-use crate::backup_service::{Job, Shared, run_helper, spawn_work};
+use crate::backup_service::{Job, Shared, Terms, run_helper, spawn_work};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::time::Duration;
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "operation", rename_all = "kebab-case")]
@@ -25,6 +26,8 @@ pub enum Request {
         project: String,
         allow_deletes: bool,
         timeline: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        checkpoint_ns: Option<u64>,
     },
 }
 
@@ -34,6 +37,7 @@ impl Request {
             project,
             allow_deletes,
             timeline,
+            checkpoint_ns: None,
         }
     }
 }
@@ -71,6 +75,7 @@ struct Response<T> {
     error: Option<String>,
 }
 
+const STOPPED: &str = "Sync stopped; files not yet done are unchanged and sync again next time.";
 const UNAVAILABLE: &str = "Sync unavailable; install the WrOS Google Drive integration.";
 // The helper takes the same operation lock for file sync and timeline calls.
 static HELPER: Mutex<()> = Mutex::new(());
@@ -87,48 +92,68 @@ pub fn script() -> Option<PathBuf> {
     }
 }
 
-pub fn spawn(
-    request: Request,
-    script: PathBuf,
-    env: Vec<(&'static str, PathBuf)>,
-) -> Result<Job<Reply>, String> {
-    spawn_after(move || request, script, env)
-}
-
+/// Run the helper once `request` says what to ask of it. It may wait for other
+/// work, for as long as it isn't told to stop.
 pub(crate) fn spawn_after(
-    request: impl FnOnce() -> Request + Send + 'static,
+    request: impl FnOnce(&AtomicBool) -> Request + Send + 'static,
     script: PathBuf,
     env: Vec<(&'static str, PathBuf)>,
 ) -> Result<Job<Reply>, String> {
     spawn_work("wros-sync", move |cancelled, progress| {
-        let request = request();
-        let _helper = crate::installed_session()
-            .then(|| HELPER.lock().unwrap_or_else(|error| error.into_inner()));
+        let request = request(cancelled);
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
+        let _helper = if crate::installed_session() {
+            Some(turn_at(&HELPER, cancelled)?)
+        } else {
+            None
+        };
         run(&request, &script, &env, cancelled, Some(progress))
     })
 }
 
-/// Run a timeline request from the timeline worker.
-pub fn run_timeline(request: serde_json::Value) -> Result<serde_json::Value, String> {
-    run_blocking(&request, None, &[], &AtomicBool::new(false))
+/// Wait for the helper while a timeline call has it, or until told to stop.
+fn turn_at<'a>(
+    helper: &'a Mutex<()>,
+    cancelled: &AtomicBool,
+) -> Result<MutexGuard<'a, ()>, String> {
+    loop {
+        let turn = match helper.try_lock() {
+            Ok(turn) => Some(turn),
+            Err(TryLockError::Poisoned(error)) => Some(error.into_inner()),
+            Err(TryLockError::WouldBlock) => None,
+        };
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(STOPPED.into());
+        }
+        if let Some(turn) = turn {
+            return Ok(turn);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
-/// [`run_timeline`], stopped (the helper killed) once `cancelled` is set.
+/// Run a timeline request from the timeline worker, stopped (the helper killed)
+/// once `cancelled` is set. It doesn't wait for its turn: the worker asks again.
 pub fn run_timeline_until(
     request: serde_json::Value,
     cancelled: &AtomicBool,
 ) -> Result<serde_json::Value, String> {
-    run_blocking(&request, None, &[], cancelled)
+    let _helper = HELPER.try_lock().map_err(|_| "sync is already running")?;
+    let script = script().ok_or_else(|| UNAVAILABLE.to_owned())?;
+    run(&request, &script, &[], cancelled, None)
 }
 
 /// Run the sync helper on an existing worker, keeping that worker's progress text.
+/// It waits for its turn, for as long as it isn't told to stop.
 pub(crate) fn run_blocking<T: DeserializeOwned>(
     request: &impl Serialize,
     script_override: Option<PathBuf>,
     env: &[(&str, PathBuf)],
     cancelled: &AtomicBool,
 ) -> Result<T, String> {
-    let _helper = HELPER.try_lock().map_err(|_| "sync is already running")?;
+    let _helper = turn_at(&HELPER, cancelled)?;
     let script = script_override
         .or_else(script)
         .ok_or_else(|| UNAVAILABLE.to_owned())?;
@@ -149,8 +174,7 @@ fn run<T: DeserializeOwned>(
         env,
         cancelled,
         progress,
-        UNAVAILABLE,
-        "Sync stopped; files not yet done are unchanged and sync again next time.",
+        &Terms::usual(UNAVAILABLE, STOPPED),
     )?;
     let response: Response<T> =
         serde_json::from_slice(&bytes).map_err(|_| UNAVAILABLE.to_owned())?;
@@ -161,9 +185,25 @@ fn run<T: DeserializeOwned>(
     }
 }
 
+/// As if another call had the helper.
+#[cfg(test)]
+pub(crate) fn hold_helper() -> std::sync::MutexGuard<'static, ()> {
+    HELPER.lock().unwrap_or_else(|error| error.into_inner())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sync_that_waits_for_the_helper_can_be_stopped() {
+        let helper = Mutex::new(());
+        let stop = AtomicBool::new(false);
+        assert!(turn_at(&helper, &stop).is_ok());
+        let _held = helper.lock().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        assert_eq!(turn_at(&helper, &stop).err().as_deref(), Some(STOPPED));
+    }
 
     #[test]
     fn requests_name_their_operation_and_replies_tolerate_missing_counts() {
@@ -217,5 +257,12 @@ mod tests {
             response.data.unwrap().changed,
             vec!["manuscript/01.md".to_owned(), "notes/deleted.md".to_owned()]
         );
+    }
+
+    #[test]
+    fn r3_cancellation_wins_a_free_turn() {
+        let helper = Mutex::new(());
+        let stop = AtomicBool::new(true);
+        assert_eq!(turn_at(&helper, &stop).err().as_deref(), Some(STOPPED));
     }
 }

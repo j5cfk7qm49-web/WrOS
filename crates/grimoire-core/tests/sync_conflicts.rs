@@ -176,7 +176,7 @@ fn unzip(path: &Path) -> Vec<(String, String)> {
             let mut f = z.by_index(i).unwrap();
             let mut text = String::new();
             let _ = f.read_to_string(&mut text);
-            (f.name().to_string(), text)
+            (f.name().unwrap().to_string(), text)
         })
         .collect()
 }
@@ -341,6 +341,23 @@ fn taking_the_copy_keeps_the_scenes_words_in_history_and_the_copy_in_the_trash()
 }
 
 #[test]
+fn taking_the_copy_refuses_an_original_that_appeared_after_comparison() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let copy = root.join("Scene (conflicted copy).md");
+    let scene = root.join("Scene.md");
+    fs::write(&copy, "The lamp.").unwrap();
+    let seen = sync::Fingerprint::read(&scene);
+    let shown = sync::Fingerprint::read(&copy);
+    assert!(sync::copy_of_path(&copy).is_some());
+    fs::write(&scene, "The candle.").unwrap();
+    let result = project::settle_compared(root, &copy, Settle::TakeCopy, seen, shown);
+    assert_eq!(text(&scene), "The candle.");
+    assert_eq!(text(&copy), "The lamp.");
+    assert!(result.is_err());
+}
+
+#[test]
 fn taking_the_copy_refuses_when_the_scene_changed_meanwhile() {
     let d = book("take-guard");
     let copy = put(&d, "01-Scene-One (conflicted).md", "Scene One", "Copy.");
@@ -435,5 +452,199 @@ fn another_machines_half_finished_move_is_left_for_that_machine() {
         !chapter(&d).join("02-Scene-Two-recovered.md").exists(),
         "and no duplicate scene appears"
     );
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[cfg(unix)]
+#[test]
+fn review_link_updates_stay_inside_the_book() {
+    let root = book("links-boundary");
+    let outside = book("linked-research");
+    let reference = outside.join("reference.md");
+    fs::write(&reference, "[[01-Scene-One]]").unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("shared")).unwrap();
+    std::os::unix::fs::symlink(&reference, root.join("reference.md")).unwrap();
+    let from = chapter(&root).join("01-Scene-One.md");
+    project::rename(&from, "Morning").unwrap();
+    assert_eq!(text(&reference), "[[01-Scene-One]]");
+    assert!(root.join("reference.md").is_symlink());
+    fs::remove_dir_all(root).unwrap();
+    fs::remove_dir_all(outside).unwrap();
+}
+
+#[test]
+fn review_active_move_owns_recovery() {
+    let root = book("outline-lock");
+    fs::create_dir_all(root.join(".grimoire")).unwrap();
+    let lock = fs::File::create(root.join(".grimoire/outline.lock")).unwrap();
+    lock.lock().unwrap();
+    let stage = chapter(&root).join(".grimoire-moving-0-0-Held.md");
+    fs::write(&stage, "my words").unwrap();
+    assert!(project::restore_stranded(&root).is_empty());
+    assert!(stage.exists());
+    drop(lock);
+    assert_eq!(project::restore_stranded(&root).len(), 1);
+    fs::remove_dir_all(root).unwrap();
+}
+
+/// Another machine deleted the scene, and only the copy with the words it had
+/// here is left: that copy can be the scene again.
+#[test]
+fn a_copy_whose_scene_is_gone_can_take_its_place() {
+    let d = book("lone-copy");
+    let scene = chapter(&d).join("01-Scene-One.md");
+    let copy = put(
+        &d,
+        "01-Scene-One (Ada's conflicted copy 2026-09-25).md",
+        "Scene One",
+        "The ferry left at noon.",
+    );
+    fs::remove_file(&scene).unwrap();
+    let settled = project::settle(&d, &copy, Settle::TakeCopy, None).unwrap();
+    assert!(text(&scene).contains("left at noon"));
+    assert!(!copy.exists());
+    let p = Project::load(&d).unwrap();
+    assert!(node(&p, "01-Scene-One.md").copy_of.is_none());
+    undo(&d, &settled);
+    assert!(text(&copy).contains("left at noon"));
+    assert!(!scene.exists());
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Names as other apps make them, without a number: "Letter 2" is most often
+/// the second letter, not iCloud's copy of the first.
+#[test]
+fn a_scene_that_is_only_named_like_a_copy_is_a_scene() {
+    let d = book("named-alike");
+    let ch = chapter(&d);
+    let plain = |name: &str, body: &str| fs::write(ch.join(name), body).unwrap();
+    // A folder of notes: every new one is "Untitled", "Untitled 2"…, and
+    // begins with the same template.
+    let sheet = "---\nstatus: draft\n---\n\n## Where\n\n## Who wants what\n\n";
+    plain(
+        "Letter.md",
+        "Dear Mara,\n\nThe harbor froze last night and the boats are still in it.\n\nYours, Tom\n",
+    );
+    plain(
+        "Letter 2.md",
+        "Dear Mara,\n\nNo word from you. I sold the piano and kept the stool.\n\nYours, Tom\n",
+    );
+    plain("Letter 3.md", "Come home.\n");
+    plain(
+        "Draft-V2.md",
+        "A chapter about the lighthouse keeper's daughter.\n",
+    );
+    plain("Draft.md", "Things I know about ropes, and one I don't.\n");
+    plain("Storm (1).md", "Then the roof went.\n");
+    plain("Storm.md", "It began with the gulls leaving.\n");
+    plain(
+        "Untitled 2.md",
+        &format!(
+            "{sheet}The cellar. Ivo wants the key and says he wants the wine, and nobody in the house believes him.\n"
+        ),
+    );
+    plain(
+        "Untitled.md",
+        &format!(
+            "{sheet}The attic. Nell wants the letters burned before the notary gets up those stairs with his lamp.\n"
+        ),
+    );
+    // And one that is a copy: the same scene, a bit further on.
+    let harbor = "The ferry left at dawn with nobody on it but the cook. The gulls went along as far as the bar, and there they sat down on the water and waited.";
+    plain("Harbor.md", &format!("{harbor}\n"));
+    plain("Harbor 2.md", &format!("{harbor} Nobody came back.\n"));
+
+    let p = Project::load(&d).unwrap();
+    let copies: Vec<_> = p
+        .nodes
+        .iter()
+        .filter(|n| n.parked)
+        .map(|n| n.path.file_name().unwrap().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(copies, ["Harbor 2.md"]);
+    let all: usize = p
+        .nodes
+        .iter()
+        .filter(|n| n.in_manuscript && !n.parked)
+        .map(|n| grimoire_core::notes::count_words(&n.body))
+        .sum();
+    assert_eq!(p.total_words(), all, "every scene counts");
+    assert!(node(&p, "Letter 2.md").compile && node(&p, "Draft-V2.md").compile);
+
+    // Renamed or moved, a scene takes its versions along and nothing else.
+    project::rename(&ch.join("Letter.md"), "First letter").unwrap();
+    project::rename(&ch.join("Harbor.md"), "Quay").unwrap();
+    let now = names(&d);
+    for name in ["Letter 2.md", "Letter 3.md", "Quay.md", "Quay 2.md"] {
+        assert!(now.contains(&name.to_string()), "{name}: {now:?}");
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// "Letter 2" is a scene here, so the copy Dropbox made of it is a version of
+/// the second letter, not of the first.
+#[test]
+fn a_copy_of_a_second_letter_isnt_a_copy_of_the_first() {
+    let d = book("second-letter");
+    let ch = chapter(&d);
+    let second = "No word from you. I sold the piano and kept the stool.";
+    let copy = ch.join("Letter 2 (Ada's conflicted copy 2026-05-01).md");
+    fs::write(ch.join("Letter.md"), "The harbor froze last night.\n").unwrap();
+    fs::write(ch.join("Letter 2.md"), format!("{second}\n")).unwrap();
+    fs::write(&copy, format!("{second} Come home.\n")).unwrap();
+
+    let of = sync::copy_of_path(&copy).unwrap();
+    assert_eq!(of.original, "Letter 2");
+    let seen = sync::Fingerprint::read(&ch.join("Letter 2.md"));
+    project::settle(&d, &copy, Settle::TakeCopy, seen).unwrap();
+    let read = |name: &str| fs::read_to_string(ch.join(name)).unwrap();
+    assert_eq!(read("Letter.md"), "The harbor froze last night.\n");
+    assert_eq!(read("Letter 2.md"), format!("{second} Come home.\n"));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// Dropbox says itself what its copy is of. The first letter's words in it
+/// don't make it a copy of that one: they were brought over from there.
+#[test]
+fn a_copy_of_a_second_letter_stays_one_when_it_reads_like_the_first() {
+    let d = book("second-letter-alike");
+    let ch = chapter(&d);
+    let harbor = "The ferry left at dawn with nobody on it but the cook. The gulls went along as far as the bar, and there they sat down on the water and waited.";
+    let second = "No word from you. I sold the piano and kept the stool.";
+    let copy = ch.join("Letter 2 (conflicted copy).md");
+    fs::write(ch.join("Letter.md"), harbor).unwrap();
+    fs::write(ch.join("Letter 2.md"), second).unwrap();
+    fs::write(&copy, format!("{harbor} Nobody came back.")).unwrap();
+
+    assert_eq!(sync::copy_of_path(&copy).unwrap().original, "Letter 2");
+    assert!(sync::copies_of(&ch.join("Letter.md")).is_empty());
+    project::settle(&d, &copy, Settle::TakeCopy, None).unwrap();
+    assert_eq!(text(&ch.join("Letter.md")), harbor);
+    assert!(text(&ch.join("Letter 2.md")).ends_with("Nobody came back."));
+    let _ = fs::remove_dir_all(&d);
+}
+
+/// The copy of a scene with a very long name has only a part of that name. It
+/// goes where the scene goes all the same, and can be settled.
+#[test]
+fn a_copy_follows_a_scene_with_a_very_long_name() {
+    let d = book("long-name");
+    let harbor = "The ferry left at dawn with nobody on it but the cook, and the gulls went along as far as the bar.";
+    let name = format!("03-{}end.md", "a very long title ".repeat(13));
+    let scene = put(&d, &name, "Long", harbor);
+    let later = text(&scene).replace("the bar.", "the bar. Nobody came back.");
+    let copy = sync::write_conflict_copy(&scene, &later).unwrap();
+
+    let moved = project::move_item(&d, &scene, true).unwrap().target;
+    assert!(moved.exists() && moved != scene);
+    assert!(!copy.exists(), "it went along");
+    let copies = sync::copies_of(&moved);
+    assert_eq!(copies.len(), 1, "{:?}", names(&d));
+    assert_eq!(text(&copies[0].0), later);
+
+    let both = project::settle(&d, &copies[0].0, Settle::KeepBoth, None).unwrap();
+    assert!(text(&both.kept.unwrap()).contains("Nobody came back."));
+    assert!(text(&moved).contains("as far as the bar.\n"));
+    assert!(sync::copies_of(&moved).is_empty());
     let _ = fs::remove_dir_all(&d);
 }

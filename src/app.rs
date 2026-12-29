@@ -37,10 +37,17 @@ use grimoire_core::timeline::Entry;
 
 mod aids;
 pub(crate) mod backup;
+mod box_views;
+mod chapter_alone;
 pub(crate) mod checks;
+pub(crate) mod click;
 pub(crate) mod continuity;
 mod day_words;
-pub(crate) mod documents;
+pub(crate) mod desks;
+mod documents;
+mod drive_copies;
+#[cfg(target_os = "linux")]
+pub(crate) mod headings;
 pub(crate) mod journal;
 pub(crate) mod layout;
 pub(crate) mod lexicon;
@@ -48,6 +55,9 @@ pub(crate) mod milestones;
 pub(crate) mod outline;
 pub(crate) mod overlays;
 pub(crate) use layout as pair;
+pub(crate) mod page;
+#[cfg(target_os = "linux")]
+pub(crate) mod page_view;
 pub(crate) mod pins;
 pub(crate) mod productivity;
 pub(crate) mod project_names;
@@ -56,7 +66,10 @@ pub(crate) mod read;
 pub(crate) mod review_notes;
 pub(crate) mod shell;
 pub(crate) mod spark;
+mod strip;
 pub(crate) mod study;
+#[cfg(target_os = "linux")]
+pub(crate) mod text_pictures;
 mod timeline;
 pub(crate) mod workflow;
 pub(crate) mod wros;
@@ -91,6 +104,10 @@ const RETRY: Duration = Duration::from_secs(10);
 /// when their size or time moved.
 const DISK_CHECK: Duration = Duration::from_secs(2);
 const CHALLENGE_NOTICE_PREFIX: &str = "Today's challenge: ";
+/// Said once when the folder of an open project goes away; see
+/// [`App::hold_words`].
+const PROJECT_AWAY: &str = "the project's folder isn't there just now · keep writing: \
+     your words are kept on this computer and saved once it's back";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SaveState {
@@ -126,6 +143,25 @@ pub const RECOVER_CHOICES: [&str; 3] = [
     "Decide later (offered again next time)",
 ];
 
+/// A scene or note as it was in a session: which session, where the file was
+/// then (from the project's folder), and all that it said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Then {
+    pub hash: String,
+    pub path: PathBuf,
+    pub text: String,
+}
+
+impl Then {
+    /// What it was called.
+    fn title(&self) -> String {
+        let front = project::split_frontmatter(&self.text).0;
+        front
+            .and_then(|f| project::front_scalar(&f, "title"))
+            .unwrap_or_else(|| grimoire_core::titles::of_file(&self.path))
+    }
+}
+
 #[derive(Debug, Clone)]
 enum TreeStep {
     /// Things moved on disk: a delete (to the trash) or a move. Each batch was
@@ -135,13 +171,9 @@ enum TreeStep {
         batches: Vec<Vec<(PathBuf, PathBuf)>>,
         links: bool,
     },
-    /// A rename, by name, so a scene's `title:` goes back too.
-    Renamed {
-        from: PathBuf,
-        to: PathBuf,
-        old: String,
-        new: String,
-    },
+    /// A rename, with what it takes to undo it to the letter: the file name,
+    /// a scene's `title:`, and the links that followed.
+    Renamed { done: project::Renamed, new: String },
     /// The sections were put in a new order.
     Sections {
         what: String,
@@ -161,6 +193,14 @@ enum TreeStep {
         what: String,
         scenes: Vec<(PathBuf, String, String)>,
         metrics: HashMap<PathBuf, grimoire_core::measure::Counts>,
+    },
+    /// What's written about a scene or a note (how far along, what happens,
+    /// who tells it): all of its frontmatter, before and after.
+    Details {
+        what: String,
+        path: PathBuf,
+        before: Option<String>,
+        after: Option<String>,
     },
     /// A conflict copy settled: what moved (to the trash, or into place as a
     /// scene of its own) and whole files whose text changed, so one Ctrl-Z
@@ -198,12 +238,10 @@ impl Setup {
     }
 }
 
-/// A PDF for LibreOffice to make off the main thread: what it is ("PDF",
-/// "paperback PDF"), and the work.
-type PdfJob = (
-    &'static str,
-    Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>,
-);
+/// A PDF to make off the main thread: what it is ("PDF", "paperback PDF"),
+/// and the work.
+pub(in crate::app) type PdfJob = (&'static str, PdfWork);
+pub(in crate::app) type PdfWork = Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>;
 
 /// An automatic merge left alone after a rollback: the copy, and the scene
 /// and copy as they stood then (contents and when each was last written).
@@ -245,6 +283,7 @@ pub struct App {
     pub workflow: workflow::Workflow,
     pub views: documents::Views,
     pub desk_view: outline::DeskView,
+    pub(crate) box_views: box_views::BoxViews,
     pub pair: pair::State,
     pub commonplace: outline::CommonplaceDesk,
     pub project: Project,
@@ -334,6 +373,15 @@ pub struct App {
     last_attempt: Option<Instant>,
     /// Scenes whose pre-session text is already in history.
     pre_snapshotted: HashSet<PathBuf>,
+    /// Scenes as they were before the session's first change, still waiting
+    /// for room in the history.
+    unkept: HashMap<PathBuf, String>,
+    /// Why earlier versions can't be kept right now, if they can't.
+    no_history: Option<String>,
+    /// The project's folder isn't there, and the writer has been told.
+    pub(crate) away: bool,
+    /// What the author's or the look box held when it couldn't be saved.
+    stuck_on: Option<project::ProjectMeta>,
     /// Undo for scenes that aren't open, so switching back still undoes.
     undo_stash: HashMap<PathBuf, editor::History>,
     /// What was at each path when the writer was asked about deleting it for good.
@@ -385,10 +433,34 @@ pub struct App {
     pub rect_beside: Rect,
     /// Focus mode: only the prose and any urgent warnings.
     pub focus_mode: bool,
+    /// The desk draws the bars, the menus and the boxes over it on surfaces of
+    /// their own, so a view draws none.
+    pub bars_apart: bool,
+    /// Where the names of the views that share a tile were drawn last.
+    pub(crate) strip_hits: Vec<(Rect, outline::DeskView)>,
     /// The widest a line of prose runs (0: the whole pane), and whether focus
     /// mode keeps the line being written mid-screen. From settings.toml.
     pub line_width: usize,
     pub typewriter: bool,
+    /// The scene as Typst, while its box is open.
+    pub(crate) source: Option<overlays::Source>,
+    /// Formatting shows while typing. Without it, its signs do.
+    pub formatting: bool,
+    /// How headings look then.
+    pub headings: grimoire_core::settings::Headings,
+    #[cfg(target_os = "linux")]
+    pub(crate) big_letters: headings::BigLetters,
+    #[cfg(target_os = "linux")]
+    pub(crate) text_pictures: text_pictures::TextPictures,
+    /// The outline stays beside the page while writing.
+    pub outline_beside: bool,
+    /// The line above a chapter that is alone on the screen: where you are,
+    /// and the next chapter.
+    pub(crate) path_hits: [Rect; 2],
+    cite_names: page::CiteNames,
+    /// The chapter as it will print.
+    #[cfg(target_os = "linux")]
+    pub(crate) page_view: page_view::PageView,
     pub pomodoro_chime: bool,
     /// The editor's whole pane, for clicks: `rect_editor` is only the column
     /// the prose is set in.
@@ -405,8 +477,14 @@ pub struct App {
     /// Session history is on for this book (checked once at launch).
     pub sessions_on: bool,
     pub(crate) timeline: Option<timeline::Timeline>,
+    /// The book file behind the project's folder. An old project has none.
+    pub(crate) book_file: Option<crate::book_file::BookFile>,
+    /// This project is being moved to the new format.
+    pub(crate) moving: Option<overlays::new_format::Moving>,
+    /// What this project said before is being forgotten.
+    pub(crate) forgetting: Option<crate::backup_service::Job<()>>,
     /// A PDF being made from the manuscript, off the main thread.
-    /// PDFs being made off the main thread by LibreOffice: which one ("PDF",
+    /// PDFs being made off the main thread: which one ("PDF",
     /// "paperback PDF") and how it went, one message each.
     pdf_job: Option<std::sync::mpsc::Receiver<(&'static str, Result<PathBuf, String>)>>,
     /// The manuscript PDF whose real note export can complete lesson 34.
@@ -449,6 +527,8 @@ pub struct App {
     pub merge_panes: std::cell::Cell<[(Rect, usize); 2]>,
     /// The last address handed to a browser (tests read it; nothing opens).
     pub last_opened: Option<String>,
+    /// Addresses and folders handed to the system, until each is open or failed.
+    openers: Vec<std::sync::mpsc::Receiver<String>>,
     /// Whether this app starts threads and reads ~/.config; off in tests.
     background: bool,
     /// The reading aloud in progress, if there is one.
@@ -456,9 +536,18 @@ pub struct App {
     /// The corkboard to come back to after naming, renaming or deleting a
     /// card from it.
     pub cork_back: Option<(Overlay, Focus)>,
+    /// How many columns the corkboard's cards had when it was drawn.
+    pub cork_room: std::cell::Cell<usize>,
+    /// What a click does on the box that's up, by where it was drawn.
+    pub box_hits: std::cell::RefCell<Vec<(Rect, click::Hit)>>,
+    /// The key a click on a box stands for, until it's pressed.
+    pub clicked: Option<ratatui::crossterm::event::KeyEvent>,
     /// The sessions list a change was opened from, kept so that closing the
     /// change comes back to the same session and the same row.
     pub sessions_back: Option<Overlay>,
+    /// How far a text with changes in it can be read, up and down from where
+    /// it opens; set as it's drawn.
+    pub reads: std::cell::Cell<(isize, isize)>,
     /// A search across the book that a match was opened from: what was
     /// looked for, the replacement if one was typed, and the row.
     pub book_find: Option<(String, Option<String>, usize)>,
@@ -531,56 +620,6 @@ pub struct BesidePane {
 pub enum CardField {
     Synopsis,
     Pov,
-}
-
-/// Width of one index card, border included, plus the gap after it.
-pub const CARD_W: u16 = 30;
-
-/// The export dialog's "How much" choices.
-pub const SAMPLE_KINDS: [&str; 4] = [
-    "the whole project",
-    "the first chapters",
-    "chapters",
-    "the first words",
-];
-
-/// What to type for each kind, to start with.
-pub fn sample_default(kind: usize) -> String {
-    match kind {
-        1 => "3".into(),
-        2 => "1-3".into(),
-        3 => "10000".into(),
-        _ => String::new(),
-    }
-}
-
-/// The export dialog's sample, as an export scope.
-pub fn sample_scope((kind, text): &(usize, String)) -> Result<export::Scope, String> {
-    let digits = |s: &str| {
-        s.trim()
-            .trim_end_matches('\0')
-            .replace(',', "")
-            .parse::<usize>()
-            .ok()
-            .filter(|&n| n > 0)
-    };
-    match kind {
-        1 => digits(text)
-            .map(export::Scope::first)
-            .ok_or_else(|| "how many chapters? type a number".into()),
-        2 => {
-            let t = text.replace('–', "-");
-            let (a, b) = t.split_once('-').unwrap_or((&t, &t));
-            match (digits(a), digits(b)) {
-                (Some(from), Some(to)) if from <= to => Ok(export::Scope::Chapters { from, to }),
-                _ => Err("which chapters? type a range like 1-3".into()),
-            }
-        }
-        3 => digits(text)
-            .map(export::Scope::Words)
-            .ok_or_else(|| "how many words? type a number".into()),
-        _ => Ok(export::Scope::Whole),
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -732,10 +771,16 @@ pub enum Overlay {
     },
     /// Naming a whole new book. A plain name goes beside the book that's
     /// open; a path (`~/…`, `/…`) goes exactly there. `shape` is what it
-    /// starts as: a novel, a short story or blank.
+    /// starts as, and `part` what its big pieces are called.
     NewBook {
+        sel: usize,
         buf: String,
         shape: project::Template,
+        part: usize,
+    },
+    /// The page a new writer meets first, over a desk that's ready.
+    Welcome {
+        sel: usize,
     },
     /// Words each week, the pace lately, and when the book's goal comes.
     Progress,
@@ -752,11 +797,14 @@ pub enum Overlay {
         compile: bool,
         aliases: String,
     },
-    /// The book's word goal and a day's: two numbers to type, or a preset.
+    /// The project's word goal, a day to be done by and a day's words: typed,
+    /// or one of a few to start from.
     Goals {
         sel: usize,
         book: String,
+        by: String,
         day: String,
+        fresh: bool,
     },
     /// Reading the scene aloud: the sentence being read is highlighted, and
     /// the keys pause, skip and stop.
@@ -822,6 +870,12 @@ pub enum Overlay {
     Settle {
         copy: PathBuf,
         sel: usize,
+        /// The scene and the copy as they were shown. Only these two are
+        /// settled: a version that arrived since hasn't been read by anyone.
+        seen: (
+            Option<grimoire_core::sync::Fingerprint>,
+            Option<grimoire_core::sync::Fingerprint>,
+        ),
     },
     /// A Drive copy merged paragraph by paragraph: each clash, one at a time.
     /// Each version scrolls on its own; `side` is the one the keys move
@@ -931,10 +985,15 @@ pub enum Overlay {
     /// One scene's changes in one session, as a word diff.
     SessionDiff {
         title: String,
-        label: String,
+        /// Which session this is, as a sentence.
+        says: String,
         before: String,
         after: String,
-        scroll: usize,
+        /// How far somebody has read on from the first change, up or down.
+        scroll: isize,
+        /// The scene at the end of the session, and as it was before it:
+        /// what can be brought back.
+        back: [Option<Then>; 2],
     },
     /// Export for readers: formats, which acts, how much, then the result.
     Export {
@@ -944,9 +1003,8 @@ pub enum Overlay {
         trim: grimoire_core::export_print::Trim,
         /// Each act by path, with its title and whether it's included.
         parts: Vec<(PathBuf, String, bool)>,
-        /// How much: the kind (see [`SAMPLE_KINDS`]) and the number or range
-        /// typed for it.
-        sample: (usize, String),
+        /// How much of the project goes in.
+        sample: overlays::HowMuch,
         sel: usize,
         /// The TKs found when Export was pressed; pressing it again exports
         /// anyway.
@@ -962,11 +1020,32 @@ pub enum Overlay {
         look: grimoire_core::submission::Manuscript,
         back: Option<Box<Overlay>>,
     },
+    /// How the paperback's pages look, as rows.
+    Paperback {
+        sel: usize,
+        look: project::PaperbackMeta,
+        back: Option<Box<Overlay>>,
+    },
+    /// What a shop wants to know about the ebook, as rows to fill in.
+    Ebook {
+        sel: usize,
+        fields: Vec<String>,
+        /// What there is to say about the cover, as things are.
+        cover: String,
+        back: Option<Box<Overlay>>,
+    },
     /// The byline and the title page's contact block.
     Author {
         sel: usize,
         fields: Vec<String>,
+        /// How many of the fields are lines of the address.
+        address: usize,
         back: Option<Box<Overlay>>,
+    },
+    /// A picture for the scene: where the file is, and the words under it.
+    InsertPicture {
+        sel: usize,
+        fields: Vec<String>,
     },
     /// Where this project is kept, and what can be done about it: how many
     /// files it is and how much room they take, counted once on opening.
@@ -979,6 +1058,12 @@ pub enum Overlay {
     ExportCommonplace {
         sel: usize,
     },
+    /// Moving to the new format, and the plain copies changed outside.
+    NewFormat(overlays::new_format::NewFormat),
+    /// The scene as Typst (`App::source`).
+    Source,
+    /// Forgetting what the project said before.
+    Forget(overlays::forget::Forget),
     /// Destination folder prompt for Export WrOS library….
     ExportWrosLibrary {
         buf: String,
@@ -1012,7 +1097,12 @@ pub enum Overlay {
         sel: usize,
         /// Only this POV's cards are lit.
         pov: Option<String>,
-        typing: Option<(CardField, String)>,
+        typing: Option<(
+            CardField,
+            String,
+            PathBuf,
+            Option<grimoire_core::sync::Fingerprint>,
+        )>,
     },
     /// A scene's kept versions, with what changed since each.
     History {
@@ -1070,6 +1160,19 @@ impl App {
     }
 
     pub fn new(project: Project) -> Result<Self> {
+        // Tests that open a project directly must not run the writer's startup
+        // migrations or start background work with their settings.
+        if cfg!(test) {
+            return Self::with(
+                project,
+                Setup {
+                    music: music::Config::default(),
+                    theme: theme::default_theme(),
+                    settings: Settings::default(),
+                    background: false,
+                },
+            );
+        }
         let mut app = Self::with(project, Setup::from_config())?;
         app.state_file = Some(books::state_path());
         app.sync_boot_theme_if_changed(Path::new("/etc/wros/boot-theme.toml"));
@@ -1082,6 +1185,9 @@ impl App {
     /// An App from what [`Setup`] hands it: nothing read from ~/.config, and
     /// with `background` off no threads started — how the tests build one.
     pub fn with(mut project: Project, setup: Setup) -> Result<Self> {
+        // Recovery looks for stranded words even with background work off.
+        #[cfg(test)]
+        crate::ui_tests::own_data();
         let deck = wros::Deck::load(&project.root, setup.background);
         let views = documents::Views::new(&project.root)?;
         let pins = pins::Pins::load(&project.root);
@@ -1174,6 +1280,7 @@ impl App {
             workflow,
             views,
             desk_view: outline::DeskView::default(),
+            box_views: box_views::BoxViews::default(),
             pair: Default::default(),
             commonplace: outline::CommonplaceDesk::default(),
             project,
@@ -1230,6 +1337,10 @@ impl App {
             save_state: SaveState::Clean,
             last_attempt: None,
             pre_snapshotted: HashSet::new(),
+            unkept: HashMap::new(),
+            no_history: None,
+            away: false,
+            stuck_on: None,
             undo_stash: HashMap::new(),
             asked_about: HashMap::new(),
             tree_undo: Vec::new(),
@@ -1245,7 +1356,8 @@ impl App {
             spell_lang: spell::Language::parse(&setup.settings.spelling),
             icons_on: setup.settings.icons,
             speller: None,
-            user_dict: setup.background.then(spell::user_dictionary),
+            user_dict: setup.background
+                .then(|| spell::user_dictionary(&grimoire_core::paths::config_dir())),
             speller_rx: None,
             tree_drag: None,
             screen: (120, 40),
@@ -1255,8 +1367,22 @@ impl App {
             beside: None,
             rect_beside: Rect::default(),
             focus_mode: false,
+            bars_apart: false,
+            strip_hits: Vec::new(),
             line_width: setup.settings.line_width,
             typewriter: setup.settings.typewriter,
+            source: None,
+            formatting: setup.settings.formatting,
+            headings: setup.settings.headings,
+            #[cfg(target_os = "linux")]
+            big_letters: Default::default(),
+            #[cfg(target_os = "linux")]
+            text_pictures: Default::default(),
+            outline_beside: setup.settings.outline_beside,
+            path_hits: Default::default(),
+            cite_names: Default::default(),
+            #[cfg(target_os = "linux")]
+            page_view: Default::default(),
             pomodoro_chime: setup.settings.pomodoro_chime,
             rect_prose: Rect::default(),
             side_room: true,
@@ -1265,6 +1391,9 @@ impl App {
             last_resume: None,
             sessions_on: false,
             timeline: None,
+            book_file: None,
+            moving: None,
+            forgetting: None,
             pdf_job: None,
             footnote_export_pending: None,
             office: None,
@@ -1284,11 +1413,16 @@ impl App {
             about_game_link: std::cell::Cell::default(),
             merge_panes: std::cell::Cell::default(),
             last_opened: None,
+            openers: Vec::new(),
             background: setup.background,
             day_noted: None,
             reading: None,
             cork_back: None,
+            cork_room: std::cell::Cell::default(),
+            box_hits: std::cell::RefCell::default(),
+            clicked: None,
             sessions_back: None,
+            reads: Default::default(),
             book_find: None,
             from_sheet: None,
             books_home,
@@ -1310,13 +1444,18 @@ impl App {
                     app.sessions_on = sessions::is_enabled(&app.project.root);
                 }
             }
+            if let Err(e) = recovery::away::bring_home(&app.project) {
+                app.deck.shell.notices.push(&format!(
+                    "Words kept while this project's folder was away couldn't come back into it: {e:#}"
+                ));
+            }
             let adopted = recovery::adopt_interrupted_saves(&app.project);
             let items = recovery::pending(&app.project);
             if !items.is_empty() {
                 app.overlay = Overlay::Recover { items, sel: 0 };
             }
             if let Some(i) = guide.or(first_scene) {
-                app.editor = productivity::source_editor(&app.project.nodes[i].body);
+                app.editor = app.page_editor(&app.project.nodes[i].body);
                 app.open = Some(i);
                 if let Some(pos) = app.visible.iter().position(|&v| v == i) {
                     app.sel = pos;
@@ -1329,6 +1468,10 @@ impl App {
             }
             app.resume_where_left();
             app.note_where_it_syncs(setup.background);
+            if setup.background {
+                app.book_file = crate::book_file::BookFile::start(&app.project.root);
+                app.note_format();
+            }
             if let Err(e) = app.ensure_document_claims() {
                 app.msg = format!("document identity warning: {e}; no unsafe save will be attempted");
             }
@@ -1459,6 +1602,7 @@ impl App {
 
     /// Push editor contents back into the open node.
     pub fn flush(&mut self) {
+        self.page_follows_source();
         self.capture_productivity();
         self.flush_active_editor();
         if let Some(other) = &self.views.other
@@ -1512,7 +1656,7 @@ impl App {
             && self.project.nodes[i].never_read()
         {
             if self.open == Some(i) {
-                self.editor = productivity::source_editor("");
+                self.editor = self.page_editor("");
             }
             self.msg = format!(
                 "{} can't be edited yet: {}",
@@ -1523,7 +1667,7 @@ impl App {
         let _ = self.project.nodes[i].read_disk();
         if self.open == Some(i) {
             let (cy, cx) = (self.editor.cy, self.editor.cx);
-            self.editor = productivity::source_editor(&self.project.nodes[i].body);
+            self.editor = self.page_editor(&self.project.nodes[i].body);
             self.editor.place(cy, cx);
         }
         self.msg = format!(
@@ -1615,7 +1759,7 @@ impl App {
             let path = self.project.nodes[i].path.clone();
             self.undo_stash.insert(path, self.editor.take_history());
         }
-        self.editor = productivity::source_editor(&self.project.nodes[idx].body);
+        self.editor = self.page_editor(&self.project.nodes[idx].body);
         if let Some(h) = self.undo_stash.remove(&self.project.nodes[idx].path) {
             self.editor.set_history(h);
         }
@@ -1638,6 +1782,9 @@ impl App {
                 1 => "saved".into(),
                 n => format!("saved {n} scenes"),
             };
+            if pending > 0 && self.no_history.is_some() {
+                self.say_no_history();
+            }
             if !self.journal.warning.is_empty() {
                 self.msg.push_str(&format!("; {}", self.journal.warning));
             }
@@ -1648,6 +1795,36 @@ impl App {
         }
     }
 
+    /// The words are safe on disk, but there's no going back to an earlier
+    /// version of them: a writer should know that.
+    fn say_no_history(&mut self) {
+        let why = self.no_history.as_deref().unwrap_or("no room for them");
+        self.msg = format!("saved, but earlier versions can't be kept just now ({why})");
+    }
+
+    /// Keep the scene as it was before this session first changed it, so "how
+    /// it was this morning" is never lost. When it can't be kept yet, the text
+    /// waits here: the save that follows writes over the only other copy.
+    fn keep_from_before(&mut self, i: usize) -> Result<()> {
+        let path = self.project.nodes[i].path.clone();
+        if self.pre_snapshotted.contains(&path) {
+            return Ok(());
+        }
+        let before = match self.unkept.remove(&path) {
+            Some(before) => before,
+            None => match fs::read_to_string(&path) {
+                Ok(before) => before,
+                Err(_) => return Ok(()),
+            },
+        };
+        if let Err(e) = history::snapshot(&self.project.root, &path, &before, None) {
+            self.unkept.insert(path, before);
+            return Err(e);
+        }
+        self.pre_snapshotted.insert(path);
+        Ok(())
+    }
+
     /// Write every changed scene, keeping history as it goes. On a failure
     /// the words go to recovery and the status bar says so. True when
     /// everything that needed saving was saved.
@@ -1655,9 +1832,25 @@ impl App {
         self.commit_saves_inner(true)
     }
 
+    /// A recovery copy is enough to leave the project open or close it safely.
+    /// Its files can only be changed when the project itself is here.
+    fn save_before_project_change(&mut self) -> bool {
+        if !self.commit_saves() {
+            return false;
+        }
+        if self.folder_is_away() {
+            self.msg = "The project's folder isn't there. Try again when it is back.".into();
+            return false;
+        }
+        true
+    }
+
     fn commit_saves_inner(&mut self, record_timeline: bool) -> bool {
         self.flush();
         self.last_attempt = Some(Instant::now());
+        if self.folder_is_away() {
+            return self.hold_words();
+        }
         if let Err(e) = self.ensure_document_claims() {
             self.rescue();
             self.save_state = SaveState::Failed(e.to_string());
@@ -1673,19 +1866,25 @@ impl App {
             self.unsaved_since = None;
             return true;
         }
-        // The version from before this session first touched a scene always
-        // goes into history, so "how it was this morning" is never lost.
+        // A history that can't be written is no reason to hold back the words.
+        // The timeline has them too, when it works.
+        let plain_history = self.timeline.as_ref().is_none_or(|t| !t.last_record_ok());
+        let mut no_history = None;
         for &i in &dirty {
-            let path = self.project.nodes[i].path.clone();
-            if self.pre_snapshotted.insert(path.clone())
-                && let Ok(old) = fs::read_to_string(&path)
+            if let Err(e) = self.keep_from_before(i)
+                && plain_history
             {
-                let _ = history::snapshot(&root, &path, &old, None);
+                no_history = Some(project::short_reason(&e));
             }
         }
         let report = self.project.save_dirty();
         if !report.saved.is_empty() {
+            // Quit can be tried again before the next tick sees the edit.
+            self.deck.shell.backup.copies.stay();
             let now = Instant::now();
+            if let Some(book) = &mut self.book_file {
+                book.saved(now);
+            }
             self.deck.shell.backup.sync.saved(now);
             self.deck.shell.backup.auto.observe(now, true);
         }
@@ -1698,23 +1897,19 @@ impl App {
         // Waiting on a file that can't be read or checked yet: the words stay
         // unsaved in memory, and a copy goes to recovery in case Grimoire
         // closes before the file comes back.
-        for &i in &report.waiting {
-            let n = &self.project.nodes[i];
-            let _ = recovery::keep(&root, &n.path, &n.file_text());
-        }
+        let no_copy = self.keep_safe(&report.waiting).err();
         let notes_changed = report
             .saved
             .iter()
             .any(|&i| !self.project.nodes[i].in_manuscript);
-        let plain_history = self.timeline.as_ref().is_none_or(|t| !t.last_record_ok());
         let mut fallback_snapshot = false;
         for &i in &report.saved {
             let n = &self.project.nodes[i];
             if plain_history {
-                fallback_snapshot |= matches!(
-                    history::snapshot(&root, &n.path, &n.file_text(), Some(history::GAP)),
-                    Ok(true)
-                );
+                match history::snapshot(&root, &n.path, &n.file_text(), Some(history::GAP)) {
+                    Ok(kept) => fallback_snapshot |= kept,
+                    Err(e) => no_history = Some(project::short_reason(&e)),
+                }
             }
             recovery::clear(&root, &n.path);
         }
@@ -1730,6 +1925,12 @@ impl App {
         if report.failed.is_empty() {
             for (i, _) in report.parked.iter().chain(&report.gone) {
                 recovery::clear(&root, &self.project.nodes[*i].path);
+            }
+            if let Some(why) = no_copy {
+                self.save_state = SaveState::Failed(why.clone());
+                self.msg =
+                    format!("{why}. Keep this project open and copy your words somewhere safe.");
+                return false;
             }
             if let Some(&i) = report.waiting.first() {
                 let n = &self.project.nodes[i];
@@ -1754,12 +1955,20 @@ impl App {
             }
             self.unsaved_since = None;
             self.save_resume(false);
+            let news = no_history.is_some() && self.no_history.is_none();
+            // A scene that was changed elsewhere is said first. This can wait
+            // for the next save.
+            if !news || report.parked.is_empty() && report.gone.is_empty() {
+                self.no_history = no_history;
+                if news {
+                    self.say_no_history();
+                }
+            }
             return true;
         }
-        let mut kept = true;
+        let mut kept = no_copy.is_none();
         for (i, _) in &report.failed {
-            let n = &self.project.nodes[*i];
-            kept &= recovery::keep(&root, &n.path, &n.file_text()).is_ok();
+            kept &= recovery::keep_somewhere(&self.project, *i).is_ok();
         }
         let (i, why) = &report.failed[0];
         let title = self.project.nodes[*i].title.clone();
@@ -1774,6 +1983,94 @@ impl App {
             )
         };
         false
+    }
+
+    /// Copies of words that can't go to their files yet, in case WrOS closes
+    /// before they can. An error, in words, when one of them has no safe place.
+    fn keep_safe(&self, waiting: &[usize]) -> std::result::Result<(), String> {
+        let mut lost = Ok(());
+        // What stands where the project was isn't its own: nothing is put there.
+        let away = self.folder_is_away();
+        for &i in waiting {
+            let n = &self.project.nodes[i];
+            let kept = if away {
+                recovery::away::keep(&self.project, i)
+            } else {
+                recovery::keep_somewhere(&self.project, i)
+            };
+            if let Err(e) = kept
+                && lost.is_ok()
+            {
+                lost = Err(format!(
+                    "couldn't save {}, or keep a copy of it ({})",
+                    n.title,
+                    project::short_reason(&e)
+                ));
+            }
+        }
+        lost
+    }
+
+    /// Has the project's folder gone? One that's emptied down to WrOS's own
+    /// files is still there.
+    ///
+    /// Once it has gone, something else in its place isn't this project: a
+    /// drive with another one on it.
+    fn folder_is_away(&self) -> bool {
+        let root = &self.project.root;
+        (!project::is_here(root) && !root.join(".grimoire").is_dir())
+            || self.project.root_was_replaced()
+            || (self.away && !self.project.is_still_there())
+    }
+
+    /// The project's folder isn't there: a drive was pulled out, a network
+    /// drive dropped, the folder was moved while it was open. Nothing in it
+    /// was deleted. The whole project stays open, and the words that aren't in
+    /// it yet wait on this computer. False when they have no safe place.
+    fn hold_words(&mut self) -> bool {
+        let unsaved: Vec<usize> = (0..self.project.nodes.len())
+            .filter(|&i| self.project.nodes[i].dirty && self.project.nodes[i].kind == Kind::Scene)
+            .collect();
+        let told = std::mem::replace(&mut self.away, true);
+        if let Err(why) = self.keep_safe(&unsaved) {
+            self.save_state = SaveState::Failed(why.clone());
+            self.msg = format!(
+                "the project's folder isn't there just now, and {why}. Keep it open and copy your words somewhere safe."
+            );
+            return false;
+        }
+        self.save_state = SaveState::Waiting(PROJECT_AWAY.into());
+        if !told {
+            self.msg = PROJECT_AWAY.into();
+        }
+        true
+    }
+
+    /// Save, and say whether this can close without losing a word: all of it is
+    /// in its scenes, or on this computer while the project's folder is away.
+    pub(crate) fn words_are_safe(&mut self) -> bool {
+        self.commit_saves() && (self.project.dirty_count() == 0 || self.folder_is_away())
+    }
+
+    /// The project's folder is there again: what waited for it can be saved.
+    fn welcome_back(&mut self) {
+        self.away = false;
+        self.set_baseline(self.baseline);
+        if self.commit_saves() && self.project.dirty_count() == 0 {
+            self.msg = "the project's folder is back · all saved".into();
+        }
+    }
+
+    /// Something to read once a project has closed while its folder was away:
+    /// where the words are that couldn't go into it.
+    pub fn parting_words(&self) -> Option<String> {
+        (self.away && self.project.dirty_count() > 0).then(|| {
+            format!(
+                "The project's folder isn't there just now. What you wrote since is kept on this \
+                 computer, and offered when you open the project again:\n  {}",
+                recovery::away::folder(&self.project.root).display()
+            )
+        })
     }
 
     /// "Today" starts again at midnight, even with Grimoire left open.
@@ -1939,6 +2236,19 @@ impl App {
         if due {
             self.last_disk_check = Some(Instant::now());
             self.flush();
+            if self.folder_is_away() {
+                if !self.away {
+                    self.commit_saves();
+                    self.away = true;
+                    if !matches!(self.save_state, SaveState::Failed(_)) {
+                        self.msg = PROJECT_AWAY.into();
+                    }
+                }
+                return;
+            }
+            if self.away {
+                self.welcome_back();
+            }
             if let Err(e) = self.ensure_document_claims() {
                 self.rescue();
                 self.save_state = SaveState::Failed(e.to_string());
@@ -1988,6 +2298,11 @@ impl App {
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_default()
         };
+        if change != DiskChange::Same
+            && let Some(book) = &mut self.book_file
+        {
+            book.saved(Instant::now());
+        }
         match change {
             DiskChange::Same => {}
             DiskChange::Adopted => {
@@ -2023,14 +2338,26 @@ impl App {
                 self.tree_stale = true;
             }
             DiskChange::Unavailable(why) => {
+                // An empty file may stay empty: the next start offers these.
+                let kept = why == project::Unavailable::empty() && self.keep_safe(&[i]).is_ok();
                 if open || self.project.nodes[i].dirty {
-                    self.msg = format!(
-                        "{title}: {} · what's here is kept, and nothing is saved over it until it can be read",
-                        why.why
-                    );
+                    self.msg = if kept {
+                        format!(
+                            "{title}: {} · the words here are kept, and offered next time if they aren't back by then",
+                            why.why
+                        )
+                    } else {
+                        format!(
+                            "{title}: {} · what's here is kept, and nothing is saved over it until it can be read",
+                            why.why
+                        )
+                    };
                 }
             }
             DiskChange::Available => {
+                if !self.project.nodes[i].dirty {
+                    recovery::clear(&self.project.root, &self.project.nodes[i].path);
+                }
                 if open {
                     self.update_document_editor(i);
                     self.msg = format!("{title} can be read again");
@@ -2054,17 +2381,6 @@ impl App {
             return;
         }
         self.tree_stale = false;
-        let open_was = [Pane::Primary, Pane::Secondary].map(|pane| {
-            (
-                pane,
-                self.view_open(pane).map(|i| {
-                    (
-                        self.project.nodes[i].path.clone(),
-                        self.project.nodes[i].seen,
-                    )
-                }),
-            )
-        });
         if let Err(e) = self.reload_tree() {
             self.msg = format!("couldn't re-read the project: {e}");
             self.reload_failed = Some(Instant::now());
@@ -2072,68 +2388,6 @@ impl App {
             return;
         }
         self.reload_failed = None;
-        for (pane, before) in open_was {
-            let Some((path, seen)) = before else {
-                continue;
-            };
-            if self.view_open(pane).is_some() {
-                continue;
-            }
-            // A unique, unchanged fingerprint can follow an external rename.
-            // Never guess between identical copies, use a parked/trash copy,
-            // or attach two views to a document already owned by the other.
-            let matches: Vec<usize> = seen
-                .map(|fp| {
-                    self.project
-                        .nodes
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(j, n)| {
-                            (n.kind == Kind::Scene
-                                && !n.parked
-                                && !self.project.in_trash(j)
-                                && n.seen == Some(fp))
-                            .then_some(j)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let [j] = matches.as_slice()
-                && self.view_open(pane.other()) != Some(*j)
-            {
-                let j = *j;
-                self.with_editor_view(pane, |app| {
-                    app.open = Some(j);
-                    if app.editor.text() != app.project.nodes[j].body {
-                        // Dirty old-path text was already parked by check_disk.
-                        // Adopt the moved disk version, never reflush stale text.
-                        app.editor.set_text(&app.project.nodes[j].body);
-                    }
-                });
-                if self.views.active == pane {
-                    self.reveal(j);
-                }
-                self.msg = format!(
-                    "{} was moved outside WrOS · followed it",
-                    self.project.nodes[j].title
-                );
-            } else {
-                self.undo_stash.remove(&path);
-                self.with_editor_view(pane, |app| {
-                    app.open = None;
-                    app.editor = productivity::source_editor("");
-                });
-                if pane == Pane::Secondary {
-                    self.views.secondary_visible = false;
-                }
-                if self.focus.pane() == Some(pane) {
-                    self.focus = Focus::Tree;
-                }
-            }
-        }
-        if self.view_open(Pane::Secondary).is_none() {
-            self.swap_editor_context(Pane::Primary);
-        }
         if let Err(e) = self.ensure_document_claims() {
             self.rescue();
             self.save_state = SaveState::Failed(e.to_string());
@@ -2141,14 +2395,89 @@ impl App {
         }
     }
 
+    /// The scene open in `pane` isn't where it `was` any more. If the same
+    /// words turned up somewhere else, it was moved or renamed there: follow
+    /// it. Not to one that was `alike` all along, as a new project's empty
+    /// scenes are; and where a whole part moved, to the one in the same place
+    /// in it. Between two that fit equally well there's no telling. Otherwise
+    /// it closes, or the next words would be typed into nothing.
+    fn follow_or_close(&mut self, pane: Pane, was: &project::Node, alike: &[PathBuf]) {
+        let same_place = |p: &Path| {
+            let parts = p.components().rev().zip(was.path.components().rev());
+            parts.take_while(|(a, b)| a == b).count()
+        };
+        let fits: Vec<(usize, usize)> = was
+            .seen
+            .map(|fp| {
+                (self.project.nodes.iter().enumerate())
+                    .filter(|(j, n)| {
+                        n.kind == Kind::Scene
+                            && !n.parked
+                            && !self.project.in_trash(*j)
+                            && n.seen == Some(fp)
+                            && !alike.contains(&n.path)
+                    })
+                    .map(|(j, n)| (same_place(&n.path), j))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let best = fits.iter().map(|&(place, _)| place).max();
+        let mut nearest = fits.iter().filter(|&&(place, _)| Some(place) == best);
+        let moved = match (nearest.next(), nearest.next()) {
+            (Some(&(_, j)), None) => Some(j),
+            _ => None,
+        };
+        // Never two views of one document.
+        if let Some(j) = moved.filter(|&j| self.view_open(pane.other()) != Some(j)) {
+            self.with_editor_view(pane, |app| {
+                app.open = Some(j);
+                if app.editor.text() != app.project.nodes[j].body {
+                    // What wasn't saved is kept already: show what the moved
+                    // file says, or the next key would write over it.
+                    app.editor.set_text(&app.project.nodes[j].body);
+                }
+            });
+            if self.views.active == pane {
+                self.reveal(j);
+            }
+            self.msg = format!(
+                "{} was moved outside WrOS · followed it",
+                self.project.nodes[j].title
+            );
+            return;
+        }
+        self.undo_stash.remove(&was.path);
+        self.with_editor_view(pane, |app| {
+            app.open = None;
+            app.editor = app.page_editor("");
+        });
+        if pane == Pane::Secondary {
+            self.views.secondary_visible = false;
+        }
+        if self.focus.pane() == Some(pane) {
+            self.focus = Focus::Tree;
+        }
+    }
+
     /// Save everything before quitting — and where you were, and the session
     /// if session history is on. False (with a message) if something couldn't
     /// be saved; its words are in recovery either way.
     pub fn try_quit(&mut self) -> bool {
-        self.save_before_leaving() && self.sync_before_leave()
+        self.save_before_leaving() && self.sync_before_leave() && self.copy_before_leave()
+    }
+
+    /// The same as [`App::sync_tick`], without the wait.
+    #[cfg(test)]
+    pub(crate) fn look_at_the_disk(&mut self) {
+        self.last_disk_check = None;
+        self.sync_tick();
     }
 
     fn save_before_leaving(&mut self) -> bool {
+        // Its words are safe on this computer, and nothing else can be written.
+        if self.folder_is_away() {
+            return self.words_are_safe();
+        }
         if !self.commit_saves() || self.project.dirty_count() != 0 || !self.save_outline_panes() {
             return false;
         }
@@ -2175,18 +2504,15 @@ impl App {
     }
 
     /// Last resort after a crash: keep every unsaved scene in recovery rather
-    /// than trusting a half-broken state to write the real files.
-    pub fn rescue(&mut self) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.flush()));
-        let root = self.project.root.clone();
-        for n in self
-            .project
-            .nodes
-            .iter()
-            .filter(|n| n.dirty && n.kind == Kind::Scene)
-        {
-            let _ = recovery::keep(&root, &n.path, &n.file_text());
-        }
+    /// than trusting a half-broken state to write the real files. False when
+    /// some of them have no safe copy anywhere.
+    pub fn rescue(&mut self) -> bool {
+        let flushed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.flush())).is_ok();
+        let unsaved: Vec<usize> = (0..self.project.nodes.len())
+            .filter(|&i| self.project.nodes[i].dirty && self.project.nodes[i].kind == Kind::Scene)
+            .collect();
+        self.keep_safe(&unsaved).is_ok() && flushed
     }
 
     // ---- undo, cut and paste -------------------------------------------
@@ -2287,6 +2613,11 @@ impl App {
             self.paste(&text);
             return;
         }
+        if self.overlay == Overlay::Source {
+            let text = self.clipboard_text();
+            self.paste_source(&text);
+            return;
+        }
         if matches!(
             self.overlay,
             Overlay::Footnotes { .. } | Overlay::FootnoteReader(_) | Overlay::Help { .. }
@@ -2369,6 +2700,9 @@ impl App {
         } else {
             self.editor.clear_selection();
         }
+        if !by_word && self.page_move(key) {
+            return;
+        }
         let rows = self.editor.layout(self.edit_width);
         match key {
             Key::Left if by_word => self.editor.word_left(),
@@ -2450,6 +2784,18 @@ impl App {
             return;
         }
         if self.editor.toggle_wrap(mark) {
+            if self.editor.selection().is_none() {
+                // Nothing on the page shows it yet.
+                let (look, name) = match mark {
+                    "*" => (self.editor.look()[0], "italic"),
+                    _ => (self.editor.look()[1], "bold"),
+                };
+                self.msg = if look {
+                    format!("what you type next is {name}")
+                } else {
+                    format!("what you type next isn't {name}")
+                };
+            }
             self.flush();
         } else {
             self.msg = "select some words in one paragraph, or put the cursor in a word".into();
@@ -2477,7 +2823,7 @@ impl App {
             return;
         }
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let name = self.project.nodes[idx].title.clone();
@@ -2513,11 +2859,15 @@ impl App {
     pub fn paste(&mut self, text: &str) {
         self.note_input();
         if matches!(self.overlay, Overlay::PaperDetails { .. }) {
-            self.paste_paper_details(text);
+            self.paste_overlay(text);
             return;
         }
         if matches!(self.overlay, Overlay::ProjectSources(_)) {
             self.paste_project_sources(text);
+            return;
+        }
+        if self.overlay == Overlay::Source {
+            self.paste_source(text);
             return;
         }
         if matches!(
@@ -2749,6 +3099,11 @@ impl App {
                     | Action::EditSecondary(_)
                     | Action::Beside(_)
             )
+            && !(self.desk_view == outline::DeskView::Second
+                && matches!(
+                    action,
+                    Action::ToggleSecondary | Action::SecondaryPicker | Action::EditSecondary(_)
+                ))
         {
             return Some("Switch to Write to use this project command.");
         }
@@ -2773,7 +3128,12 @@ impl App {
             | Action::SelectAll
             | Action::Italic
             | Action::Bold
+            | Action::Format(_)
+            | Action::Source
+            | Action::Page
+            | Action::PageBeside
             | Action::InsertFootnote
+            | Action::InsertPicture
             | Action::FindInScene
             | Action::FootnoteAtCaret
             | Action::PinCurrent
@@ -2892,12 +3252,7 @@ impl App {
             Action::BackUpNow => self.choose_in_settings(shell::SettingsRow::BackUpNow),
             // The menu's own key handling brings you back to the group you
             // were in; from anywhere else, the top.
-            Action::NewBook => {
-                self.overlay = Overlay::NewBook {
-                    buf: String::new(),
-                    shape: project::Template::Novel,
-                }
-            }
+            Action::NewBook => self.overlay = Overlay::new_book(),
             Action::OpenBook => {
                 // Opening the shelf always reads Documents afresh.
                 self.shelf_cache.take();
@@ -2912,20 +3267,16 @@ impl App {
             Action::SpellingLanguage => self.next_spelling_language(),
             Action::Italic => self.emphasis("*"),
             Action::Bold => self.emphasis("**"),
+            Action::Format(to) => self.format(to),
             Action::Paste => self.paste_clipboard(),
             Action::SelectAll => self.select_all(),
             Action::Restore => self.restore_selected(),
-            Action::Goals => {
-                self.overlay = Overlay::Goals {
-                    sel: 0,
-                    book: self.project.meta.target_words.to_string(),
-                    day: self.project.meta.daily_target.to_string(),
-                }
-            }
+            Action::Goals => self.open_goals(),
             Action::Voices => self.open_voices(),
             Action::TaughtWords => self.open_taught(),
             Action::WhereKept => self.open_kept(),
             Action::SaveCopy => self.save_copy(),
+            Action::ForgetHistory => self.open_forget(),
             Action::OpenBookAt(root) => {
                 let _ = self.open_book(&root);
             }
@@ -2987,12 +3338,19 @@ impl App {
             }
             Action::LineWidth => self.cycle_line_width(),
             Action::Typewriter => self.toggle_typewriter(),
+            Action::Formatting => self.toggle_formatting(),
+            Action::Headings => self.next_headings(),
+            Action::TreeBeside => self.toggle_tree_beside(),
+            Action::Source => self.open_source(),
+            Action::Page => self.toggle_page(),
+            Action::PageBeside => self.toggle_page_beside(),
             Action::PomodoroChime => {
                 self.pomodoro_chime = !self.pomodoro_chime;
                 Self::save_setting(|s| s.pomodoro_chime = self.pomodoro_chime);
             }
             Action::Help => self.open_help(None),
             Action::About => self.open_about(),
+            Action::Welcome => self.open_welcome(),
             Action::Donate => self.overlay = Overlay::Donate,
             Action::License => self.open_help(Some("license")),
             Action::HelpTopic(id) => self.open_help(Some(id)),
@@ -3008,6 +3366,7 @@ impl App {
             Action::Footnotes => self.open_footnotes(),
             Action::FootnoteAtCaret => self.open_footnote_at_caret(),
             Action::InsertFootnote => self.insert_new_footnote(),
+            Action::InsertPicture => self.ask_for_picture(),
             Action::ProjectSources => self.open_project_sources(),
             Action::ProjectSourcesTimeline => self.open_sources_timeline(),
             Action::ProjectSourcesConflict => self.open_sources_conflict(),
@@ -3040,6 +3399,8 @@ impl App {
             Action::ExportBrainMarkdown => self.open_brain_markdown_export(),
             Action::ManuscriptLook => self.open_look(None),
             Action::AuthorDetails => self.open_author(None),
+            Action::PaperbackLook => self.open_paperback(None),
+            Action::EbookDetails => self.open_ebook(None),
             Action::Sessions => self.open_sessions(),
             Action::MoveHistoryOut => self.move_history_out(),
             Action::SaveSession => {
@@ -3096,8 +3457,9 @@ impl App {
             .lines
             .iter()
             .enumerate()
-            .flat_map(|(l, line)| {
-                search::matches_with(line, query, self.find_opts)
+            .flat_map(|(l, _)| {
+                self.editor
+                    .find_in_line(l, query, self.find_opts)
                     .into_iter()
                     .map(move |(s, e)| (l, s, e))
             })
@@ -3157,15 +3519,16 @@ impl App {
     }
 
     fn replace_current(&mut self, query: &str, with: &str) {
-        let is_match = self.editor.selection().is_some_and(|((l1, s), (l2, e))| {
-            l1 == l2
-                && self.editor.lines.get(l1).is_some_and(|line| {
-                    search::matches_with(line, query, self.find_opts).contains(&(s, e))
-                })
-        });
-        if is_match {
+        let put = self.editor.selection().and_then(|((l1, s), (l2, e))| {
+            let line = self.editor.lines.get(l1).filter(|_| l1 == l2)?;
             self.editor
-                .replace_selection_with_as(with, grimoire_core::measure::Origin::Replace);
+                .find_in_line(l1, query, self.find_opts)
+                .contains(&(s, e))
+                .then(|| search::replaced(line, (s, e), query, with))
+        });
+        if let Some(put) = put {
+            self.editor
+                .replace_selection_with_as(&put, grimoire_core::measure::Origin::Replace);
             self.flush();
         }
         self.find_step(query, true, None);
@@ -3288,39 +3651,32 @@ impl App {
             return;
         }
         let opts = self.find_opts;
-        // Only if the match is still exactly where the list says it is.
-        let still = self.project.nodes[i]
-            .body
-            .split('\n')
-            .nth(hit.line)
-            .is_some_and(|l| {
-                l == &*hit.text
-                    && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
-            });
-        if !still {
-            self.msg = "that match has changed since the search · search again".into();
-            return;
-        }
+        // Change it only if it is still exactly where the list says it is.
         match self.replace_book_sources(
             format!("replace one “{query}” with “{with}”"),
             false,
             Some(&hit.path),
             |editor| {
-                let valid = editor.lines.get(hit.line).is_some_and(|l| {
-                    l.as_str() == &*hit.text
-                        && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
-                });
-                if !valid {
+                let at = (hit.start, hit.end);
+                let put = editor
+                    .lines
+                    .get(hit.line)
+                    .filter(|l| {
+                        l.as_str() == &*hit.text
+                            && editor.find_in_line(hit.line, query, opts).contains(&at)
+                    })
+                    .map(|l| search::replaced(l, at, query, with));
+                let Some(put) = put else {
                     return 0;
-                }
+                };
                 editor.select((hit.line, hit.start), (hit.line, hit.end));
-                editor.replace_selection_with_as(with, grimoire_core::measure::Origin::Replace);
+                editor.replace_selection_with_as(&put, grimoire_core::measure::Origin::Replace);
                 1
             },
         ) {
             Ok((total, _)) if total > 0 => {
                 let m = self.mod_label();
-                self.msg = format!("replaced that one · {m}Z takes it back");
+                self.say_replaced(1, format!("replaced that one · {m}Z takes it back"));
             }
             Ok(_) => {
                 self.msg = "that match has changed since the search · search again".into();
@@ -3407,7 +3763,9 @@ impl App {
             line.as_str() == &*hit.text
                 && query.as_deref().is_none_or(|q| {
                     q.is_empty()
-                        || search::matches_with(line, q, self.find_opts)
+                        || self
+                            .editor
+                            .find_in_line(hit.line, q, self.find_opts)
                             .contains(&(hit.start, hit.end))
                 })
         });
@@ -3470,15 +3828,44 @@ impl App {
         ) {
             Ok((total, scenes)) => {
                 let m = self.mod_label();
-                self.msg = format!(
-                    "replaced {total} in {scenes} scene{} — {m}Z takes back all of it",
-                    if scenes == 1 { "" } else { "s" }
+                self.say_replaced(
+                    scenes,
+                    format!(
+                        "replaced {total} in {scenes} scene{} — {m}Z takes back all of it",
+                        if scenes == 1 { "" } else { "s" }
+                    ),
                 );
             }
             Err(e) => {
                 self.msg = format!("replace cancelled: {e}");
             }
         }
+    }
+
+    /// Say what a replace did, once its scenes were saved: `done` when they
+    /// all were, else which one wasn't, and why.
+    fn say_replaced(&mut self, scenes: usize, done: String) {
+        let Some(TreeStep::Replaced { scenes, .. }) = self.tree_undo.last().filter(|_| scenes > 0)
+        else {
+            self.msg = done;
+            return;
+        };
+        let unsaved: Vec<&str> = scenes
+            .iter()
+            .filter_map(|(path, _, after)| {
+                let n = self.project.nodes.iter().find(|n| &n.path == path)?;
+                (n.dirty || &n.body != after).then_some(n.title.as_str())
+            })
+            .collect();
+        self.msg = match unsaved.first() {
+            None => done,
+            Some(first) => format!(
+                "{} saved, {} not saved or in a conflict copy ({first}) · {}",
+                scenes.len() - unsaved.len(),
+                unsaved.len(),
+                self.msg
+            ),
+        };
     }
 
     fn replace_book_sources(
@@ -3515,7 +3902,8 @@ impl App {
                 continue;
             }
             let before = self.project.nodes[i].body.clone();
-            let mut meter = Editor::from_text(&before);
+            let mut meter = Editor::from_scene(&before);
+            meter.clean = true;
             meter.measure_operations(self.productivity.tracking());
             let n = replace(&mut meter);
             if n == 0 {
@@ -3699,7 +4087,19 @@ impl App {
                         return Err((err, unrestored));
                     }
                     let _ = history::snapshot(&root, path, expect, None);
-                    if let Err(e) = project::write_atomic(path, write) {
+                    // Something else can write it between that look and this.
+                    let seen = Some(grimoire_core::sync::Fingerprint::of(expect));
+                    let put = match grimoire_core::sync::save_guarded(path, write, seen) {
+                        Ok(grimoire_core::sync::SaveOutcome::Written) => Ok(()),
+                        Ok(grimoire_core::sync::SaveOutcome::Conflict { .. }) => {
+                            Err(anyhow::anyhow!(
+                                "{} has changed since",
+                                path.file_name().unwrap_or_default().to_string_lossy()
+                            ))
+                        }
+                        Err(e) => Err(e),
+                    };
+                    if let Err(e) = put {
                         let unrestored = rollback_texts(&written);
                         return Err((e, unrestored));
                     }
@@ -3848,400 +4248,6 @@ impl App {
             .is_some_and(|s| s.is_correct(&word.to_lowercase()))
     }
 
-    // ---- export ----------------------------------------------------------
-
-    pub fn open_export(&mut self) {
-        if !self.review_library_changes(true) {
-            self.open_export_ready();
-        }
-    }
-
-    pub(super) fn open_export_ready(&mut self) {
-        self.flush();
-        if self.office.is_none() {
-            self.office = Some(grimoire_core::pdf::find());
-        }
-        let parts = export::parts(&self.project)
-            .into_iter()
-            .map(|(i, title)| (self.project.nodes[i].path.clone(), title, true))
-            .collect();
-        let trim =
-            grimoire_core::export_print::Layout::from_meta(&self.project.meta.paperback).trim;
-        self.overlay = Overlay::Export {
-            formats: [true, false, false, !self.project.meta.uses_mla(), false],
-            trim,
-            parts,
-            sample: (0, String::new()),
-            sel: 0,
-            tks: None,
-            review: None,
-            done: None,
-        };
-    }
-
-    /// Whether this machine can make a PDF.
-    pub fn has_office(&self) -> bool {
-        matches!(self.office, Some(Some(_)))
-    }
-
-    /// The export the dialog describes, or why it can't run.
-    fn export_options(
-        &self,
-        formats: [bool; 5],
-        trim: grimoire_core::export_print::Trim,
-        parts: &[(PathBuf, String, bool)],
-        sample: &(usize, String),
-    ) -> Result<export::ExportOptions, String> {
-        if !formats.iter().any(|&f| f) {
-            return Err("choose at least one format".into());
-        }
-        if !parts.is_empty() && !parts.iter().any(|p| p.2) {
-            return Err(format!(
-                "choose at least one {}",
-                self.project.meta.part_noun()
-            ));
-        }
-        let chosen: Vec<usize> = parts
-            .iter()
-            .filter(|(_, _, on)| *on)
-            .filter_map(|(p, _, _)| self.project.nodes.iter().position(|n| &n.path == p))
-            .collect();
-        let whole = parts.is_empty() || chosen.len() == parts.len();
-        Ok(export::ExportOptions {
-            // A PDF is made from the manuscript, so it comes with one. PDFs
-            // are made off the main thread (see `run_export`), not by export.
-            docx: formats[0] || formats[1],
-            pdf: false,
-            paperback: formats[2],
-            paperback_pdf: false,
-            trim: Some(trim),
-            epub: formats[3],
-            markdown: formats[4],
-            parts: if whole { None } else { Some(chosen) },
-            scope: sample_scope(sample)?,
-        })
-    }
-
-    /// Export, or first say what TKs are still in: pressed again, it goes.
-    pub(crate) fn export_pressed(&mut self) {
-        let Overlay::Export {
-            formats,
-            trim,
-            parts,
-            sample,
-            tks,
-            ..
-        } = &self.overlay
-        else {
-            return;
-        };
-        let (formats, trim, parts, sample, warned) = (
-            *formats,
-            *trim,
-            parts.clone(),
-            sample.clone(),
-            tks.is_some(),
-        );
-        let opts = match self.export_options(formats, trim, &parts, &sample) {
-            Ok(o) => o,
-            Err(why) => {
-                self.msg = why;
-                return;
-            }
-        };
-        if !self.commit_saves() || self.project.dirty_count() != 0 {
-            self.msg = format!("Export paused · {}", self.msg);
-            return;
-        }
-        if !warned
-            && let Ok(found) = export::tks(&self.project, &opts)
-            && !found.is_empty()
-        {
-            if let Overlay::Export { tks, .. } = &mut self.overlay {
-                *tks = Some(found);
-            }
-            return;
-        }
-        let lines = self.run_export(&opts, formats[1]);
-        if let Overlay::Export { done, .. } = &mut self.overlay {
-            *done = Some(lines);
-        }
-    }
-
-    fn run_export(&mut self, opts: &export::ExportOptions, pdf: bool) -> Vec<String> {
-        if self.pdf_job.is_some() {
-            return vec![
-                "The current PDF is still being made; wait before exporting again.".into(),
-            ];
-        }
-        self.footnote_export_pending = None;
-        match export::export(&self.project, opts) {
-            Ok(done) => {
-                // Tutorial credit is earned only after the actual exporter has
-                // written a nonempty Markdown artifact under this book's
-                // exports directory. An invalid dialog, warning, failed
-                // export, or an async PDF request cannot grant completion.
-                if opts.markdown
-                    && done.files.iter().any(|path| {
-                        path.starts_with(self.project.root.join("exports"))
-                            && path.extension().is_some_and(|ext| ext == "md")
-                            && fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() > 0)
-                    })
-                {
-                    self.observe_deck(grimoire_core::tutorial::Event::MarkdownExported);
-                }
-                let mut lines: Vec<String> = done
-                    .files
-                    .iter()
-                    .map(|f| {
-                        let size = fs::metadata(f).map(|m| m.len()).unwrap_or(0);
-                        let rel = f.strip_prefix(&self.project.root).unwrap_or(f);
-                        format!("✓ {}  {}", rel.display(), human_size(size))
-                    })
-                    .collect();
-                // The PDFs LibreOffice makes, off the main thread: the
-                // manuscript's from its DOCX, the paperback's from its layout.
-                let mut jobs: Vec<PdfJob> = Vec::new();
-                let office = self.office.clone().flatten();
-                if pdf && let Some((document, path)) = done.mla_document {
-                    if done.manuscript_footnotes > 0 {
-                        self.footnote_export_pending = Some(path.clone());
-                    }
-                    jobs.push((
-                        "PDF",
-                        Box::new(move || match grimoire_core::pdf::typst(&document, &path) {
-                            Ok(()) => Ok(path),
-                            Err(e) if path.is_file() => {
-                                Err(e.context("The existing PDF is from an earlier export"))
-                            }
-                            Err(e) => Err(e),
-                        }),
-                    ));
-                } else if pdf {
-                    let docx = done
-                        .files
-                        .iter()
-                        .find(|f| {
-                            f.extension().is_some_and(|e| e == "docx")
-                                && !f.to_string_lossy().ends_with("_Paperback.docx")
-                        })
-                        .cloned();
-                    match (office.clone(), docx) {
-                        (Some(office), Some(docx)) => {
-                            if done.manuscript_footnotes > 0 {
-                                self.footnote_export_pending = Some(docx.with_extension("pdf"));
-                            }
-                            jobs.push((
-                                "PDF",
-                                Box::new(move || grimoire_core::pdf::convert(&office, &docx)),
-                            ));
-                        }
-                        _ => lines.push(format!(
-                            "couldn't make a PDF: {}",
-                            grimoire_core::pdf::HOW_TO_GET
-                        )),
-                    }
-                }
-                if let Some((document, pdf_path)) = done.paperback_document.clone() {
-                    if office.is_some() {
-                        jobs.push((
-                            "paperback PDF",
-                            Box::new(move || {
-                                grimoire_core::export_print::to_pdf(&document, &pdf_path)
-                            }),
-                        ));
-                    } else {
-                        lines.push(format!(
-                            "couldn't make the paperback PDF: {}",
-                            grimoire_core::pdf::HOW_TO_GET
-                        ));
-                    }
-                }
-                lines.extend(done.notes.iter().cloned());
-                if !jobs.is_empty() {
-                    for (label, _) in &jobs {
-                        lines.push(format!("… the {label} is being made by LibreOffice"));
-                    }
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    std::thread::spawn(move || {
-                        for (label, job) in jobs {
-                            let _ = tx.send((label, job().map_err(|e| format!("{e:#}"))));
-                        }
-                    });
-                    self.pdf_job = Some(rx);
-                }
-                lines.push(String::new());
-                // Shunn rounds, which makes a short book "about 100 words".
-                let rounded = manuscript::rounded_words(done.words);
-                let words = if rounded == 0 {
-                    format!("{} words", done.words)
-                } else {
-                    format!("about {} words", manuscript::commas(rounded))
-                };
-                lines.push(format!(
-                    "{} chapter{} · {words} · {} manuscript page{}",
-                    done.chapters,
-                    if done.chapters == 1 { "" } else { "s" },
-                    done.pages,
-                    if done.pages == 1 { "" } else { "s" },
-                ));
-                if done.empty > 0 {
-                    lines.push(format!(
-                        "{} empty scene{}, chapter{} or part{} left out",
-                        done.empty,
-                        if done.empty == 1 { "" } else { "s" },
-                        if done.empty == 1 { "" } else { "s" },
-                        if done.empty == 1 { "" } else { "s" },
-                    ));
-                }
-                if !done.tks.is_empty() {
-                    lines.push(format!(
-                        "{} TK{} left in the text",
-                        done.tks.len(),
-                        if done.tks.len() == 1 { " is" } else { "s are" }
-                    ));
-                }
-                self.msg = format!(
-                    "exported {} file{} to exports/",
-                    done.files.len(),
-                    if done.files.len() == 1 { "" } else { "s" }
-                );
-                lines
-            }
-            Err(e) => vec![format!("couldn't export: {e}")],
-        }
-    }
-
-    /// A PDF finished (or failed) off the main thread: say so, and add it to
-    /// the export dialog if that's still up.
-    pub fn tick_pdf(&mut self) {
-        let Some(rx) = &self.pdf_job else {
-            return;
-        };
-        let mut said: Vec<(String, String)> = Vec::new();
-        let mut finished = false;
-        let mut footnotes_exported = false;
-        loop {
-            match rx.try_recv() {
-                Ok((label, Ok(path))) => {
-                    let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                    if label == "PDF"
-                        && self.footnote_export_pending.as_ref() == Some(&path)
-                        && path.starts_with(self.project.root.join("exports"))
-                        && size > 0
-                    {
-                        footnotes_exported = true;
-                        self.footnote_export_pending = None;
-                    }
-                    let rel = path.strip_prefix(&self.project.root).unwrap_or(&path);
-                    self.msg = format!("{label} ready: {}", rel.display());
-                    said.push((
-                        format!("… the {label}"),
-                        format!("✓ {}  {}", rel.display(), human_size(size)),
-                    ));
-                }
-                Ok((label, Err(why))) => {
-                    if label == "PDF" {
-                        self.footnote_export_pending = None;
-                    }
-                    self.msg = format!("couldn't make the {label}: {why}");
-                    said.push((
-                        format!("… the {label}"),
-                        format!("couldn't make the {label}: {why}"),
-                    ));
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    finished = true;
-                    break;
-                }
-            }
-        }
-        if finished {
-            self.pdf_job = None;
-            self.footnote_export_pending = None;
-        }
-        if footnotes_exported {
-            self.observe_deck(grimoire_core::tutorial::Event::ManuscriptFootnotesExported);
-        }
-        if let Overlay::Export {
-            done: Some(lines), ..
-        } = &mut self.overlay
-        {
-            for (placeholder, line) in said {
-                if let Some(slot) = lines.iter_mut().find(|l| l.starts_with(&placeholder)) {
-                    *slot = line;
-                } else {
-                    lines.insert(0, line);
-                }
-            }
-            if finished {
-                // A job that never answered (LibreOffice gone): say so.
-                for l in lines.iter_mut().filter(|l| l.starts_with("… the ")) {
-                    let what = l
-                        .trim_start_matches("… ")
-                        .trim_end_matches(" is being made by LibreOffice")
-                        .to_string();
-                    *l = format!("couldn't make {what}: LibreOffice stopped");
-                }
-            }
-        }
-    }
-
-    // ---- the manuscript's look and the author's details --------------------
-
-    pub fn open_look(&mut self, back: Option<Box<Overlay>>) {
-        self.overlay = Overlay::Look {
-            sel: 0,
-            look: self.project.meta.manuscript.clone(),
-            back,
-        };
-    }
-
-    pub fn open_author(&mut self, back: Option<Box<Overlay>>) {
-        let m = &self.project.meta;
-        let c = &m.contact;
-        let line = |v: &[String], i: usize| v.get(i).cloned().unwrap_or_default();
-        self.overlay = Overlay::Author {
-            sel: 0,
-            fields: vec![
-                m.author.clone(),
-                c.legal_name.clone(),
-                line(&c.address, 0),
-                line(&c.address, 1),
-                line(&c.address, 2),
-                c.phone.clone(),
-                c.email.clone(),
-                line(&c.agent, 0),
-                line(&c.agent, 1),
-            ],
-            back,
-        };
-    }
-
-    /// Write the byline, contact block and look to novel.toml, and take them
-    /// up. False (with a message) if novel.toml couldn't be changed.
-    pub(crate) fn save_submission(
-        &mut self,
-        byline: String,
-        contact: grimoire_core::submission::Contact,
-        look: grimoire_core::submission::Manuscript,
-    ) -> bool {
-        match grimoire_core::submission::save(&self.project.root, &byline, &contact, &look) {
-            Ok(()) => {
-                let m = &mut self.project.meta;
-                m.author = byline;
-                m.contact = contact;
-                m.manuscript = look;
-                true
-            }
-            Err(e) => {
-                self.msg = format!("{e:#}");
-                false
-            }
-        }
-    }
-
     // ---- spelling --------------------------------------------------------
 
     /// Build the dictionary off the UI thread, with the notebook's names and
@@ -4331,7 +4337,7 @@ impl App {
         };
         let scene = self.project.nodes[i].path.clone();
         self.reveal(i);
-        self.editor = productivity::source_editor(&self.project.nodes[i].body);
+        self.editor = self.page_editor(&self.project.nodes[i].body);
         self.open = Some(i);
         self.editor.place(r.line, r.column);
         self.focus = self.editor_focus();
@@ -4363,7 +4369,7 @@ impl App {
 
     /// Record where the cursor is, if it has moved to another paragraph or
     /// scene since the last time (or always, when leaving).
-    fn save_resume(&mut self, force: bool) {
+    pub(crate) fn save_resume(&mut self, force: bool) {
         self.with_editor_view(Pane::Primary, |app| app.save_primary_resume(force));
     }
     fn save_primary_resume(&mut self, force: bool) {
@@ -4430,11 +4436,6 @@ impl App {
     }
 
     /// Back from a diff to the sessions list (the list is re-read; it's cheap).
-    fn open_sessions_keeping_place(&mut self) {
-        self.overlay = Overlay::None;
-        self.open_sessions();
-    }
-
     pub fn open_sessions(&mut self) {
         if !sessions::git_available() {
             self.msg =
@@ -4547,7 +4548,7 @@ impl App {
             appears.len(),
             if appears.len() == 1 { "" } else { "s" }
         );
-        if self.views.secondary_visible {
+        if self.views.secondary_visible && !self.second_apart() {
             self.hide_secondary();
         }
         self.close_beside();
@@ -4819,18 +4820,21 @@ impl App {
     }
 
     /// Correct a name everywhere; false when the replacement was cancelled.
-    fn fix_name(&mut self, variant: &str, name: &str) -> bool {
+    pub(crate) fn fix_name(&mut self, variant: &str, name: &str) -> bool {
         match self.replace_book_sources(
             format!("fix “{variant}” to “{name}”"),
             true,
             None,
             |editor| editor.replace_name(variant, name),
         ) {
-            Ok((total, _)) => {
+            Ok((total, scenes)) => {
                 let m = self.mod_label();
-                self.msg = format!(
-                    "{variant} → {name} in {total} place{} · {m}Z takes it back",
-                    if total == 1 { "" } else { "s" }
+                self.say_replaced(
+                    scenes,
+                    format!(
+                        "{variant} → {name} in {total} place{} · {m}Z takes it back",
+                        if total == 1 { "" } else { "s" }
+                    ),
                 );
                 true
             }
@@ -5006,7 +5010,11 @@ impl App {
     /// Open the naming prompt for `n`, `c`, `p` or `N`, or say why not.
     /// Where things go is `create::plan`'s job.
     pub fn start_create(&mut self, want: New) {
-        let sel = self.visible.get(self.sel).copied();
+        self.start_create_by(self.visible.get(self.sel).copied(), want);
+    }
+
+    /// The same, judged from `sel` instead of the outline's highlight.
+    fn start_create_by(&mut self, sel: Option<usize>, want: New) {
         // Made in the Trash, a new scene would quietly land in the
         // manuscript instead. Say so, and make nothing.
         if sel.is_some_and(|i| self.project.in_trash(i)) {
@@ -5076,7 +5084,7 @@ impl App {
         // Save first, so re-reading the tree can't lose an unsaved sentence.
         self.flush();
         let saved = self.project.dirty_count();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         // Brand new: nothing parked or kept for an older thing at this path
@@ -5153,9 +5161,6 @@ impl App {
             String::new()
         };
         self.msg = format!("made {made}{next}{also}");
-        if self.cork_back.is_some() && !matches!(self.overlay, Overlay::Create { .. }) {
-            self.back_to_cork(Some(&path));
-        }
     }
 
     // ---- renaming and deleting ---------------------------------------------
@@ -5218,29 +5223,28 @@ impl App {
         };
     }
 
+    /// A word anybody uses, so no name of a note's.
+    fn is_ordinary(&self, word: &str) -> bool {
+        self.speller.as_ref().is_some_and(|s| s.is_correct(word))
+    }
+
     fn finish_rename(&mut self, path: PathBuf, name: String) {
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
-        let old = self
-            .project
-            .nodes
-            .iter()
-            .find(|n| n.path == path)
-            .map(|n| n.title.clone())
-            .unwrap_or_default();
-        let to = match project::rename(&path, &name) {
-            Ok(p) => p,
+        let done = project::rename_with_dictionary(&path, &name, &|w| self.is_ordinary(w));
+        let done = match done {
+            Ok(done) => done,
             Err(e) => {
                 self.msg = format!("couldn't rename it: {e}");
                 return;
             }
         };
+        let (to, pending) = (done.to.clone(), done.pending.clone());
+        let left_behind = done.left_behind.clone();
         self.record(TreeStep::Renamed {
-            from: path.clone(),
-            to: to.clone(),
-            old,
+            done,
             new: name.trim().to_string(),
         });
         self.follow_paths(&path, &to);
@@ -5253,8 +5257,17 @@ impl App {
                 self.sel = pos;
             }
             self.msg = format!("renamed to {}", self.project.nodes[i].title);
+            for file in pending {
+                let at = file.strip_prefix(&self.project.root).unwrap_or(&file);
+                self.msg
+                    .push_str(&format!(" · check the links in {}", at.display()));
+            }
+            for copy in left_behind {
+                let name = copy.file_name().unwrap_or_default().to_string_lossy();
+                self.msg
+                    .push_str(&format!(" · its copy {name} couldn't follow"));
+            }
         }
-        self.back_to_cork(Some(&to));
     }
 
     pub fn start_delete(&mut self) {
@@ -5269,7 +5282,7 @@ impl App {
         if self.selection_in_trash() {
             // An edit saved after the question would make it a different file.
             self.flush();
-            if !self.commit_saves() {
+            if !self.save_before_project_change() {
                 return;
             }
         }
@@ -5291,7 +5304,7 @@ impl App {
     /// Ask before emptying the Trash: the one delete that can't be undone.
     pub fn start_empty_trash(&mut self) {
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let trash = project::trash_dir(&self.project.root);
@@ -5347,7 +5360,7 @@ impl App {
         trash_entries: Option<Vec<PathBuf>>,
     ) {
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let root = self.project.root.clone();
@@ -5500,6 +5513,10 @@ impl App {
             .into_iter()
             .map(|p| moved(&p).unwrap_or(p))
             .collect();
+        self.unkept = std::mem::take(&mut self.unkept)
+            .into_iter()
+            .map(|(p, text)| (moved(&p).unwrap_or(p), text))
+            .collect();
         // Every node follows, not just the open one: a scene with unsaved
         // words is found again by its new path when the tree is re-read.
         for n in &mut self.project.nodes {
@@ -5521,6 +5538,11 @@ impl App {
     }
 
     pub(crate) fn reload_tree(&mut self) -> Result<()> {
+        // A project emptied down to its Trash still has its own folder.
+        let root = self.project.root.clone();
+        if !project::is_here(&root) && !root.join(".grimoire").is_dir() {
+            anyhow::bail!(project::AWAY);
+        }
         self.flush();
         let unsaved: Vec<project::Node> = self
             .project
@@ -5536,6 +5558,16 @@ impl App {
             .filter(|n| n.kind != Kind::Scene)
             .map(|n| (n.path.clone(), n.expanded))
             .collect();
+        // What each view shows, and the other scenes with the same words on
+        // disk (none yet, often): if it's gone, it isn't one of them.
+        let open_was = [Pane::Primary, Pane::Secondary].map(|pane| {
+            let open = &self.project.nodes[self.view_open(pane)?];
+            let alike: Vec<PathBuf> = (self.project.nodes.iter())
+                .filter(|n| n.seen == open.seen && n.path != open.path)
+                .map(|n| n.path.clone())
+                .collect();
+            Some((pane, open.clone(), alike))
+        });
         let open_path = self.open.map(|i| self.project.nodes[i].path.clone());
         let other_path = self
             .views
@@ -5543,12 +5575,27 @@ impl App {
             .as_ref()
             .and_then(|v| v.open)
             .map(|i| self.project.nodes[i].path.clone());
-        let root = self.project.root.clone();
         let stranded = project::restore_stranded(&root);
         if !stranded.is_empty() {
             self.msg = Self::stranded_note(&stranded);
         }
-        self.project = Project::load(&root)?;
+        let mut next = Project::load(&root)?;
+        self.project.hand_over(&mut next);
+        // Gone from where it was: its words are kept where the next start
+        // looks for them, out of the way of a new scene with its name. If
+        // they can't be, nothing is given up: the project stays as it is.
+        let mut gone = None;
+        for old in &unsaved {
+            if !next.nodes.iter().any(|n| n.path == old.path) {
+                recovery::keep(&root, &old.path, &old.file_text())?;
+                recovery::keep_unlisted(&root, &old.path, &[])?;
+                gone = Some(format!(
+                    "{} isn't in the project any more · its unsaved words are kept, and offered next time",
+                    old.title
+                ));
+            }
+        }
+        self.project = next;
         for n in &mut self.project.nodes {
             if let Some(&(_, open)) = collapsed.iter().find(|(p, _)| *p == n.path) {
                 n.expanded = open;
@@ -5561,22 +5608,15 @@ impl App {
                 other_path.and_then(|p| self.project.nodes.iter().position(|n| n.path == p));
         }
         for old in unsaved {
-            match self.project.nodes.iter().position(|n| n.path == old.path) {
-                Some(i) => {
-                    let n = &mut self.project.nodes[i];
-                    // The title and other fields follow the kept front matter,
-                    // not what's on disk.
-                    Self::apply_frontmatter(n, old.front);
-                    n.body = old.body;
-                    n.seen = old.seen;
-                    n.stat = None;
-                    self.mark_changed(i);
-                }
-                // Gone from where it was: keep its words where the next launch
-                // looks for them rather than let them drop.
-                None => {
-                    let _ = recovery::keep(&root, &old.path, &old.file_text());
-                }
+            if let Some(i) = self.project.nodes.iter().position(|n| n.path == old.path) {
+                let n = &mut self.project.nodes[i];
+                // The title and other fields follow the kept front matter,
+                // not what's on disk.
+                Self::apply_frontmatter(n, old.front);
+                n.body = old.body;
+                n.seen = old.seen;
+                n.stat = None;
+                self.mark_changed(i);
             }
         }
         // Nothing unsaved in the editor, and the file says something else (a
@@ -5601,6 +5641,24 @@ impl App {
         self.refresh_pin_sources();
         self.refresh_journal_source();
         self.refresh_workflow_sources();
+        for (pane, was, alike) in open_was.into_iter().flatten() {
+            if self.view_open(pane).is_none() {
+                self.follow_or_close(pane, &was, &alike);
+            }
+        }
+        if self.view_open(Pane::Secondary).is_none() {
+            self.swap_editor_context(Pane::Primary);
+        }
+        if let Some(gone) = gone {
+            // Whatever made the project be read again says its own piece
+            // next, over this one. The notices keep it.
+            self.deck.shell.notices.push(&gone);
+            self.msg = gone;
+        }
+        // Whatever changed the outline changed the folder.
+        if let Some(book) = &mut self.book_file {
+            book.saved(Instant::now());
+        }
         self.ensure_document_claims()
     }
 
@@ -5627,46 +5685,6 @@ impl App {
         )
     }
 
-    // ---- the corkboard --------------------------------------------------
-
-    pub fn cork_cols(&self) -> usize {
-        ((self.screen.0.saturating_sub(4)) / CARD_W).max(1) as usize
-    }
-
-    pub fn cork_scope(&self, scope: &Option<PathBuf>) -> Option<usize> {
-        scope
-            .as_ref()
-            .and_then(|p| self.project.nodes.iter().position(|n| &n.path == p))
-    }
-
-    pub fn open_cork(&mut self) {
-        self.flush();
-        let at = match self.focus {
-            Focus::Editor | Focus::Secondary => self.open,
-            _ => self.visible.get(self.sel).copied().or(self.open),
-        };
-        let parts = cork::parts(&self.project);
-        let part = at
-            .and_then(|i| cork::part_of(&self.project, &self.parents, i))
-            .or_else(|| parts.first().copied());
-        let groups = cork::board(&self.project, part);
-        if groups.is_empty() {
-            self.msg = "no scenes to put on the board yet".into();
-            return;
-        }
-        let sel = groups
-            .iter()
-            .flat_map(|g| &g.cards)
-            .position(|c| Some(c.idx) == at)
-            .unwrap_or(0);
-        self.overlay = Overlay::Cork {
-            scope: part.map(|i| self.project.nodes[i].path.clone()),
-            sel,
-            pov: None,
-            typing: None,
-        };
-    }
-
     // ---- undoing what the tree did ---------------------------------------
 
     fn record(&mut self, step: TreeStep) {
@@ -5681,6 +5699,75 @@ impl App {
             self.tree_undo.remove(0);
         }
         self.tree_redo.clear();
+    }
+
+    /// Whether it's the page that Ctrl-Z would be meant for.
+    fn on_the_page(&self) -> bool {
+        self.focus.is_editor()
+            && self.open.is_some()
+            && self.cork_back.is_none()
+            && !matches!(self.overlay, Overlay::Cork { .. })
+    }
+
+    /// Change what's written about a scene or a note, as one thing to undo.
+    /// `change` says whether it did anything. When this is false nothing was
+    /// written, and the message says why.
+    fn change_details(
+        &mut self,
+        i: usize,
+        what: String,
+        change: impl FnOnce(&mut project::Node) -> bool,
+    ) -> bool {
+        let before = self.project.nodes[i].front.clone();
+        if !change(&mut self.project.nodes[i]) {
+            self.msg = format!("{} · nothing changed", self.project.nodes[i].title);
+            return false;
+        }
+        let after = self.project.nodes[i].front.clone();
+        self.mark_changed(i);
+        if !self.project.nodes[i].dirty {
+            // A file that's only shown: it was put back, and the message
+            // says why.
+            return false;
+        }
+        let path = self.project.nodes[i].path.clone();
+        self.record(TreeStep::Details {
+            what,
+            path,
+            before,
+            after,
+        });
+        // Changed while writing, Ctrl-Z on the page takes it back until
+        // something is typed.
+        self.replace_undoable = self.on_the_page();
+        true
+    }
+
+    /// Give a scene the frontmatter `to` again, as long as it still has the
+    /// one that `to` was changed into.
+    fn put_details(
+        &mut self,
+        path: &Path,
+        from: &Option<String>,
+        to: &Option<String>,
+    ) -> Result<bool> {
+        let Some(i) = self.project.nodes.iter().position(|n| n.path == path) else {
+            anyhow::bail!("it isn't there any more");
+        };
+        if &self.project.nodes[i].front != from {
+            anyhow::bail!("it was changed somewhere else since");
+        }
+        self.apply_frontmatter_and_reindex(i, to.clone());
+        self.mark_changed(i);
+        let saved = self.commit_saves();
+        if self.project.nodes[i].dirty && &self.project.nodes[i].front == to {
+            self.apply_frontmatter_and_reindex(i, from.clone());
+            self.mark_changed(i);
+            let _ = self.keep_safe(&[i]);
+            return Ok(false);
+        }
+        anyhow::ensure!(saved, "it couldn't be saved");
+        Ok(true)
     }
 
     /// Ctrl-Z (`back`) or Ctrl-Y outside the editor: take back the last thing
@@ -5705,7 +5792,7 @@ impl App {
             return;
         };
         self.flush();
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             // Nothing was touched; keep the step for when saving works.
             if back {
                 self.tree_undo.push(step)
@@ -5722,22 +5809,25 @@ impl App {
                 links,
             } => {
                 let order: Vec<Vec<(PathBuf, PathBuf)>> = if back {
-                    batches
-                        .iter()
-                        .rev()
-                        .map(|b| b.iter().map(|(f, t)| (t.clone(), f.clone())).collect())
-                        .collect()
+                    batches.iter().rev().map(|b| turned(b)).collect()
                 } else {
                     batches.clone()
                 };
                 let mut result = Ok(());
                 let mut show = None;
-                for batch in &order {
-                    self.close_if_trashed(batch);
+                for (n, batch) in order.iter().enumerate() {
                     if let Err(e) = project::apply_moves(&root, batch, links) {
+                        // All of the step or nothing of it.
+                        for batch in order[..n].iter().rev() {
+                            let back = turned(batch);
+                            if project::apply_moves(&root, &back, links).is_ok() {
+                                self.follow_many(&back);
+                            }
+                        }
                         result = Err(e);
                         break;
                     }
+                    self.close_if_trashed(batch);
                     self.follow_many(batch);
                     show = batch.first().map(|(_, t)| t.clone());
                 }
@@ -5752,14 +5842,16 @@ impl App {
                     what,
                 )
             }
-            TreeStep::Renamed { from, to, old, new } => {
-                let (at, name) = if back { (&to, &old) } else { (&from, &new) };
-                let result = project::rename(at, name).map(|now| {
-                    self.follow_paths(at, &now);
+            TreeStep::Renamed { mut done, new } => {
+                // To the letter: the steps before this one know the files by
+                // the names they had.
+                let result = project::rename_back(&done, &|w| self.is_ordinary(w)).map(|now| {
+                    self.follow_paths(&now.from, &now.to);
+                    done = now;
                 });
-                let show = Some(if back { from.clone() } else { to.clone() });
+                let show = Some(done.to.clone());
                 let what = format!("rename to {new}");
-                (result, TreeStep::Renamed { from, to, old, new }, show, what)
+                (result, TreeStep::Renamed { done, new }, show, what)
             }
             TreeStep::Sections {
                 what,
@@ -5852,6 +5944,41 @@ impl App {
                     None,
                     label,
                 )
+            }
+            TreeStep::Details {
+                what,
+                path,
+                before,
+                after,
+            } => {
+                let result = if back {
+                    self.put_details(&path, &after, &before)
+                } else {
+                    self.put_details(&path, &before, &after)
+                };
+                let show = Some(path.clone());
+                let step = TreeStep::Details {
+                    what: what.clone(),
+                    path,
+                    before,
+                    after,
+                };
+                if matches!(result, Ok(false)) {
+                    if back {
+                        self.tree_undo.push(step);
+                    } else {
+                        self.tree_redo.push(step);
+                    }
+                    self.msg = format!(
+                        "couldn't {} {what}. Try again when the scene can be saved.",
+                        if back { "undo" } else { "redo" }
+                    );
+                    return;
+                }
+                let page = self.on_the_page();
+                self.replace_undoable = page && !back;
+                self.replace_redoable = page && back;
+                (result.map(|_| ()), step, show, what)
             }
             TreeStep::Settled {
                 what,
@@ -5949,7 +6076,7 @@ impl App {
         }
         let name = self.project.nodes[idx].title.clone();
         let noun = self.noun_of(idx);
-        if !self.commit_saves() {
+        if !self.save_before_project_change() {
             return;
         }
         let root = self.project.root.clone();
@@ -5961,10 +6088,16 @@ impl App {
                 return;
             }
         };
-        self.follow_many(&moved.renames);
+        let batches = moved.batches();
+        if batches.is_empty() {
+            return; // It was there already.
+        }
+        for batch in &batches {
+            self.follow_many(batch);
+        }
         self.record(TreeStep::Moved {
             what: format!("move {name}"),
-            batches: vec![moved.renames.clone()],
+            batches,
             links: true,
         });
         if let Err(e) = self.reload_tree() {
@@ -6042,7 +6175,7 @@ impl App {
         show: Option<grimoire_core::project::Area>,
     ) -> Result<()> {
         // Save first, like every other change to the tree.
-        self.commit_saves();
+        anyhow::ensure!(self.save_before_project_change(), "{}", self.msg);
         project::save_section_order(&self.project.root, order)?;
         self.reload_tree()?;
         if let Some(i) = show.and_then(|a| {
@@ -6204,7 +6337,17 @@ impl App {
     }
 
     pub fn on_editor_key(&mut self, key: Key) {
+        // An empty page has nowhere to put a word: say so, don't swallow it.
+        if self.open.is_none() {
+            if matches!(key, Key::Char(_) | Key::Enter) {
+                self.msg = "no scene is open · pick one in the outline and press Enter".into();
+            }
+            return;
+        }
         if key == Key::Char('@') && self.maybe_open_citation_picker() {
+            return;
+        }
+        if self.page_keeps(key) {
             return;
         }
         // With undo, a selection behaves the way it does everywhere else:
@@ -6216,6 +6359,9 @@ impl App {
         ) && self.editor.delete_selection();
         if !replacing {
             self.editor.clear_selection();
+        }
+        if self.page_move(key) {
+            return;
         }
         let rows = self.editor.layout(self.edit_width);
         match key {
@@ -6261,6 +6407,7 @@ impl App {
             Focus::Editor => self.view_open(Pane::Primary).is_some(),
             Focus::Secondary => {
                 !self.focus_mode
+                    && !self.second_apart()
                     && self.views.secondary_visible
                     && self.views.secondary_room
                     && self.view_open(Pane::Secondary).is_some()
@@ -6274,6 +6421,10 @@ impl App {
 
     /// Tab through every pane that is actually on screen.
     pub fn cycle_focus(&mut self, forward: bool) {
+        if self.desk_view == outline::DeskView::Second {
+            self.switch_desk_view(outline::DeskView::Write);
+            return;
+        }
         const ORDER: [Focus; 7] = [
             Focus::Tree,
             Focus::Editor,
@@ -6402,29 +6553,55 @@ impl App {
         &self.widget_hits
     }
 
-    /// A left click focuses the pane under the pointer and acts on it.
-    pub fn on_click(&mut self, x: u16, y: u16) {
-        if self.widget_click(x, y) {
+    fn progress_click(&mut self, x: u16, y: u16) -> bool {
+        let on = self.overlay == Overlay::None && hit(self.progress_hit, x, y);
+        if on {
+            self.run_action(Action::Progress);
+        }
+        on
+    }
+
+    /// A click on the bars the desk draws, or on the menu or box over it, by
+    /// where it is on the screen.
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn desk_click(&mut self, x: u16, y: u16) {
+        if self.widget_click(x, y) || self.bar_click(x, y) || self.progress_click(x, y) {
             return;
         }
+        if self.overlay != Overlay::None {
+            self.on_click(x, y);
+        }
+    }
+
+    /// A left click focuses the pane under the pointer and acts on it.
+    pub fn on_click(&mut self, x: u16, y: u16) {
         // The menu bar first: its titles, an open menu's rows, or a click away
         // that closes the menu.
-        if self.bar_click(x, y) || self.settings_click(x, y) {
+        if !self.bars_apart && (self.widget_click(x, y) || self.bar_click(x, y)) {
+            return;
+        }
+        if self.settings_click(x, y) {
             return;
         }
         #[cfg(target_os = "linux")]
         if self.drop_inbox_click(x, y) {
             return;
         }
-        if self.overlay == Overlay::None && hit(self.progress_hit, x, y) {
-            self.run_action(Action::Progress);
+        if !self.bars_apart && self.progress_click(x, y) {
+            return;
+        }
+        if self.overlay == Overlay::None && self.strip_click(x, y) {
             return;
         }
         if self.desk_view == outline::DeskView::Outline && self.overlay == Overlay::None {
             self.commonplace.click(x, y);
             return;
         }
-        if self.desk_view != outline::DeskView::Write && self.overlay == Overlay::None {
+        if self.desk_view.is_box() && self.overlay == Overlay::None {
+            self.box_view_pointer(|app| app.on_click(x, y));
+            return;
+        }
+        if !self.desk_view.writes() && self.overlay == Overlay::None {
             return;
         }
         if self.overlay == Overlay::None {
@@ -6434,6 +6611,9 @@ impl App {
                 self.commonplace.click(x, y);
                 return;
             }
+        }
+        if self.overlay == Overlay::Source && self.source_pointer(x, y, false) {
+            return;
         }
         if self.pin_click(x, y) {
             return;
@@ -6461,8 +6641,14 @@ impl App {
         if matches!(self.overlay, Overlay::Spelling { .. }) && self.click_spelling(x, y) {
             return;
         }
+        if self.overlay != Overlay::None && self.box_click(x, y) {
+            return;
+        }
         // Any other box on top: a click mustn't reach the panes under it.
         if !matches!(self.overlay, Overlay::None | Overlay::Spelling { .. }) {
+            return;
+        }
+        if self.path_click(x, y) {
             return;
         }
         if let Some(pane) = self.editor_at(x, y) {
@@ -6528,12 +6714,18 @@ impl App {
             // Anywhere in the pane counts; the margins either side of the
             // column land at the nearest end of the line.
             self.focus = self.editor_focus();
+            #[cfg(target_os = "linux")]
+            if self.on_page() && !self.page_is_new() {
+                return;
+            }
             let r = self.rect_editor;
             let cx = x.clamp(r.x, r.x + r.width.saturating_sub(1));
             let cy = y.clamp(r.y, r.y + r.height.saturating_sub(1));
-            let rows = self.editor.layout(self.edit_width);
-            let vis = self.editor.scroll + (cy - r.y) as usize;
-            self.editor.click(&rows, vis, (cx - r.x) as usize);
+            if !self.page_pointer(x, y, false) && !self.heading_pointer(x, y, false) {
+                let rows = self.editor.layout(self.edit_width);
+                let vis = self.editor.scroll + (cy - r.y) as usize;
+                self.editor.click(&rows, vis, (cx - r.x) as usize);
+            }
             // Two clicks in the same place pick the word, three the paragraph.
             let now = Instant::now();
             let clicks = match self.last_click {
@@ -6607,6 +6799,10 @@ impl App {
     /// Extend the editor selection while the left button is held — or, in the
     /// tree, track where a dragged row would land.
     pub fn on_drag(&mut self, x: u16, y: u16) {
+        if self.overlay == Overlay::Source {
+            self.source_pointer(x, y, true);
+            return;
+        }
         if self.desk_accepts_input() && self.overlay == Overlay::None {
             return;
         }
@@ -6646,6 +6842,9 @@ impl App {
         }
         let r = self.rect_editor;
         if r.width == 0 || r.height == 0 {
+            return;
+        }
+        if self.page_pointer(x, y, true) || self.heading_pointer(x, y, true) {
             return;
         }
         // Clamp to the pane so dragging past an edge keeps extending.
@@ -6688,8 +6887,17 @@ impl App {
             return;
         }
         if self.overlay == Overlay::None
-            && (self.desk_view != outline::DeskView::Write || hit(self.commonplace.side_area, x, y))
+            && (!self.desk_view.writes() || hit(self.commonplace.side_area, x, y))
         {
+            if self.desk_view.is_box() {
+                self.box_view_pointer(|app| app.on_scroll(x, y, down));
+                return;
+            }
+            if self.desk_view == outline::DeskView::Outline
+                && self.commonplace.inspector_wheel(x, y, down)
+            {
+                return;
+            }
             if self.desk_view == outline::DeskView::Write {
                 self.commonplace.select_side(true);
             }
@@ -6739,6 +6947,9 @@ impl App {
             if !matches!(self.overlay, Overlay::Spelling { .. } | Overlay::Reading) {
                 self.on_overlay_key(if down { Key::Down } else { Key::Up });
             }
+            return;
+        }
+        if self.page_wheel(x, y, down) {
             return;
         }
         if let Some(pane) = self.editor_at(x, y) {
@@ -6812,6 +7023,35 @@ impl App {
             ),
             (
                 format!(
+                    "Formatting while typing · {}",
+                    if self.formatting { "shown" } else { "signs" }
+                ),
+                Action::Formatting,
+            ),
+            (
+                format!(
+                    "Headings while typing · {}",
+                    match self.headings {
+                        grimoire_core::settings::Headings::Bold => "bold",
+                        grimoire_core::settings::Headings::Big => "big letters",
+                        grimoire_core::settings::Headings::Book => "the book's font",
+                    }
+                ),
+                Action::Headings,
+            ),
+            (
+                format!(
+                    "Outline while writing · {}",
+                    if self.outline_beside {
+                        "beside the page"
+                    } else {
+                        "only when you go to it"
+                    }
+                ),
+                Action::TreeBeside,
+            ),
+            (
+                format!(
                     "Pomodoro chime · {}",
                     if self.pomodoro_chime { "on" } else { "off" }
                 ),
@@ -6819,6 +7059,8 @@ impl App {
             ),
             ("Reading voice…".into(), Action::Voices),
             ("Manuscript look…".into(), Action::ManuscriptLook),
+            ("Paperback look…".into(), Action::PaperbackLook),
+            ("Ebook details…".into(), Action::EbookDetails),
             ("Author details…".into(), Action::AuthorDetails),
             (
                 format!(
@@ -7020,7 +7262,7 @@ impl App {
     }
 
     fn show_beside(&mut self, i: usize) {
-        if self.views.secondary_visible {
+        if self.views.secondary_visible && !self.second_apart() {
             self.hide_secondary();
             let outline = if self.deck.state.current().outline {
                 self.deck.state.current().outline_width
@@ -7246,6 +7488,9 @@ impl App {
                         warnings.len()
                     );
                 }
+                if let Some(old) = &c.kept {
+                    self.msg = format!("{} · {}", self.msg, grimoire_core::made::kept_line(old));
+                }
             }
             Err(e) => self.msg = format!("compile failed: {e}"),
         }
@@ -7342,15 +7587,6 @@ pub enum Key {
     Other,
 }
 
-/// "84 KB", "1.2 MB".
-fn human_size(bytes: u64) -> String {
-    match bytes {
-        b if b >= 1_048_576 => format!("{:.1} MB", b as f64 / 1_048_576.0),
-        b if b >= 1024 => format!("{} KB", b / 1024),
-        b => format!("{b} bytes"),
-    }
-}
-
 /// Put the likeliest fix first: fewest edits (a swap counts as one), then the
 /// same letters rearranged, then the same length, then the same first letter.
 /// "Teh" offers "The" before "Ted" or "Eh".
@@ -7360,6 +7596,12 @@ pub enum Ignore {
     Now,
     Book,
     Everywhere,
+}
+
+/// The same renames, back again.
+fn turned(renames: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let back = |(from, to): &(PathBuf, PathBuf)| (to.clone(), from.clone());
+    renames.iter().map(back).collect()
 }
 
 /// The best few suggestions for a misspelt word, each in the word's own
@@ -7459,6 +7701,10 @@ fn load_baseline(project: &Project, today: &str) -> Result<DayTotals> {
 }
 
 fn write_baseline(dir: &Path, path: &Path, today: &str, baseline: DayTotals) {
+    // A project that's away isn't made again where it was.
+    if !dir.is_dir() && !dir.parent().is_some_and(project::is_here) {
+        return;
+    }
     let _ = fs::create_dir_all(dir);
     let mut text = format!(
         "date = \"{today}\"\nbaseline = {}\nrule = {COUNT_RULE}\n",
@@ -7477,10 +7723,6 @@ fn thousands_plain(n: usize) -> String {
 
 fn read_clipboard() -> Option<String> {
     use std::process::{Command, Stdio};
-
-    if crate::session::native() {
-        return None;
-    }
 
     const TOOLS: &[(&str, &[&str])] = &[
         ("pbpaste", &[]),                              // macOS
@@ -7523,10 +7765,6 @@ fn read_clipboard() -> Option<String> {
 fn copy_to_clipboard(text: &str) -> bool {
     use std::io::Write;
     use std::process::{Command, Stdio};
-
-    if crate::session::native() {
-        return true;
-    }
 
     const TOOLS: &[(&str, &[&str])] = &[
         ("pbcopy", &[]),                         // macOS
@@ -7590,6 +7828,16 @@ mod clipboard_tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), line);
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn library_is_empty(&mut self) -> bool {
+        self.commonplace.has_nothing()
+    }
+    pub(crate) fn step_details(&mut self, back: bool) {
+        self.tree_step(back);
     }
 }
 
@@ -7805,7 +8053,7 @@ mod today_tests {
         // 1. Missing Trash entry: failed undo must keep the taken copy on disk and in memory.
         let (root, scene, copy) = setup("settle-missing-trash");
         let mut app = open(&root);
-        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        app.settle_as_it_is(copy.clone(), project::Settle::TakeCopy);
         assert_eq!(
             fs::read_to_string(&scene).unwrap(),
             "Chosen copy words.
@@ -7838,7 +8086,7 @@ mod today_tests {
         // 2. Occupied return path: failed undo must leave the chosen prose and occupant intact.
         let (root, scene, copy) = setup("settle-occupied-return");
         let mut app = open(&root);
-        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        app.settle_as_it_is(copy.clone(), project::Settle::TakeCopy);
         fs::write(
             &copy,
             "New occupant.
@@ -7862,7 +8110,7 @@ mod today_tests {
         // 3. Redo after a scene edit: failed redo must preserve the edit and keep the copy beside it.
         let (root, scene, copy) = setup("settle-redo-edited");
         let mut app = open(&root);
-        app.settle_copy(copy.clone(), project::Settle::TakeCopy);
+        app.settle_as_it_is(copy.clone(), project::Settle::TakeCopy);
         app.undo();
         assert_eq!(
             fs::read_to_string(&scene).unwrap(),
