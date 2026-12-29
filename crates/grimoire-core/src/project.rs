@@ -3196,6 +3196,13 @@ pub fn restore(root: &Path, trashed: &Path) -> Result<PathBuf> {
     restore_with_note(root, trashed).map(|(to, _)| to)
 }
 
+fn notebook_section(rel: &Path) -> Option<Area> {
+    Area::ALL
+        .into_iter()
+        .filter(|area| area.is_notebook())
+        .find(|area| rel.starts_with(area.path(Path::new(""))))
+}
+
 /// [`restore`], plus a word for the writer when it couldn't go exactly where
 /// it was: a scene taken out of a deleted chapter whose folder is gone goes to
 /// the top of the manuscript (or notes) instead, and the note says so.
@@ -3242,11 +3249,17 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         let section = wanted
             .strip_prefix(root)
             .ok()
-            .and_then(|r| r.components().next())
-            .map(|c| c.as_os_str().to_string_lossy().to_string())
-            .filter(|s| root.join(s).is_dir() && !s.starts_with('.'))
-            .unwrap_or_else(|| "manuscript".into());
-        wanted = root.join(&section).join(original_name);
+            .and_then(|rel| {
+                if let Some(area) = notebook_section(rel) {
+                    return Some(area.path(root));
+                }
+                let name = rel.components().next()?.as_os_str();
+                let dir = root.join(name);
+                (dir.is_dir() && !name.as_encoded_bytes().starts_with(b".")).then_some(dir)
+            })
+            .unwrap_or_else(|| Area::Manuscript.path(root));
+        wanted = section.join(original_name);
+        let section = section.file_name().unwrap_or_default().to_string_lossy();
         note = Some(format!(
             "its old folder is gone, so it's at the top of {section} now"
         ));
@@ -3397,7 +3410,8 @@ fn own_identity(path: &Path) -> Option<[i64; 4]> {
 
 /// Put a scene or note that isn't in the project any more back into it, as a
 /// new file that says `text`: in its old folder, or the nearest one above it
-/// that's still there, and under its old name, numbered if that name has been
+/// that's still there (remaking the section for a note if needed). It keeps
+/// its old name, numbered if that name has been
 /// taken since. Never over a file. `rel` is where it was, from the project's
 /// folder. Returns where it went.
 pub fn bring_back(root: &Path, rel: &Path, text: &str) -> Result<PathBuf> {
@@ -3412,7 +3426,7 @@ pub fn bring_back(root: &Path, rel: &Path, text: &str) -> Result<PathBuf> {
         .filter(|d| !d.as_os_str().is_empty())
         .map(|d| root.join(d))
         .find(|d| d.is_dir() && reject_linked_ancestors(root, d, "restore").is_ok())
-        .unwrap_or_else(|| root.join("manuscript"));
+        .unwrap_or_else(|| notebook_section(rel).unwrap_or(Area::Manuscript).path(root));
     reject_linked_ancestors(root, &dir, "restore")?;
     fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
     let stem = rel
