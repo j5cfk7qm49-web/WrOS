@@ -36,6 +36,46 @@ fn all(root: &Path) -> BTreeMap<String, Vec<u8>> {
 
 const SCENE: &str = "manuscript/01-The-Harbour/01-Wren.md";
 
+#[test]
+fn r5_an_empty_chapter_changes_the_copy_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    harbour(root);
+    let before = stamp(root);
+    let chapter = root.join("manuscript/03-Empty");
+    fs::create_dir(&chapter).unwrap();
+    let added = stamp(root);
+    assert_ne!(added, before);
+    fs::rename(&chapter, root.join("manuscript/04-Renamed")).unwrap();
+    let renamed = stamp(root);
+    assert_ne!(renamed, added);
+    fs::remove_dir(root.join("manuscript/04-Renamed")).unwrap();
+    assert_ne!(stamp(root), renamed);
+    assert_eq!(stamp(root), before);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_a_copy_can_read_a_project_and_staging_reached_through_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("disk");
+    let link = dir.path().join("link");
+    fs::create_dir(&real).unwrap();
+    harbour(&real.join("project"));
+    fs::create_dir(real.join("made")).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let store = Store::create(&link.join("project")).unwrap();
+    let packed = project(&store, &link.join("made"), "2026-12-25").unwrap();
+    let real = real.canonicalize().unwrap();
+    for (name, wants) in [
+        ("book.wros", real.join("made/book.wros")),
+        ("files/exports/The Lamp.pdf", real.join("project/exports/The Lamp.pdf")),
+    ] {
+        let source = packed.files.iter().find(|f| f.name == name).unwrap();
+        assert!(matches!(&source.what, What::File(path) if *path == wants));
+    }
+}
+
 fn harbour(root: &Path) {
     put(root, "project.toml", "title = \"The Lamp\"\n");
     put(

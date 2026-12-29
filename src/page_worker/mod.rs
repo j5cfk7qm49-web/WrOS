@@ -601,6 +601,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r5_a_waiting_draw_does_not_drop_the_next_layout() {
+        let (send, inbox) = mpsc::channel();
+        let (outbox, answers) = mpsc::channel();
+        let (turn, cut) = (1, sample_cut());
+        send.send(Ask::LayOut {
+            turn: 2,
+            typst: "The new chapter.".into(),
+            pictures: Vec::new(),
+        })
+        .unwrap();
+        send.send(Ask::Draw { turn, cuts: vec![cut] }).unwrap();
+        drop(send);
+        let mut helper = big_helper();
+        helper.lay_out("The old chapter.").unwrap();
+        helper.kib = 0;
+        Printer {
+            helper: Some(helper),
+            typst: "The old chapter.".into(),
+            pictures: Vec::new(),
+            given: HashSet::new(),
+            weight: 0,
+            fresh: true,
+            paper: ([255; 3], [0; 3]),
+        }
+        .run(&inbox, &outbox);
+        let answers: Vec<_> = answers.try_iter().collect();
+        assert!(matches!(answers.as_slice(), [Told::Drawn(1, _), Told::Laid(2, _)]));
+    }
+
+    #[test]
+    fn r5_scrolling_reuses_a_large_current_layout() {
+        let mut helper = big_helper();
+        helper.lay_out("A long chapter.").unwrap();
+        let id = helper.child.id();
+        let mut printer = Printer {
+            helper: Some(helper),
+            typst: "A long chapter.".into(),
+            pictures: Vec::new(),
+            given: HashSet::new(),
+            weight: 0,
+            fresh: true,
+            paper: ([255; 3], [0; 3]),
+        };
+        for _ in 0..2 {
+            assert_eq!(printer.draw(&[sample_cut()]).unwrap().len(), 1);
+            assert_eq!(printer.helper.as_ref().unwrap().child.id(), id);
+        }
+    }
+
+    fn sample_cut() -> Cut {
+        Cut {
+            page: 0,
+            scale: 1.0,
+            x: 0,
+            y: 0,
+            width: 20,
+            height: 10,
+        }
+    }
+
+    #[test]
     fn desk_fix_redraw_after_bad_chapter() {
         let press = Press::start(([255; 3], [0; 3])).unwrap();
         let receive = || {

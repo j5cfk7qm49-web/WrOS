@@ -404,6 +404,26 @@ mod tests {
     }
 
     #[test]
+    fn r5_an_oversized_entry_does_not_stop_the_restore() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("notes.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&pack).unwrap());
+        for (name, bytes) in [("large", "too many words"), ("small", "ink")] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(bytes.as_bytes()).unwrap();
+        }
+        drop(zip.finish().unwrap());
+        ROOM.with(|room| room.set(Some(4)));
+        let mut left = Vec::new();
+        unpack(&pack, &mut left, 8, |at| Some(dir.path().join(at))).unwrap();
+        assert_eq!(left, ["large"]);
+        assert!(!dir.path().join("large").exists());
+        assert_eq!(fs::read_to_string(dir.path().join("small")).unwrap(), "ink");
+    }
+
+    #[test]
     fn r3_large_notes_are_unpacked_in_pieces() {
         // Measure just this extraction, in a process of its own.
         if std::env::var_os("WROS_UNPACK_CHILD").is_none() {

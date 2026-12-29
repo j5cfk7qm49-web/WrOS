@@ -348,7 +348,13 @@ fn finish_forgetting(root: &Path) -> Result<()> {
             return Ok(());
         }
         match forget::finish(root) {
-            Err(e) if e.is::<Busy>() => thread::sleep(Duration::from_millis(100)),
+            Err(e) if e.is::<Busy>() => {
+                #[cfg(test)]
+                if tests::no_actual_retry() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(100));
+            }
             other => other?,
         }
     }
@@ -556,6 +562,40 @@ mod tests {
 
     thread_local! {
         pub(super) static ATTEMPTS: std::cell::Cell<usize> = const { std::cell::Cell::new(600) };
+    }
+
+    static TRACK_RETRY: AtomicBool = AtomicBool::new(false);
+    static RETRIED: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn no_actual_retry() -> bool {
+        if TRACK_RETRY.load(Ordering::Acquire) {
+            RETRIED.store(true, Ordering::Release);
+            true
+        } else {
+            false
+        }
+    }
+
+    #[test]
+    fn r5_close_does_not_wait_for_a_busy_forget() {
+        with_book("r5_close_does_not_wait_for_a_busy_forget", |root| {
+            crate::book_file::give(root).unwrap();
+            let store = grimoire_book::store::Store::open(root).unwrap();
+            fs::write(
+                root.join(".grimoire/book/forgetting.json"),
+                r#"{"number":0,"keep_drafts":false}"#,
+            )
+            .unwrap();
+            TRACK_RETRY.store(true, Ordering::Release);
+            let closing = Arc::new(AtomicBool::new(true));
+            Timeline::start_closing(root.into(), no_upload, closing).finish();
+            assert!(forget::is_under_way(root));
+            assert!(!RETRIED.load(Ordering::Acquire), "waited to retry after closing");
+            drop(store);
+            let closing = Arc::new(AtomicBool::new(true));
+            Timeline::start_closing(root.into(), no_upload, closing).finish();
+            assert!(!forget::is_under_way(root), "a free project still finishes Forget");
+        });
     }
 
     #[test]

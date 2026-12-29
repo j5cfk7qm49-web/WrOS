@@ -870,6 +870,61 @@ fn r3_a_partial_copy_keeps_a_fallback_with_files() {
 }
 
 #[test]
+fn r5_complete_copy_keeps_a_complete_fallback() {
+    for next_generation in [false, true] {
+        let shelf = StandIn::default();
+        copy(&shelf, &lamp(), "red", 1);
+        let dir = tempfile::tempdir().unwrap();
+        let mut out = outgoing(dir.path(), &lamp_later(), "red", 2);
+        out.files.iter_mut().find(|f| f.own.is_none()).unwrap().what =
+            What::File(dir.path().join("missing"));
+        let sent = send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+        assert_eq!(sent.waiting.len(), 1);
+        let mut out = outgoing(dir.path(), &lamp_later(), "red", 3);
+        out.book = u64::from(next_generation);
+        let sent = send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+        assert!(sent.waiting.is_empty());
+        assert!(sent.untidy.is_none());
+        let copies = look(&shelf).unwrap().found;
+        assert_eq!(copies[0].manifest.number, 3);
+        if next_generation {
+            assert_eq!(copies.len(), 1, "forgotten words must not stay");
+        } else {
+            assert_eq!(copies[1].manifest.number, 1);
+            assert_eq!(bring(&shelf, &copies[1].manifest), (lamp(), Vec::new()));
+        }
+    }
+}
+
+#[test]
+fn r5_a_pack_uses_its_current_member_names() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &files(&[(BOOK, "Dawn.")]), "red", 1);
+    let path = dir.path().join("place.json");
+    fs::write(&path, "{}").unwrap();
+    fs::File::open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(60))
+        .unwrap();
+    out.files.push(Source {
+        name: "places.zip".into(),
+        what: What::Pack(vec![("first/place.json".into(), path.clone())]),
+        own: None,
+        must: None,
+    });
+    let mut marks = Marks::default();
+    send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    out.files[1].what = What::Pack(vec![("second/place.json".into(), path)]);
+    send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    let current = look(&shelf).unwrap().found.remove(0).manifest;
+    let (got, bad) = bring(&shelf, &current);
+    assert!(bad.is_empty());
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(&got["places.zip"])).unwrap();
+    assert_eq!(zip.by_index(0).unwrap().name().unwrap(), "second/place.json");
+}
+
+#[test]
 fn r3_a_renamed_project_shows_the_latest_copy_first() {
     let shelf = StandIn::default();
     copy(&shelf, &lamp(), "red", 1);

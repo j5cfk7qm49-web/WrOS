@@ -347,6 +347,33 @@ mod tests {
     }
 
     #[test]
+    fn r5_end_stays_after_the_word_at_a_real_typst_line_wrap() {
+        let text = "Then she";
+        let prefix = "#set page(width: 36pt, height: 100pt, margin: 2pt)\n\
+                      #set text(font: \"Liberation Mono\", size: 10pt)\n#par[#";
+        let mut chapter = Chapter::default();
+        chapter.pieces.push(Piece {
+            at: prefix.len(),
+            scene: 7,
+            line: 0,
+            letters: text
+                .char_indices()
+                .map(|(i, c)| Said { byte: i as u32, c, from: i, to: i + 1 })
+                .collect(),
+            locked: false,
+        });
+        let mut helper = super::super::Helper::start().unwrap();
+        let layout = helper.lay_out(&format!("{prefix}\"{text}\"]")).unwrap();
+        let places = Places::new(&chapter, &layout.letters);
+        let first = places.caret(at(0, 0)).unwrap().baseline;
+        assert!(places.caret(at(0, 5)).unwrap().baseline > first);
+        let (_, end) = places.ends(at(0, 0)).unwrap();
+        assert_eq!(end, at(0, 4));
+        assert_eq!(places.caret(end).unwrap().baseline, first);
+        assert_eq!(places.at(0, 35.0, first), Some(end));
+    }
+
+    #[test]
     fn rows_are_walked_and_their_ends_found() {
         let places = laid(&["The lamp", "went out"]);
         assert_eq!(places.row_from(at(0, 1), 1, 10.0), Some(at(0, 6)));

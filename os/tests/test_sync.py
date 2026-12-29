@@ -1,6 +1,7 @@
 """Two-way readable Google Drive sync (os/scripts/wros-sync) against a real rclone
 alias remote standing in for Drive. Google is never contacted."""
 import contextlib
+import errno
 from datetime import datetime, timedelta
 import hashlib
 import importlib.machinery
@@ -299,6 +300,17 @@ class Sync(unittest.TestCase):
         self.assertEqual(self.service.forget(str(self.book)), {'cleared': True})
         (self.book / 'notes/ideas.md').write_text('More ideas.\n')
         self.assertEqual(self.sync()['uploaded'], 1)
+
+    def test_r5_forget_clears_history_after_the_live_folder_is_removed(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        self.upload_bundle('000001 2026-11-16 2140.bundle')
+        history = self.drive / 'WrOS-History/My Book'
+        self.assertTrue(history.is_dir())
+        shutil.rmtree(self.remote)
+        self.assertEqual(self.service.forget(str(self.book)), {'cleared': True})
+        self.assertFalse(history.exists())
+        self.assertFalse(self.remote.exists())
 
     def test_nothing_is_forgotten_in_a_folder_of_somebody_else_or_offline(self):
         self.service.enable(str(self.book))
@@ -630,6 +642,30 @@ class Sync(unittest.TestCase):
         result = self.sync(timeline=True)
         self.assertIn(path, result['skipped'])
         self.assertEqual(local.read_bytes(), original)
+
+    def test_r5_a_future_change_time_keeps_history_and_allows_drive_changes(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        for remove in (False, True):
+            with self.subTest(remove=remove):
+                path = 'notes/ideas.md'
+                local, remote = self.book / path, self.remote / path
+                before = local.read_bytes()
+                clock = local.stat().st_ctime_ns - 1
+                self.service.checkpoint_ns = clock - 1
+                if remove:
+                    remote.unlink()
+                else:
+                    remote.write_text('Changed on Drive.')
+                with mock.patch.object(module.time, 'time_ns', return_value=clock):
+                    result = self.sync(timeline=True, allow_deletes=remove)
+                self.assertNotIn(path, result['skipped'])
+                history = self.drive / 'WrOS-History'
+                self.assertTrue(any(p.read_bytes() == before for p in history.rglob('*.md')))
+                if remove:
+                    self.assertFalse(local.exists())
+                else:
+                    self.assertEqual(local.read_text(), 'Changed on Drive.')
 
     def test_history_copies_only_without_timeline_entry(self):
         self.service.enable(str(self.book))
@@ -2274,6 +2310,18 @@ class Copies(unittest.TestCase):
 
     def files(self):
         return sorted(p.relative_to(self.there).as_posix() for p in self.there.rglob('*') if p.is_file())
+
+    def test_r5_a_download_can_land_without_hard_links(self):
+        self.put()
+        name = 'projects/a/red/book-1.wros'
+        target = self.base / 'downloaded'
+        with mock.patch.object(module.os, 'link', side_effect=OSError(errno.EOPNOTSUPP, 'No links')):
+            self.service.copy_get(name, str(target))
+        self.assertEqual(target.read_bytes(), b'Wren lit the lamp.')
+        target.unlink()
+        with mock.patch.object(module, 'rename_with', return_value=False):
+            self.service.copy_get(name, str(target))
+        self.assertEqual(target.read_bytes(), b'Wren lit the lamp.')
 
     def test_r4_a_download_does_not_follow_a_swapped_parent(self):
         into, away = self.base / 'into', self.base / 'away'
