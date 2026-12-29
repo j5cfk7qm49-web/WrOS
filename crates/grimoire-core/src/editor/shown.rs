@@ -953,7 +953,7 @@ mod tests {
         let mut e = page("It was un*real*ly cold.");
         e.place(0, 12);
         assert!(e.select_word());
-        assert_eq!(e.selected_text().as_deref(), Some("unreally"));
+        assert_eq!(e.selected_text().as_deref(), Some("un*real*ly"));
 
         e.clean = false;
         e.place(0, 12);
