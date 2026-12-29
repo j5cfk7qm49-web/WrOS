@@ -207,7 +207,8 @@ fn prepare<'a>(p: &'a Project, b: &Book) -> Result<Paper<'a>> {
         .and_then(|parsed| match parsed {
             Some(paragraphs) => Ok(paragraphs),
             None => {
-                let events: Vec<_> = Parser::new_ext(&masked, Options::ENABLE_TABLES).collect();
+                let numbered = footnote_source::markdown_lists(&masked);
+                let events: Vec<_> = Parser::new_ext(&numbered, Options::ENABLE_TABLES).collect();
                 parse(&events, &HashMap::new(), &mark, &saved, &mut ordered, false)
             }
         })

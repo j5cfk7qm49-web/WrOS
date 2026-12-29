@@ -596,6 +596,11 @@ fn numbered_lists_round_trip_through_a_saved_project() {
     let opened = crate::Book::read(&book.bytes().unwrap()).unwrap().working();
     let page = &opened.folders[0].scenes[0];
     assert_eq!(page.raw(), words);
-    assert!(!page.typst.lines().any(|l| l.starts_with("24. ") || l.starts_with("7. ")));
+    assert!(
+        !page
+            .typst
+            .lines()
+            .any(|l| l.starts_with("24. ") || l.starts_with("7. "))
+    );
     assert!(page.typst.lines().any(|l| l == "2. Second"));
 }

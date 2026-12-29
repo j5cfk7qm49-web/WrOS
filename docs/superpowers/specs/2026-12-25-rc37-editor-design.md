@@ -50,14 +50,19 @@ page view does show the whole chapter.
 All of them reach Word, EPUB, the paperback, Markdown and the MLA paper. *Edit › Format ›* and `Ctrl-K` have them all.
 `Ctrl-Alt-1` to `3` make a heading and `Ctrl-Alt-0` plain text (*proposal*).
 
-A line that begins with a hyphen is dialogue in many languages, so it isn't a list. A number of four digits isn't one either:
-`1984. That was the year` stays a paragraph. A single `\` at the end of a paragraph means nothing and isn't shown or printed.
+A line that begins with a hyphen can be dialogue, so it stays as written. A numbered list starts with `1. `.
+Only the next number continues it. Ordinary paragraphs, pictures and quotations can stand between items.
+A heading, a scene break or the start of a scene starts the count afresh. The number of digits does not matter.
+`24. December was cold` and `1984. That was the year` stay paragraphs wherever they do not continue a list.
+*Format › Numbered list* continues the paragraph just above if it is an item. Otherwise it starts at 1.
+As items are edited, the list counts on and numbers in ordinary text stay as written. A single `\` at the end
+of a paragraph means nothing and isn't shown or printed.
 
 An essay in MLA used to join lines with no empty line between them. Now each line is a paragraph there too, as on the page and in every
 other export.
 
-RC36 opens such a scene and prints the signs of the last row, the dot of a list and the `\` as they stand. Lists and sides aren't read
-from Word files yet: a list comes in as its words.
+RC36 opens such a scene and prints the signs of the last row, the dot of a list and the `\` as they stand.
+Word imports keep the numbers in the file, even for lists that start above 1. Word alignment comes in as ordinary paragraphs.
 
 ## The page
 

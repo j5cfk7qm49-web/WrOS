@@ -3457,8 +3457,9 @@ impl App {
             .lines
             .iter()
             .enumerate()
-            .flat_map(|(l, line)| {
-                search::matches_with(line, query, self.find_opts)
+            .flat_map(|(l, _)| {
+                self.editor
+                    .find_in_line(l, query, self.find_opts)
                     .into_iter()
                     .map(move |(s, e)| (l, s, e))
             })
@@ -3520,7 +3521,8 @@ impl App {
     fn replace_current(&mut self, query: &str, with: &str) {
         let put = self.editor.selection().and_then(|((l1, s), (l2, e))| {
             let line = self.editor.lines.get(l1).filter(|_| l1 == l2)?;
-            search::matches_with(line, query, self.find_opts)
+            self.editor
+                .find_in_line(l1, query, self.find_opts)
                 .contains(&(s, e))
                 .then(|| search::replaced(line, (s, e), query, with))
         });
@@ -3649,19 +3651,7 @@ impl App {
             return;
         }
         let opts = self.find_opts;
-        // Only if the match is still exactly where the list says it is.
-        let still = self.project.nodes[i]
-            .body
-            .split('\n')
-            .nth(hit.line)
-            .is_some_and(|l| {
-                l == &*hit.text
-                    && search::matches_with(l, query, opts).contains(&(hit.start, hit.end))
-            });
-        if !still {
-            self.msg = "that match has changed since the search · search again".into();
-            return;
-        }
+        // Change it only if it is still exactly where the list says it is.
         match self.replace_book_sources(
             format!("replace one “{query}” with “{with}”"),
             false,
@@ -3673,7 +3663,7 @@ impl App {
                     .get(hit.line)
                     .filter(|l| {
                         l.as_str() == &*hit.text
-                            && search::matches_with(l, query, opts).contains(&at)
+                            && editor.find_in_line(hit.line, query, opts).contains(&at)
                     })
                     .map(|l| search::replaced(l, at, query, with));
                 let Some(put) = put else {
@@ -3773,7 +3763,9 @@ impl App {
             line.as_str() == &*hit.text
                 && query.as_deref().is_none_or(|q| {
                     q.is_empty()
-                        || search::matches_with(line, q, self.find_opts)
+                        || self
+                            .editor
+                            .find_in_line(hit.line, q, self.find_opts)
                             .contains(&(hit.start, hit.end))
                 })
         });
@@ -3910,7 +3902,8 @@ impl App {
                 continue;
             }
             let before = self.project.nodes[i].body.clone();
-            let mut meter = Editor::from_text(&before);
+            let mut meter = Editor::from_scene(&before);
+            meter.clean = true;
             meter.measure_operations(self.productivity.tracking());
             let n = replace(&mut meter);
             if n == 0 {

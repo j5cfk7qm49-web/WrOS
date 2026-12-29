@@ -6,7 +6,7 @@
   where to find them.
 - Project settings can start with a Unicode byte order mark. You can still save your byline,
   paper details and outline tag.
-- Importing a Word draft keeps its symbols and the numbers from its heading lists.
+- Importing a Word draft keeps its symbols and list numbers, including in headings.
 - The outline waits for your project folder to come back before it renames,
   moves or deletes anything.
 - The installed license page tells you where to find the notices and which
@@ -20,6 +20,9 @@
   goes on in a new line of the same paragraph. RC36 opens these, but prints the signs for alignment
   and for a new line as they are in the file. Word, EPUB, paperback, Markdown and MLA exports all
   have them. In an MLA paper each line is a paragraph now, as on the page.
+- **Numbered lists start at 1** and count on past paragraphs, pictures and quotations. A heading
+  or scene break starts the count afresh. Dates like *24. December* stay as written unless they
+  continue the list. Removing an item counts the rest again.
 - **PDFs need nothing installed.** The manuscript's PDF and the paperback's are made by Typst, which
   is part of WrOS, instead of LibreOffice. They can look slightly different from before: lines and
   pages may break elsewhere. If the paperback's font is missing, WrOS tells you which font

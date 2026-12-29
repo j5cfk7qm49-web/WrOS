@@ -442,7 +442,19 @@ fn split_frontmatter(text: &str) -> (Option<String>, &str) {
 /// paragraph are joined back with spaces; otherwise each line stays its own
 /// paragraph, as it is in a scene.
 fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
+    use pulldown_cmark::{Event, Parser, Tag};
+
     let wrapped = is_hard_wrapped(text);
+    let items: HashSet<_> = if markdown {
+        Parser::new(text)
+            .into_offset_iter()
+            .filter_map(|(event, range)| {
+                matches!(event, Event::Start(Tag::Item)).then_some(range.start)
+            })
+            .collect()
+    } else {
+        HashSet::new()
+    };
     let mut out = Vec::new();
     let mut para: Vec<String> = Vec::new();
     // In Markdown, a heading's marks are how it looks and a backslash says
@@ -509,11 +521,24 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             out.push(Block::Heading(level, said(text)));
             continue;
         }
+        // CommonMark also uses a closing parenthesis after a number. Bring
+        // that mark into the scene's syntax without changing the digits.
+        // Keep a list item's boundary even in a hard-wrapped file.
+        let offset = line.as_ptr() as usize - text.as_ptr() as usize;
+        let mut words = typed(line.trim_end());
+        if items.contains(&offset) {
+            if wrapped {
+                flush(&mut para, &mut out);
+            }
+            let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+            if digits > 0 && line[digits..].starts_with(") ") {
+                words.replace_range(digits..digits + 1, ".");
+            }
+        }
         alone = para.is_empty().then_some(t);
         if para.is_empty() {
             under_a_heading = heading.is_some();
         }
-        let mut words = typed(line.trim_end());
         if wrapped && markdown && breaks_here(line) {
             words.push('\n');
         }
@@ -575,7 +600,11 @@ fn without_backslashes(line: &str) -> String {
     }
     let at_end = line.len() - line.trim_end_matches('\\').len();
     let (signs, words) = line[..line.len() - at_end % 2].split_at(quote_signs(line));
-    format!("{signs}{}", written(&inline(words)))
+    let mut saved = written(&inline(words));
+    if crate::clean::number_escape(words).is_some() {
+        crate::clean::protect_number(&mut saved);
+    }
+    format!("{signs}{saved}")
 }
 
 /// A line that ends a scene. The ornaments of a printed book do it too.
@@ -2816,7 +2845,7 @@ mod tests {
         let d = read_bytes(
             "numbered-lists-markdown",
             "pages.md",
-            b"7. Seven\n8. Eight\n\n1. First\n\n2\\. February\n\n2. Second",
+            b"7. Seven\n8. Eight\n\n1. First\n\n2\\. February\n\n2. Second\n\n1) New list\n2) Continues",
         );
         let chapters = chapters_of(&d);
         let mut editor = Editor::from_text(chapters[0].1[0]);
@@ -2826,6 +2855,8 @@ mod tests {
             ("Eight", Block::Text),
             ("February", Block::Text),
             ("Second", Block::Number(2)),
+            ("New list", Block::Number(1)),
+            ("Continues", Block::Number(2)),
         ] {
             let y = editor.lines.iter().position(|l| l.contains(text)).unwrap();
             assert_eq!(editor.face(y).block, block, "{text}");

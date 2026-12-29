@@ -354,6 +354,7 @@ impl Writer<'_> {
         // An empty scene still has a place to start.
         let empty = [String::new()];
         let lines = if lines.is_empty() { &empty[..] } else { lines };
+        let paragraphs = clean::paragraphs(lines);
         while y < lines.len() {
             let text = &lines[y];
             if notes.lines.contains(&y) {
@@ -399,7 +400,7 @@ impl Writer<'_> {
                 y += 1;
                 continue;
             }
-            let mut line = Line::read(text);
+            let mut line = Line::read(text, paragraphs[y]);
             let how = match (line.side, line.block) {
                 (clean::Side::Centre, _) => "centred[".to_string(),
                 (clean::Side::Right, _) => "right[".to_string(),
@@ -411,13 +412,18 @@ impl Writer<'_> {
                 _ => "words[".to_string(),
             };
             // Its note has to start on the page of its number.
-            let said = &lines[y..=self.last(lines, &notes, y)];
+            let said = &lines[y..=self.last(lines, &notes, &paragraphs, y)];
             let noted = said.iter().any(|l| {
-                let cells = Line::read(l).cells;
+                let cells = Line::read(l, clean::At::for_block(clean::Block::Text)).cells;
                 cells.iter().any(|c| c.kind == Thing::Footnote)
             });
             let mut open = format!("#{}{how}", if noted { "noted-" } else { "" });
             first = self.look.flush_first && matches!(line.block, clean::Block::Heading(_));
+            if line.side != clean::Side::Left
+                && let clean::Block::Number(n) = line.block
+            {
+                let _ = write!(open, "#text(\"{n}. \")");
+            }
             loop {
                 self.out.typst.push_str(&std::mem::take(&mut open));
                 self.line(scene, y, &lines[y], &line, lines, &notes, &mut told);
@@ -426,7 +432,7 @@ impl Writer<'_> {
                 }
                 self.out.typst.push_str("#linebreak()");
                 y += 1;
-                line = Line::read(&lines[y]);
+                line = Line::read(&lines[y], paragraphs[y]);
             }
             self.out.typst.push_str("]\n");
             y += 1;
@@ -441,8 +447,14 @@ impl Writer<'_> {
     }
 
     /// The last line of the paragraph that `y` is in.
-    fn last(&self, lines: &[String], notes: &Notes, mut y: usize) -> usize {
-        while self.goes_on(&Line::read(&lines[y]), lines, notes, y) {
+    fn last(
+        &self,
+        lines: &[String],
+        notes: &Notes,
+        paragraphs: &[clean::At],
+        mut y: usize,
+    ) -> usize {
+        while self.goes_on(&Line::read(&lines[y], paragraphs[y]), lines, notes, y) {
             y += 1;
         }
         y
@@ -479,7 +491,7 @@ impl Writer<'_> {
         } else {
             words
         };
-        let whole = Line::read(line);
+        let whole = Line::read(line, clean::At::for_block(clean::Block::Text));
         let whole = whole.cells.first().map(|cell| (cell.from, cell.to));
         let (from, to) = whole.unwrap_or((0, line.chars().count()));
         let letters = (words.char_indices())
@@ -730,7 +742,7 @@ impl Writer<'_> {
             if !first {
                 self.out.typst.push_str("#parbreak()");
             }
-            let line = Line::read(&lines[y]);
+            let line = Line::read(&lines[y], clean::At::for_block(clean::Block::Text));
             let from = if first { *start } else { 0 };
             // A note has no notes of its own on the page.
             let cells: Vec<Cell> = (line.cells.iter())
@@ -851,7 +863,13 @@ mod tests {
         let (root, p) = book("numbered-lists", &[text]);
         let c = laid(&p, 0, text, 0);
         std::fs::remove_dir_all(root).unwrap();
-        let words_at = |y| c.pieces.iter().filter(|p| p.line == y).map(words).collect::<String>();
+        let words_at = |y| {
+            c.pieces
+                .iter()
+                .filter(|p| p.line == y)
+                .map(words)
+                .collect::<String>()
+        };
         assert_eq!(words_at(0), "24. December");
         assert_eq!(words_at(3), "24. January");
         assert_eq!(words_at(4), "Second");

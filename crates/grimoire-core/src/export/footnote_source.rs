@@ -18,7 +18,8 @@ impl Sign {
     pub fn take(text: &str) -> Option<(Sign, &str)> {
         // The words may only come after it, in italics.
         let padded = format!("{text}a");
-        let (side, mark, words) = signs(&padded);
+        let kind = crate::clean::At::for_block(crate::clean::Block::Text).kind(&padded);
+        let (side, mark, words) = signs(&padded, kind);
         let front = padded.len() - words.len();
         let mark = mark.map(str::to_string);
         (front > 0).then(|| (Sign { side, mark }, &text[front..]))
@@ -46,10 +47,13 @@ impl Lists {
         };
         let mark = format!("{n}.");
         *n += 1;
-        match Sign::take(&format!("{mark} ")) {
-            Some((sign, _)) => (Some(sign), String::new()),
-            None => (None, format!("{mark} ")),
-        }
+        (
+            Some(Sign {
+                side: Side::Left,
+                mark: Some(mark),
+            }),
+            String::new(),
+        )
     }
 }
 
@@ -130,6 +134,63 @@ fn tidy(text: &str) -> String {
     out.join("\n")
 }
 
+/// Feed the Markdown adapters the same numbering as the page. The Markdown
+/// parser would otherwise treat dates as list items and skip the next number
+/// after a paragraph without a blank line.
+pub(super) fn markdown_lists(source: &str) -> String {
+    use crate::clean::{self, Block};
+
+    let lines: Vec<_> = source.split('\n').collect();
+    let at = clean::paragraphs(&lines);
+    let mut out = String::with_capacity(source.len());
+    let mut previous = None;
+    let mut alternate = false;
+    for (y, (&line, at)) in lines.iter().zip(at).enumerate() {
+        let (block, sign) = at.kind(line);
+        let current = match block {
+            Block::Number(n) if Side::of(line).0 == Side::Left => Some(n),
+            _ => None,
+        };
+        if y > 0 {
+            out.push('\n');
+            if !lines[y - 1].trim().is_empty()
+                && !line.trim().is_empty()
+                && !at.scan.is_continued()
+                && previous.is_some() != current.is_some()
+                && !at.source
+            {
+                out.push('\n');
+            }
+        }
+        if let Some(n) = current {
+            if previous.is_none() {
+                alternate = false;
+            } else if n == 1 {
+                alternate = !alternate;
+            }
+            out.push_str(&line[..sign - 2]);
+            out.push(if alternate { ')' } else { '.' });
+            out.push_str(&line[sign - 1..]);
+        } else if at.source {
+            out.push_str(line);
+        } else {
+            let words = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
+            if let Some(dot) = super::md_number_escape(words) {
+                let dot = line.len() - words.len() + dot;
+                out.push_str(&line[..dot]);
+                out.push('\\');
+                out.push_str(&line[dot..]);
+            } else {
+                out.push_str(line);
+            }
+        }
+        if !line.trim().is_empty() {
+            previous = current;
+        }
+    }
+    out
+}
+
 pub(super) fn with_scene<T>(
     source: &str,
     render: impl for<'a> FnOnce(&[Event<'a>], &HashMap<String, Vec<Event<'a>>>) -> Result<T>,
@@ -166,7 +227,11 @@ pub(super) fn with_scene<T>(
     let mut capture: Option<(String, Vec<Event<'_>>)> = None;
     // Recognize tables so the unsupported-structure branch refuses them
     // rather than emitting pipe-delimited text as a successful layout.
-    for event in Parser::new_ext(&public, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES) {
+    let rendered = markdown_lists(&public);
+    for event in Parser::new_ext(
+        &rendered,
+        Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES,
+    ) {
         match event {
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 ensure!(

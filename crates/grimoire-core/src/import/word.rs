@@ -770,29 +770,52 @@ impl<'a, 'i> Reader<'a, 'i> {
             Some(outline) => (outline < 9).then_some(outline + 1),
             None => style.and_then(|id| self.styles.level(id)),
         };
-        let heading = level.map(|level| {
-            let own = ListRef::read(props);
-            let styled = self.styles.list(style);
-            let list = own.id.or(styled.id).filter(|id| id != "0");
-            let number = list.map(|id| {
-                let linked = |style| self.lists.style_level(&id, style);
-                let at = own
-                    .level
-                    .or_else(|| {
-                        let style = style.unwrap_or(&self.styles.usual);
-                        linked(style).or_else(|| {
-                            self.styles
-                                .chain(style)
-                                .skip(1)
-                                .find_map(|(id, _)| linked(id))
-                        })
+        let own = ListRef::read(props);
+        let styled = self.styles.list(style);
+        let number = own.id.or(styled.id).filter(|id| id != "0").and_then(|id| {
+            let at = own
+                .level
+                .or_else(|| {
+                    let style = style.unwrap_or(&self.styles.usual);
+                    self.lists.style_level(&id, style).or_else(|| {
+                        self.styles
+                            .chain(style)
+                            .skip(1)
+                            .find_map(|(style, _)| self.lists.style_level(&id, style))
                     })
-                    .or(styled.level)
-                    .unwrap_or(level.saturating_sub(1));
-                self.count(id, at)
-            });
-            (level, number)
+                })
+                .or(styled.level)
+                .unwrap_or(level.unwrap_or(1).saturating_sub(1));
+            let has_number = level.is_some()
+                || self
+                    .lists
+                    .level(&id, at)
+                    .is_some_and(|plan| !matches!(plan.kind.as_str(), "bullet" | "none"));
+            has_number.then(|| self.count(id, at))
         });
+        let heading = level.map(|level| {
+            (
+                level,
+                number
+                    .as_ref()
+                    .map(|n| n.trim_end_matches([':', '.', ')']).to_string()),
+            )
+        });
+        if level.is_none()
+            && let Some(number) = number.filter(|n| !n.is_empty())
+        {
+            self.listed += number.len();
+            if within_limit(&mut 0, self.listed).is_ok() {
+                found.pieces.insert(
+                    0,
+                    Piece::Words(Run {
+                        text: format!("{number} "),
+                        italic: false,
+                        bold: false,
+                    }),
+                );
+            }
+        }
         let before = self.out.len();
         let noted = found.pieces.iter().any(|p| matches!(p, Piece::Note(_)));
         self.finish_paragraph(heading, last_of_its_kind && line_under(p), found);
@@ -853,7 +876,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             let n = value(k);
             text = text.replace(&format!("%{}", k + 1), &counted_as(kind, n));
         }
-        text.trim().trim_end_matches([':', '.', ')']).to_string()
+        text.trim().to_string()
     }
 
     /// Put a paragraph that was read in the draft. `heading` is its level and

@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 /// Every real source editor opts in; App applies disabled/unavailable policy
 /// before routing another input. Programmatic loads never enqueue input.
 pub fn source_editor(text: &str) -> Editor {
-    let mut e = Editor::from_text(text);
+    let mut e = Editor::from_scene(text);
     e.measure_operations(true);
     e
 }

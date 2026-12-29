@@ -44,7 +44,7 @@ const FORMS: &[(&str, &str)] = &[
     ),
     ("{.center} Red\\\nblue", "#align(center)[Red\\\nblue]"),
     ("{.left} Red", "{.left} Red"),
-    ("12. eggs", "12. eggs"),
+    ("12. eggs", r"\12. eggs"),
     ("1984. That year", r"\1984. That year"),
     ("+ eggs", "\\+ eggs"),
     ("= eggs", "\\= eggs"),
@@ -100,10 +100,14 @@ const FORMS: &[(&str, &str)] = &[
 
 #[test]
 fn numbered_lists_in_typst_keep_dates_and_the_number_after_a_paragraph() {
-    let text = "24. December\n1. First\nA pause\n3. Oktober 1990\n2. Second\n1984. That was the year";
+    let text =
+        "24. December\n1. First\nA pause\n3. Oktober 1990\n2. Second\n1984. That was the year";
     let typst = to_typst(text);
     let root = typst_syntax::parse(&typst);
-    let items = root.children().filter(|n| n.kind() == SyntaxKind::EnumItem).count();
+    let items = root
+        .children()
+        .filter(|n| n.kind() == SyntaxKind::EnumItem)
+        .count();
     assert_eq!(items, 2, "{typst}");
     assert!(typst.contains("\n2. Second"), "{typst}");
     assert_eq!(to_working(&typst), text);

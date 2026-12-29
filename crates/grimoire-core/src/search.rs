@@ -20,6 +20,7 @@ use std::sync::Arc;
 use unicode_normalization::char::is_combining_mark;
 use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfc_quick};
 
+use crate::clean::{self, At, Block, Side};
 use crate::project::{Kind, Project};
 use crate::typeset;
 
@@ -63,6 +64,11 @@ pub fn matches(line: &str, query: &str) -> Vec<(usize, usize)> {
 /// Char ranges of `query` in `line`, the way `opts` says.
 pub fn matches_with(line: &str, query: &str, opts: Opts) -> Vec<(usize, usize)> {
     Wanted::new(query, opts).hits(line, &mut Reading::default())
+}
+
+/// Find the writer's words in a scene row, in source coordinates.
+pub(crate) fn matches_in(line: &str, at: At, query: &str, opts: Opts) -> Vec<(usize, usize)> {
+    Wanted::new(query, opts).hits_in(line, at, &mut Reading::default())
 }
 
 /// A line, or the words looked for, the way a search compares them.
@@ -259,6 +265,18 @@ impl Wanted {
     /// Where it is in `line`, in chars. `room` is there to be used again for
     /// the next line.
     fn hits(&self, line: &str, room: &mut Reading) -> Vec<(usize, usize)> {
+        let mut out = self.hits_words(line, room);
+        // A scene break is one sign, however it's drawn. Without that, "all the
+        // `--`" would take in a piece of every `---` in the book.
+        if !out.is_empty() && crate::prose::is_scene_break(line) {
+            let from = line.chars().take_while(|c| c.is_whitespace()).count();
+            let to = from + line.trim().chars().count();
+            out.retain(|hit| *hit == (from, to));
+        }
+        out
+    }
+
+    fn hits_words(&self, line: &str, room: &mut Reading) -> Vec<(usize, usize)> {
         let mut out = Vec::new();
         if self.signs.is_empty() {
             return out;
@@ -274,14 +292,35 @@ impl Wanted {
                 from = end;
             }
         }
-        // A scene break is one sign, however it's drawn. Without that, "all the
-        // `--`" would take in a piece of every `---` in the book.
-        if !out.is_empty() && crate::prose::is_scene_break(line) {
-            let from = line.chars().take_while(|c| c.is_whitespace()).count();
-            let to = from + line.trim().chars().count();
-            out.retain(|hit| *hit == (from, to));
-        }
         out
+    }
+
+    fn hits_in(&self, line: &str, at: At, room: &mut Reading) -> Vec<(usize, usize)> {
+        let (block, sign) = at.kind(line);
+        let (side, words) = Side::of(line);
+        let front = side.sign().len();
+        if matches!(block, Block::Number(_)) {
+            let start = front + sign;
+            let mut hits = self.hits_words(&line[start..], room);
+            for (a, b) in &mut hits {
+                *a += start;
+                *b += start;
+            }
+            return hits;
+        }
+        let Some(digits) = clean::number_escape(words).filter(|_| !at.source) else {
+            return self.hits(line, room);
+        };
+        // Include the escape when the match includes the literal dot.
+        let escape = front + digits;
+        let mut shown = line.to_string();
+        shown.remove(escape);
+        let mut hits = self.hits(&shown, room);
+        for (a, b) in &mut hits {
+            *a += usize::from(*a > escape);
+            *b += usize::from(*b > escape);
+        }
+        hits
     }
 }
 
@@ -457,9 +496,11 @@ fn walk(
     }
     if n.kind == Kind::Scene {
         let mut place = None;
-        for (li, line) in n.body.split('\n').enumerate() {
+        let lines: Vec<_> = n.body.split('\n').collect();
+        let places = clean::paragraphs(&lines);
+        for (li, (line, at)) in lines.into_iter().zip(places).enumerate() {
             let mut shared = None;
-            for (s, e) in wanted.hits(line, room) {
+            for (s, e) in wanted.hits_in(line, at, room) {
                 out.push(Hit {
                     path: n.path.clone(),
                     place: place

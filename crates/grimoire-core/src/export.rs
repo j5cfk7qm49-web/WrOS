@@ -1542,11 +1542,13 @@ pub(crate) enum Block<'a> {
 }
 
 /// The side a paragraph keeps to, its place in a list, and its words.
-fn signs(text: &str) -> (Side, Option<&str>, &str) {
+fn signs(text: &str, kind: (crate::clean::Block, usize)) -> (Side, Option<&str>, &str) {
     use crate::clean::Block as Sign;
     let (side, text) = Side::of(text);
-    match Sign::of(text) {
-        (Sign::Bullet | Sign::Number(_), n) if !text[n..].trim().is_empty() => {
+    match kind {
+        (Sign::Bullet | Sign::Number(_), n)
+            if text.get(n..).is_some_and(|words| !words.trim().is_empty()) =>
+        {
             (side, Some(text[..n].trim_end()), &text[n..])
         }
         (Sign::Quote | Sign::Heading(_), n) if side != Side::Left => (side, None, &text[n..]),
@@ -1583,6 +1585,13 @@ fn paragraph(text: &str) -> (&str, &str) {
 }
 
 pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
+    blocks_in(body, &mut crate::clean::Scan::default())
+}
+
+fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>> {
+    let lines: Vec<_> = body.split('\n').collect();
+    let source = crate::clean::source_lines(&lines);
+    let mut y = 0;
     let mut out: Vec<Block> = Vec::new();
     // Whether an empty line stands above this one.
     let mut gap = false;
@@ -1593,8 +1602,26 @@ pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
     while !rest.is_empty() {
         let offset = body.len() - rest.trim_start_matches([' ', '\t']).len();
         let (l, after) = paragraph(rest);
+        let at = crate::clean::At {
+            scan: *scan,
+            source: source[y],
+        };
+        let kind = at.kind(lines[y]);
+        let count = rest[..rest.len() - after.len()]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count()
+            + 1;
+        for (line, &source) in lines[y..y + count].iter().zip(&source[y..]) {
+            *scan = crate::clean::At {
+                scan: *scan,
+                source,
+            }
+            .after(line);
+        }
+        y += count;
         rest = after.strip_prefix('\n').unwrap_or(after);
-        let (side, mark, words) = signs(l);
+        let (side, mark, words) = signs(l, kind);
         let block = if l.is_empty() || side_alone(l) {
             gap = true;
             continue;
@@ -1677,6 +1704,33 @@ pub(crate) fn xml_escape(s: &str) -> String {
     out
 }
 
+/// Protect a decimal prefix in prose from a Markdown parser. Markdown
+/// accepts both dotted and parenthesized numbers, even in a quotation.
+fn md_number_escape(text: &str) -> Option<usize> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = text.get(digits..)?.strip_prefix(['.', ')'])?;
+    (digits > 0 && (rest.is_empty() || rest.starts_with([' ', '\t']))).then_some(digits)
+}
+
+fn md_literal_numbers(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let words = line.trim_start();
+        if let Some(dot) = md_number_escape(words) {
+            let at = line.len() - words.len() + dot;
+            out.push_str(&line[..at]);
+            out.push('\\');
+            out.push_str(&line[at..]);
+        } else {
+            out.push_str(line);
+        }
+    }
+    out
+}
+
 // ── Shunn Markdown ───────────────────────────────────────────────────
 
 /// A scene's text with a blank line between its paragraphs. In a scene one
@@ -1695,7 +1749,7 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
         let mut out = String::new();
         for (i, line) in lines.iter().enumerate() {
             out.push_str(if line.is_empty() { ">" } else { "> " });
-            out.push_str(line);
+            out.push_str(&md_literal_numbers(line));
             out.push_str(match lines.get(i + 1) {
                 None => "",
                 Some(next) if line.is_empty() || next.is_empty() => "\n",
@@ -1704,15 +1758,16 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
         }
         out
     };
-    let written = |text| {
+    let written = |text, scan: &mut crate::clean::Scan| {
         let mut out: Vec<String> = Vec::new();
-        let blocks = blocks(text);
+        let blocks = blocks_in(text, scan);
         let mut above: Option<&Block> = None;
+        let mut alternate = false;
         for (i, block) in blocks.iter().enumerate() {
             let said = match block {
                 Block::Break => "\\#".into(),
                 Block::Heading(text) => format!("### {text}"),
-                Block::Para(text) => text.to_string(),
+                Block::Para(text) => md_literal_numbers(text),
                 // The Markdown file is in a folder of its own.
                 Block::Picture(found, _) if pictures.find(found.file).is_some() => {
                     let up = format!("../{}", found.file);
@@ -1721,7 +1776,18 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                 Block::Picture(_, typed) => typed.to_string(),
                 Block::Quote(lines) => quoted(lines.clone()),
                 Block::Item(mark, text) => {
-                    format!("{} {text}", if *mark == "•" { "-" } else { mark })
+                    if *mark == "•" {
+                        format!("- {text}")
+                    } else {
+                        if !matches!(above, Some(Block::Item(last, _)) if last.ends_with('.')) {
+                            alternate = false;
+                        } else if *mark == "1." {
+                            alternate = !alternate;
+                        }
+                        let digits = mark.trim_end_matches('.');
+                        let stop = if alternate { ')' } else { '.' };
+                        format!("{digits}{stop} {}", md_literal_numbers(text))
+                    }
                 }
                 Block::Set(side, text) => {
                     let more = |b: Option<&Block>| matches!(b, Some(Block::Set(s, _)) if s == side);
@@ -1734,7 +1800,11 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                         };
                         let _ = write!(said, "<div align=\"{side}\">\n\n");
                     }
-                    said.push_str(if text.is_empty() { "&nbsp;" } else { text });
+                    if text.is_empty() {
+                        said.push_str("&nbsp;");
+                    } else {
+                        said.push_str(&md_literal_numbers(text));
+                    }
                     if !more(blocks.get(i + 1)) {
                         said.push_str("\n\n</div>");
                     }
@@ -1742,7 +1812,9 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                 }
             };
             match (above, block, out.last_mut()) {
-                (Some(Block::Item(..)), Block::Item(..), Some(list)) => {
+                (Some(Block::Item(a, _)), Block::Item(b, _), Some(list))
+                    if *b != "1." && (*a == "•") == (*b == "•") =>
+                {
                     let _ = write!(list, "\n{said}");
                 }
                 _ => out.push(said),
@@ -1771,11 +1843,11 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                 None
             }
             Event::Start(
-                Tag::List(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_),
+                Tag::List(None) | Tag::Table(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_),
             ) if in_quote > 0 => Some(quote.clone()),
             // Its lines are paragraphs, like all others. Where one is set in
             // from the margin, the writer means Markdown.
-            Event::Start(Tag::List(_))
+            Event::Start(Tag::List(None))
                 if !s[range.clone()].lines().any(|l| l.starts_with([' ', '\t'])) =>
             {
                 None
@@ -1788,19 +1860,21 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                 Tag::CodeBlock(CodeBlockKind::Fenced(_))
                 | Tag::HtmlBlock
                 | Tag::FootnoteDefinition(_)
-                | Tag::List(_)
+                | Tag::List(None)
                 | Tag::Table(_),
             ) if in_quote == 0 => Some(range),
             _ => None,
         });
     let mut paragraphs = Vec::new();
     let mut end = 0;
+    let mut scan = crate::clean::Scan::default();
     for block in kept.chain(std::iter::once(s.len()..s.len())) {
         if block.start < end {
             continue;
         }
-        paragraphs.extend(written(&s[end..block.start]));
+        paragraphs.extend(written(&s[end..block.start], &mut scan));
         if !block.is_empty() {
+            let _ = blocks_in(&s[block.clone()], &mut scan);
             paragraphs.push(
                 s[block.start..block.end]
                     .trim_end_matches(['\r', '\n'])
@@ -4401,20 +4475,36 @@ mod tests {
             let (pages, _) = paperback_files(&p, None);
             let printed = docx_paragraphs(text_of(&pages, "word/document.xml"));
             let epub = unzip_bytes(&epub(&b).unwrap());
-            let chapter = epub.iter().filter_map(|(_, b)| std::str::from_utf8(b).ok())
-                .find(|s| s.contains("December")).unwrap();
+            let chapter = epub
+                .iter()
+                .filter_map(|(_, b)| std::str::from_utf8(b).ok())
+                .find(|s| s.contains("December"))
+                .unwrap();
             fs::remove_dir_all(d).unwrap();
 
             assert_eq!(lists, [1, 2], "{md}");
             for paragraphs in [&word, &printed] {
                 for date in ["24. December", "3. Oktober 1990"] {
-                    assert!(paragraphs.iter().any(|(style, s)| style != "ListItem" && s == date), "{paragraphs:?}");
+                    assert!(
+                        paragraphs
+                            .iter()
+                            .any(|(style, s)| style != "ListItem" && s == date),
+                        "{paragraphs:?}"
+                    );
                 }
-                assert!(paragraphs.iter().any(|(style, s)| style == "ListItem" && s == "2.\tSecond"), "{paragraphs:?}");
+                assert!(
+                    paragraphs
+                        .iter()
+                        .any(|(style, s)| style == "ListItem" && s == "2.\tSecond"),
+                    "{paragraphs:?}"
+                );
             }
             assert!(chapter.contains(">24. December</p>"), "{chapter}");
             assert!(chapter.contains(">3. Oktober 1990</p>"), "{chapter}");
-            assert!(chapter.contains("<p class=\"item\">2. Second</p>"), "{chapter}");
+            assert!(
+                chapter.contains("<p class=\"item\">2. Second</p>"),
+                "{chapter}"
+            );
         }
     }
 
@@ -4532,7 +4622,7 @@ mod tests {
                     "Bring:\n\n- A *lamp*\n- The key\n\nThen:\n\n1. Knock\n2. Wait\n\n\
                      <div align=\"center\">\n\nTHE END?\n\n</div>\n\n\
                      <div align=\"right\">\n\n4 May\n\n</div>\n\n- Hello, she said.\n\n\
-                     Low \\\ntide.\n\n1984. That was the year.\n\n"
+                     Low \\\ntide.\n\n1984\\. That was the year.\n\n"
                 ),
                 "{tag}: {md}"
             );

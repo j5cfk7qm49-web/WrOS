@@ -1429,9 +1429,9 @@ fn draw_editor(
                 }
             }
             if let Some(q) = find {
-                let hits = line_matches.entry(r.line).or_insert_with(|| {
-                    grimoire_core::search::matches_with(&app.editor.lines[r.line], q, app.find_opts)
-                });
+                let hits = line_matches
+                    .entry(r.line)
+                    .or_insert_with(|| app.editor.find_in_line(r.line, q, app.find_opts));
                 for &(s, e) in hits.iter() {
                     paint(s, e, &|st| st.bg(match_bg));
                 }

@@ -2,8 +2,9 @@
 //! wrap and every change go by what is seen. [`crate::clean`] knows one line;
 //! this knows the whole text.
 
+use super::numbering::{Form, carry_list};
 use super::{Edit, Editor, VisRow};
-use crate::clean::{self, Block, Line, Look, Side};
+use crate::clean::{self, At, Block, Line, Look, Scan, Side};
 use crate::letters;
 use crate::measure::Origin;
 use std::time::Instant;
@@ -16,50 +17,32 @@ struct Row {
     wide: Vec<usize>,
 }
 
-/// Is a line inside a fence of three backticks, or the fence itself? What
-/// stands there is source, and shown as it is.
-fn fenced(lines: &[String], y: usize) -> bool {
-    if !lines.iter().any(|l| l.starts_with("```")) {
-        return false;
-    }
-    let mut at = 0;
-    while at <= y {
-        if let Some(end) = clean::fence_end(lines, at) {
-            if y <= end {
-                return true;
-            }
-            at = end;
-        }
-        at += 1;
-    }
-    false
-}
-
-/// [`fenced`] for every line at once.
-pub(super) fn fences(lines: &[String]) -> Vec<bool> {
-    let mut out = vec![false; lines.len()];
-    let mut at = 0;
-    while at < lines.len() {
-        if let Some(end) = clean::fence_end(lines, at) {
-            out[at..=end].fill(true);
-            at = end;
-        }
-        at += 1;
-    }
-    out
-}
-
 impl Editor {
     /// Line `y` the way the page shows it.
     pub fn face(&self, y: usize) -> Line {
         let Some(text) = self.lines.get(y) else {
             return Line::as_typed("");
         };
-        if self.clean && !fenced(&self.lines, y) {
-            Line::read(text)
+        if self.clean {
+            Line::read(text, self.at(y))
         } else {
             Line::as_typed(text)
         }
+    }
+
+    fn dressed(&self, y: usize) -> Line {
+        Line::read(&self.lines[y], self.at(y))
+    }
+
+    pub(super) fn keep(&self, y: usize) -> Form {
+        Form::Keep(self.at(y).kind(&self.lines[y]).0, y)
+    }
+
+    fn paragraph_start(&self, mut y: usize) -> usize {
+        while y > 0 && self.at(y).scan.is_continued() {
+            y -= 1;
+        }
+        y
     }
 
     /// Put `new` in as a paragraph of its own after the one the cursor is in, or
@@ -123,13 +106,9 @@ impl Editor {
         wide
     }
 
-    /// The rows of line `y`. `source`: it stands in a fence, as [`fences`] says.
-    pub(super) fn wrap_clean(&self, y: usize, source: bool, width: usize, rows: &mut Vec<VisRow>) {
-        let line = if source {
-            Line::as_typed(&self.lines[y])
-        } else {
-            Line::read(&self.lines[y])
-        };
+    /// The rows of line `y`, using its paragraph context.
+    pub(super) fn wrap_clean(&self, y: usize, width: usize, rows: &mut Vec<VisRow>) {
+        let line = self.face(y);
         let wide = self.cell_widths(y, &line);
         let shown = line.letters();
         let sign: Vec<char> = line.block.shown().chars().collect();
@@ -342,16 +321,16 @@ impl Editor {
         }
     }
 
-    fn take(&mut self, now: clean::Changed) {
-        self.lines[self.cy] = now.line;
+    fn take(&mut self, now: clean::Changed, form: Form) {
         self.cx = now.x;
+        self.write_line(self.cy, now.line, form);
         self.edited();
         self.look = now.look;
     }
 
     /// False where a line is shown as it is, and the plain way is right.
     pub(super) fn insert_clean(&mut self, ch: char) -> bool {
-        if !self.clean || fenced(&self.lines, self.cy) {
+        if !self.clean || self.at(self.cy).source {
             return false;
         }
         let look = self.look();
@@ -362,30 +341,50 @@ impl Editor {
         });
         let here = (self.cy, self.cx);
         self.measure_range(here, here, &ch.to_string(), Origin::Typing);
-        let now = clean::insert(&self.lines[self.cy], self.cx, &ch.to_string(), look);
-        self.take(now);
+        let now = clean::insert(
+            &self.lines[self.cy],
+            self.cx,
+            &ch.to_string(),
+            look,
+            self.at(self.cy),
+        );
+        self.take(now, Form::Read);
         true
     }
 
     /// Enter: a new paragraph. A list or a poem goes on, and Enter on an empty
     /// line of one ends it.
     pub(super) fn newline_clean(&mut self) -> bool {
-        if !self.clean || fenced(&self.lines, self.cy) {
+        if !(self.clean || self.scene_lists) {
             return false;
         }
-        let line = self.face(self.cy);
+        let head = self.paragraph_start(self.cy);
+        let block = self.at(head).kind(&self.lines[head]).0;
+        if self.at(self.cy).source
+            || !(self.clean || self.scene_lists && matches!(block, Block::Number(_)))
+        {
+            return false;
+        }
+        let line = self.dressed(self.cy);
+        if !self.clean && self.cx < line.front {
+            return false;
+        }
         let look = self.look();
         let listed = matches!(line.block, Block::Quote | Block::Bullet | Block::Number(_));
         self.remember(Edit::Whole);
         if listed && line.cells.is_empty() {
-            self.lines[self.cy] = line.side.sign().to_string();
-            self.cx = self.line_len(self.cy);
+            self.cx = line.side.sign().len();
+            self.write_line(
+                self.cy,
+                line.side.sign().to_string(),
+                Form::Keep(Block::Text, self.cy),
+            );
             self.edited();
             return true;
         }
         let here = (self.cy, self.cx);
         self.measure_range(here, here, "\n", Origin::Typing);
-        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx);
+        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
         let at_start = line.slot(self.cx) == 0;
         let at_end = line.slot(self.cx) == line.cells.len();
         let (one, block) = match line.block {
@@ -393,62 +392,71 @@ impl Editor {
             // comes after it.
             Block::Heading(_) if at_start && !at_end => (line.side.sign().to_string(), line.block),
             Block::Heading(_) if at_end => (one, Block::Text),
-            Block::Number(n) => (one, Block::Number(n + 1)),
+            Block::Number(n) => (one, Block::Number(n.saturating_add(1))),
+            Block::Text => (
+                one,
+                match block {
+                    Block::Number(n) => Block::Number(n.saturating_add(1)),
+                    _ => Block::Text,
+                },
+            ),
             block => (one, block),
         };
         let two = format!("{}{}{two}", line.side.sign(), block.sign());
-        self.lines[self.cy] = one;
-        self.lines.insert(self.cy + 1, two);
+        let start = self.cy;
         self.cy += 1;
-        self.count_on(self.cy);
-        self.cx = self.line_start(self.cy);
+        self.cx = 0;
+        let added = if matches!(block, Block::Number(_)) {
+            Form::Read
+        } else {
+            Form::Keep(block, start)
+        };
+        self.write_rows(
+            start..start + 1,
+            [(one, Form::Keep(line.block, start)), (two, added)],
+        );
+        self.cx = if self.clean {
+            self.line_start(self.cy)
+        } else {
+            self.dressed(self.cy).front
+        };
         self.edited();
         let said = self.face(self.cy).look_at(self.cx);
         self.look = (said != look).then_some(look);
         true
     }
 
-    /// The numbers of a list go up by one from line `y` on.
-    fn count_on(&mut self, y: usize) {
-        let Block::Number(mut n) = Line::read(&self.lines[y]).block else {
-            return;
-        };
-        for y in y + 1..self.lines.len() {
-            let line = Line::read(&self.lines[y]);
-            let Block::Number(was) = line.block else {
-                break;
-            };
-            n += 1;
-            if was != n {
-                self.lines[y] = clean::become_block(&self.lines[y], line.side, Block::Number(n)).0;
-            }
-        }
-    }
-
     /// Shift+Enter: a new line in the same paragraph.
     pub fn line_break(&mut self) {
-        let line = Line::read(&self.lines[self.cy]);
+        let line = self.dressed(self.cy);
         if line.block == Block::Quote || line.slot(self.cx) == 0 {
             // Each line of a poem is a line already.
             return self.newline();
         }
-        if fenced(&self.lines, self.cy) {
+        if self.at(self.cy).source {
             return self.newline();
         }
         self.remember(Edit::Whole);
         let here = (self.cy, self.cx);
         self.measure_range(here, here, "\n", Origin::Typing);
         let look = self.look();
-        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx);
+        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
         // A sign at the start of a line means something, and here it's a word.
-        let two = if Block::of(&two).1 > 0 || two.starts_with('{') {
+        let two = if At::for_block(Block::Text).kind(&two).1 > 0 || two.starts_with('{') {
             format!("\\{two}")
         } else {
             two
         };
-        self.lines[self.cy] = format!("{one}\\");
-        self.lines.insert(self.cy + 1, two);
+        let start = self.cy;
         self.cy += 1;
+        self.cx = 0;
+        self.write_rows(
+            start..start + 1,
+            [
+                (format!("{one}\\"), Form::Keep(line.block, start)),
+                (two, Form::Keep(Block::Text, start)),
+            ],
+        );
         self.cx = self.line_start(self.cy);
         self.edited();
         if self.clean {
@@ -458,7 +466,7 @@ impl Editor {
     }
 
     pub(super) fn backspace_clean(&mut self) -> bool {
-        if !self.clean || fenced(&self.lines, self.cy) {
+        if !self.clean || self.at(self.cy).source {
             return false;
         }
         let line = self.face(self.cy);
@@ -472,8 +480,8 @@ impl Editor {
                     line.side
                 };
                 self.remember(Edit::Whole);
-                self.lines[self.cy] =
-                    clean::become_block(&self.lines[self.cy], side, Block::Text).0;
+                let text = clean::become_block(&self.lines[self.cy], &line, side, Block::Text).0;
+                self.write_line(self.cy, text, Form::Keep(Block::Text, self.cy));
                 self.cx = self.line_start(self.cy);
                 self.edited();
             } else if self.cy > 0 {
@@ -495,7 +503,7 @@ impl Editor {
     }
 
     pub(super) fn delete_clean(&mut self) -> bool {
-        if !self.clean || fenced(&self.lines, self.cy) {
+        if !self.clean || self.at(self.cy).source {
             return false;
         }
         let line = self.face(self.cy);
@@ -519,93 +527,172 @@ impl Editor {
     fn rub_out(&mut self, from: usize, to: usize) {
         self.remember(Edit::Delete);
         self.measure_range((self.cy, from), (self.cy, to), "", Origin::Typing);
-        let now = clean::delete(&self.lines[self.cy], from, to);
-        self.take(now);
+        let now = clean::delete(&self.lines[self.cy], from, to, self.at(self.cy));
+        self.take(now, self.keep(self.cy));
     }
 
     /// This paragraph and the next one, as one; undo is the caller's.
     fn join_next(&mut self) {
         let end = (self.cy, self.line_len(self.cy));
         self.measure_range(end, (self.cy + 1, 0), "", Origin::Typing);
-        let next = self.lines.remove(self.cy + 1);
-        let now = clean::join(&self.lines[self.cy], &next);
-        self.take(now);
+        let y = self.cy;
+        let (a, b) = (&self.lines[y], &self.lines[y + 1]);
+        let (at_a, at_b) = (self.at(y), self.at(y + 1));
+        let form = if Line::read(a, at_a).cells.is_empty() {
+            self.keep(y + 1)
+        } else {
+            self.keep(y)
+        };
+        let now = clean::join(a, b, at_a, at_b);
+        self.cx = now.x;
+        self.write_rows(y..y + 2, [(now.line, form)]);
+        self.edited();
+        self.look = now.look;
     }
 
     /// The text without what is selected; undo and the count are the caller's.
     pub(super) fn cut_clean(&mut self, from: (usize, usize), to: (usize, usize)) -> bool {
-        if !self.clean {
+        if !self.clean && !(self.scene_lists && from.0 < to.0 && from.1 == 0 && to.1 == 0) {
             return false;
         }
-        let source = fences(&self.lines);
-        let (a, b) = (source[from.0], source[to.0]);
-        if a && b {
+        let (a, b) = (self.at(from.0), self.at(to.0));
+        if a.source && b.source {
             return false;
         }
-        if a || b {
-            // Source is cut to the letter, and what's left of prose keeps its marks whole.
-            let (first, last) = (&self.lines[from.0], &self.lines[to.0]);
-            let mut line: String = if a {
+        let (first, last) = (&self.lines[from.0], &self.lines[to.0]);
+        let (now, form) = if a.source || b.source {
+            // Cut source to the letter, keeping the marks of any prose whole.
+            let mut line: String = if a.source {
                 first.chars().take(from.1).collect()
             } else {
-                clean::delete(first, from.1, usize::MAX).line
+                clean::delete(first, from.1, usize::MAX, a).line
             };
             let x = line.chars().count();
-            if b {
+            if b.source {
                 line.extend(last.chars().skip(to.1));
             } else {
-                line.push_str(&clean::delete(last, 0, to.1).line);
+                line.push_str(&clean::delete(last, 0, to.1, b).line);
             }
-            self.lines.splice(from.0..=to.0, [line]);
-            (self.cy, self.cx) = (from.0, x);
-            self.edited();
-            return true;
-        }
-        let first = clean::delete(&self.lines[from.0], from.1, usize::MAX);
-        let mut now = if from.0 == to.0 {
-            clean::delete(&self.lines[from.0], from.1, to.1)
+            (
+                clean::Changed {
+                    line,
+                    x,
+                    look: None,
+                },
+                self.keep(from.0),
+            )
+        } else if from.0 == to.0 {
+            (clean::delete(first, from.1, to.1, a), self.keep(from.0))
         } else {
-            let last = clean::delete(&self.lines[to.0], 0, to.1);
-            let keeps = self.face(from.0).slot(from.1) > 0;
-            // A paragraph that goes altogether takes what it was with it.
-            let line = Line::read(&first.line);
+            let kept = clean::delete(first, from.1, usize::MAX, a);
+            let end = clean::delete(last, 0, to.1, b);
+            let line = Line::read(first, a);
+            let keeps = line.slot(from.1) > 0;
             let left = if keeps {
-                first.line.clone()
+                kept.line
             } else {
                 line.side.sign().to_string()
             };
-            clean::join(&left, &last.line)
+            let mut now = clean::join(&left, &end.line, a, b);
+            let y = if keeps { from.0 } else { to.0 };
+            let same = Line::read(&now.line, self.at(y)).look_at(now.x);
+            now.look = kept.look.or(now.look).filter(|look| *look != same);
+            (now, self.keep(y))
         };
-        now.look = first.look.or(now.look);
-        let same = Line::read(&now.line).look_at(now.x);
-        now.look = now.look.filter(|look| *look != same);
-        self.lines.splice(from.0..=to.0, [String::new()]);
-        self.cy = from.0;
-        self.take(now);
+        (self.cy, self.cx) = (from.0, now.x);
+        self.write_rows(from.0..to.0 + 1, [(now.line, form)]);
+        self.edited();
+        self.look = now.look;
         true
     }
 
     /// Several paragraphs put in at the cursor. The marks on both sides stay
     /// whole.
     pub(super) fn put_lines_clean(&mut self, parts: &[&str]) -> bool {
-        if !self.clean || parts.is_empty() || fenced(&self.lines, self.cy) {
+        let whole_rows = self.scene_lists
+            && self.cx == 0
+            && parts.len() > 1
+            && parts.last().is_some_and(|last| last.is_empty());
+        if !(self.clean || whole_rows) || parts.is_empty() || self.at(self.cy).source {
             return false;
         }
         if let [part] = parts {
-            let now = clean::insert(&self.lines[self.cy], self.cx, part, self.look());
-            self.take(now);
+            let now = clean::insert(
+                &self.lines[self.cy],
+                self.cx,
+                part,
+                self.look(),
+                self.at(self.cy),
+            );
+            self.take(now, Form::Read);
             self.hist.last = Some((Edit::Whole, Instant::now()));
             return true;
         }
-        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx);
+        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
         let mut lines: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
         let last = lines.len() - 1;
         let x = lines[last].chars().count();
-        lines[0].insert_str(0, &one);
-        lines[last].push_str(&two);
-        self.lines.splice(self.cy..=self.cy, lines);
+        let y = self.cy;
+        let keep = self.keep(y);
+        // Pasting whole rows before a paragraph moves it intact, including
+        // whether its leading number was a sign or part of its words.
+        let before = whole_rows || x == 0 && self.face(y).slot(self.cx) == 0;
+        let first_inserted = usize::from(self.cx == self.line_len(y) && parts[0].is_empty());
+        let above = if before { y.checked_sub(1) } else { Some(y) };
+        let joins = (before || first_inserted == 1)
+            && (above.is_some_and(|row| matches!(self.paragraph_at(row), Block::Number(_)))
+                || before && matches!(keep, Form::Keep(Block::Number(_), _)))
+            && Scan::default().kind(parts[first_inserted]).0 == Block::Number(1);
+        let mut forms = vec![Form::Read; lines.len()];
+        if joins {
+            let context = clean::paragraphs(parts);
+            for i in first_inserted..lines.len() {
+                let at = context[i];
+                let kind = at.kind(parts[i]).0;
+                if i > first_inserted && kind == Block::Number(1) {
+                    break;
+                }
+                if i == last && before {
+                    if let Form::Keep(Block::Number(n), _) = keep {
+                        forms[i] = Form::Continue(n);
+                    }
+                    break;
+                }
+                forms[i] = match kind {
+                    Block::Number(n) => Form::Continue(n),
+                    block => Form::Keep(block, y),
+                };
+                if at.after(parts[i]).next() == 1 {
+                    break;
+                }
+            }
+        }
+        if before {
+            lines[last] = self.lines[y].clone();
+        } else {
+            lines[0].insert_str(0, &one);
+            lines[last].push_str(&two);
+        }
         self.cy += last;
         self.cx = x;
+        self.write_rows(
+            y..y + 1,
+            lines.into_iter().enumerate().map(|(i, text)| {
+                let form = if !matches!(forms[i], Form::Read) {
+                    forms[i]
+                } else if before && i == last || !before && i == 0 && !one.is_empty() {
+                    keep
+                } else if i == last && x == 0 {
+                    Form::Keep(Block::Text, y)
+                } else {
+                    Form::Read
+                };
+                (text, form)
+            }),
+        );
+        if before {
+            self.cx = self.line_start(self.cy);
+        }
         self.edited();
         self.hist.last = Some((Edit::Whole, Instant::now()));
         true
@@ -613,29 +700,45 @@ impl Editor {
 
     /// What is selected, with its marks whole.
     pub(super) fn copy_clean(&self, from: (usize, usize), to: (usize, usize)) -> Option<String> {
-        if !self.clean {
+        let whole_rows = self.scene_lists
+            && from.1 == 0
+            && (to.1 == self.line_len(to.0) || from.0 < to.0 && to.1 == 0);
+        if !(self.clean || whole_rows) {
             return None;
         }
         let mut out: Vec<String> = Vec::new();
-        let source = fences(&self.lines);
-        for (y, source) in source.iter().enumerate().take(to.0 + 1).skip(from.0) {
+        let mut scan = Scan::default();
+        for y in from.0..=to.0 {
             let mut line = self.lines[y].clone();
-            if *source {
+            let at = self.at(y);
+            if at.source {
                 // Source is copied to the letter: it has no marks to keep whole.
                 let first = if y == from.0 { from.1 } else { 0 };
                 let last = if y == to.0 { to.1 } else { usize::MAX };
                 line = line.chars().take(last).skip(first).collect();
+                scan.end_line();
             } else {
                 let mut first = from.1;
                 if y == to.0 && to.1 < self.line_len(y) {
-                    line = clean::split(&line, to.1).0;
+                    line = clean::split(&line, to.1, at).0;
                     if y == from.0 {
-                        first = Line::read(&line).place(self.face(y).slot(from.1));
+                        first = Line::read(&line, at).place(self.face(y).slot(from.1));
                     }
                 }
-                if y == from.0 && self.face(y).slot(from.1) > 0 {
-                    line = clean::split(&line, first).1;
+                let form = if y == from.0 && self.face(y).slot(from.1) > 0 {
+                    line = clean::split(&line, first, at).1;
+                    Form::Keep(Block::Text, y)
+                } else {
+                    self.keep(y)
+                };
+                if y == to.0 && to.1 == 0 {
+                    line.clear();
+                } else if matches!(form, Form::Keep(Block::Text, _)) {
+                    clean::protect_number(&mut line);
+                } else {
+                    carry_list(&mut line, scan, form, false);
                 }
+                scan.advance(&line);
             }
             out.push(line);
         }
@@ -672,12 +775,11 @@ impl Editor {
             }
         };
         let mut found = Vec::new();
-        let source = fences(&self.lines);
-        for (y, source) in source.iter().enumerate().take(to.0 + 1).skip(from.0) {
-            if *source {
+        for y in from.0..=to.0 {
+            if self.at(y).source {
                 continue;
             }
-            let line = Line::read(&self.lines[y]);
+            let line = self.dressed(y);
             let a = if y == from.0 { from.1 } else { 0 };
             let b = if y == to.0 { to.1 } else { usize::MAX };
             let mut cells = line.between(a, b);
@@ -700,9 +802,9 @@ impl Editor {
         self.remember(Edit::Whole);
         let (mut a, mut b) = (None, (0, 0));
         for (y, cells, _) in found {
-            let (line, x0, x1) = clean::style(&self.lines[y], cells, which, on);
+            let (line, x0, x1) = clean::style(&self.lines[y], cells, which, on, self.at(y));
             self.measure_signs(y, &line);
-            self.lines[y] = line;
+            self.write_line(y, line, self.keep(y));
             a.get_or_insert((y, x0));
             b = (y, x1);
         }
@@ -749,35 +851,57 @@ impl Editor {
 
     /// What the paragraph at the cursor is.
     pub fn paragraph(&self) -> (Side, Block) {
-        let line = Line::read(&self.lines[self.cy]);
+        let line = self.dressed(self.paragraph_start(self.cy));
         (line.side, line.block)
+    }
+
+    fn paragraph_at(&self, y: usize) -> Block {
+        let y = self.paragraph_start(y);
+        self.at(y).kind(&self.lines[y]).0
     }
 
     /// Make the paragraphs at the cursor something else: a heading, a
     /// quotation, a list, set to a side. Asking for what they are already
     /// makes them ordinary again.
     pub fn set_paragraph(&mut self, side: Option<Side>, block: Option<Block>) -> bool {
-        let rows = self.chosen();
-        if fences(&self.lines)[rows.clone()].contains(&true) {
+        let chosen = self.chosen();
+        let rows = self.paragraph_start(*chosen.start())..=*chosen.end();
+        if rows.clone().any(|y| self.at(y).source) {
             return false;
         }
         let kind = |b: Block| match b {
             Block::Number(_) => Block::Number(0),
             b => b,
         };
-        let faces: Vec<Line> = rows.clone().map(|y| Line::read(&self.lines[y])).collect();
+        let faces: Vec<_> = rows
+            .clone()
+            .filter(|&y| !self.at(y).scan.is_continued())
+            .map(|y| (y, self.dressed(y)))
+            .collect();
         let side = side.map(|s| {
-            let has = faces.iter().all(|l| l.side == s);
+            let has = faces.iter().all(|(_, l)| l.side == s);
             if has { Side::Left } else { s }
         });
         let block = block.map(|b| {
-            let has = faces.iter().all(|l| kind(l.block) == kind(b));
+            let has = faces.iter().all(|(_, l)| kind(l.block) == kind(b));
             if has { Block::Text } else { b }
         });
         self.remember(Edit::Whole);
         let keep = self.selection().map(|_| self.anchor).unwrap_or_default();
-        let mut n = 0;
-        for (y, line) in rows.clone().zip(&faces) {
+        let mut n = rows
+            .start()
+            .checked_sub(1)
+            .map_or(0, |above| match self.paragraph_at(above) {
+                Block::Number(n) => n,
+                _ => 0,
+            });
+        let mut changed = Vec::with_capacity(rows.clone().count());
+        let mut faces = faces.into_iter().peekable();
+        for y in rows.clone() {
+            let Some((_, line)) = faces.next_if(|(row, _)| *row == y) else {
+                changed.push((self.lines[y].clone(), self.keep(y)));
+                continue;
+            };
             let to = match block.unwrap_or(line.block) {
                 Block::Number(_) if block.is_some() => {
                     n += 1;
@@ -785,15 +909,23 @@ impl Editor {
                 }
                 b => b,
             };
-            let (text, moved) = clean::become_block(&self.lines[y], side.unwrap_or(line.side), to);
+            let (text, moved) =
+                clean::become_block(&self.lines[y], &line, side.unwrap_or(line.side), to);
             let rebuilt = (text.chars().count() != self.line_len(y).saturating_add_signed(moved))
-                .then(|| Line::read(&text));
+                .then(|| Line::read(&text, At::for_block(to)));
             let same_place = |x: usize| match &rebuilt {
                 Some(face) => face.place(line.slot(x)),
                 None => x.saturating_add_signed(moved),
             };
             self.measure_signs(y, &text);
-            self.lines[y] = text;
+            changed.push((
+                text,
+                if block.is_some() {
+                    Form::Read
+                } else {
+                    self.keep(y)
+                },
+            ));
             if y == self.cy {
                 self.cx = same_place(self.cx);
             }
@@ -801,6 +933,7 @@ impl Editor {
                 self.anchor = Some((y, same_place(a.1)));
             }
         }
+        self.write_rows(*rows.start()..rows.end() + 1, changed);
         self.cx = self.cx.min(self.line_len(self.cy));
         let anchor = self.anchor;
         self.settle();
@@ -1110,7 +1243,9 @@ mod tests {
 
     #[test]
     fn numbered_lists_resume_only_in_order() {
-        let e = page("24. December was cold\n3. Oktober 1990\n1. First\n24. December was cold\n1984. That was the year\n2. Second\nA pause\n> Wait\n![A map](map.png)\n3. Third\n# Stop\n4. Fourth\n1. Again\n***\n2. The next day");
+        let e = page(
+            "24. December was cold\n3. Oktober 1990\n1. First\n24. December was cold\n1984. That was the year\n2. Second\nA pause\n> Wait\n![A map](map.png)\n3. Third\n# Stop\n4. Fourth\n1. Again\n***\n2. The next day",
+        );
         for y in [0, 1, 3, 4, 11, 14] {
             let face = e.face(y);
             assert_eq!(face.block, Block::Text, "line {y}");
@@ -1121,7 +1256,9 @@ mod tests {
 
     #[test]
     fn numbered_lists_keep_four_digit_items_editable() {
-        let text = (1..=999).map(|n| format!("{n}. Item\n")).collect::<String>();
+        let text = (1..=999)
+            .map(|n| format!("{n}. Item\n"))
+            .collect::<String>();
         let mut e = page(text.trim_end());
         e.scene_end();
         e.newline();
@@ -1142,6 +1279,16 @@ mod tests {
         assert_eq!(e.text(), text);
         assert!(e.redo());
         assert_eq!(e.face(3).block, Block::Number(2));
+
+        let mut e = page("1. First\n2. Second\n3. Third");
+        e.select((1, 0), (2, 0));
+        let cut = e.selected_text().unwrap();
+        assert!(e.delete_selection());
+        e.place(0, 3);
+        e.insert_str(&cut);
+        assert_eq!(e.text(), "1. Second\n2. First\n3. Third");
+        assert!(e.undo());
+        assert_eq!(e.text(), "1. First\n2. Third");
     }
 
     #[test]
@@ -1152,11 +1299,41 @@ mod tests {
         e.insert_str("\n2. Inserted");
         assert_eq!(e.face(1).block, Block::Number(2));
         assert_eq!(e.face(2).block, Block::Text);
-        assert_eq!(e.face(3).letters().iter().collect::<String>(), "3. Oktober 1990");
+        assert_eq!(
+            e.face(3).letters().iter().collect::<String>(),
+            "3. Oktober 1990"
+        );
         assert_eq!(e.face(5).block, Block::Text);
         assert_eq!(e.face(6).block, Block::Number(4));
+        let opts = crate::search::Opts::default();
+        assert_eq!(e.find_in_line(3, "3. Oktober", opts), [(0, 11)]);
+        assert!(e.find_in_line(4, "3.", opts).is_empty());
         assert!(e.undo());
         assert_eq!(e.text(), text);
+
+        let mut e = page("3. Oktober 1990\n1. First\n2. Second\n");
+        e.select((0, 0), (1, 0));
+        let copied = e.selected_text().unwrap();
+        e.scene_end();
+        e.insert_str(&copied);
+        assert_eq!(
+            e.face(3).letters().iter().collect::<String>(),
+            "3. Oktober 1990"
+        );
+        assert_eq!(e.face(3).block, Block::Text);
+
+        let mut e = page("1. First\n2. February\n");
+        e.place(1, 0);
+        e.insert_str("1. Inserted\n");
+        assert_eq!(e.text(), "1. First\n2. Inserted\n3. February\n");
+        let mut e = page("1. First\n3. Oktober 1990\n");
+        e.place(1, 0);
+        e.insert_str("2. Inserted\n");
+        assert_eq!(e.face(2).block, Block::Text);
+        assert_eq!(
+            e.face(2).letters().iter().collect::<String>(),
+            "3. Oktober 1990"
+        );
     }
 
     #[test]
@@ -1168,18 +1345,27 @@ mod tests {
         e.place(3, 0);
         assert!(e.set_paragraph(None, Some(Block::Number(1))));
         assert_eq!(e.lines[3], "1. Another list");
+
+        let mut e = Editor::from_scene("1. First\\\nmore\nSecond");
+        e.place(2, 0);
+        assert!(e.set_paragraph(None, Some(Block::Number(1))));
+        assert_eq!(e.lines[2], "2. Second");
+        e.scene_end();
+        e.newline();
+        assert_eq!(e.lines[3], "3. ");
     }
 
     #[test]
     fn numbered_lists_leave_typing_quick_in_a_long_scene() {
-        crate::dice::ends_within(15, || {
-            let middle = "An ordinary paragraph.\n".repeat(100_000);
-            let mut e = page(&format!("1. First\n{middle}24. December"));
-            e.scene_end();
-            write(&mut e, &"x".repeat(3_000));
-            assert_eq!(e.face(e.cy).block, Block::Text);
-            assert_eq!(e.lines[e.cy].len(), "24. December".len() + 3_000);
-        });
+        let middle = "An ordinary paragraph.\n".repeat(100_000);
+        let mut e = page(&format!("1. First\n{middle}24. December"));
+        e.scene_end();
+        assert_eq!(e.face(e.cy).block, Block::Text);
+        clean::PARAGRAPH_READS.set(0);
+        write(&mut e, &"x".repeat(300));
+        assert_eq!(e.lines[e.cy].len(), "24. December".len() + 300);
+        // Count work in the reader so a slow or busy machine passes too.
+        assert!(clean::PARAGRAPH_READS.get() < 300 * 40);
     }
 
     #[test]

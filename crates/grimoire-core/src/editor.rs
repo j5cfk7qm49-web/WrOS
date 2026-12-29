@@ -5,13 +5,16 @@
 //! visual — pressing Down inside a wrapped paragraph moves one screen row, not
 //! one paragraph, which is the only behaviour that feels right for prose.
 
-use crate::clean::Look;
+use crate::clean::{At, Look};
 use crate::letters;
 use crate::measure::{self, Counts, Mutation, Origin};
+use numbering::Form;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod numbering;
 mod shown;
 
 /// Typing pauses longer than this start a new undo step.
@@ -84,6 +87,8 @@ pub struct Editor {
     anchor: Option<(usize, usize)>,
     /// Keep the marks out of sight (see [`crate::clean`]).
     pub clean: bool,
+    /// Keep the scene's list numbering when the formatting signs are shown.
+    scene_lists: bool,
     /// Large headings take two rows, and each of their letters twice the room.
     pub big: bool,
     /// The rows under each picture that is shown, by the file a line names.
@@ -93,6 +98,7 @@ pub struct Editor {
     /// How the next letter looks, when its place says otherwise.
     look: Option<Look>,
     hist: History,
+    paragraphs: RefCell<Option<Vec<At>>>,
     measuring: bool,
     mutations: Vec<Mutation>,
     instance: u64,
@@ -128,9 +134,11 @@ impl Clone for Editor {
             at_end: self.at_end,
             anchor: self.anchor,
             clean: self.clean,
+            scene_lists: self.scene_lists,
             names: self.names.clone(),
             look: self.look,
             hist: self.hist.clone(),
+            paragraphs: RefCell::default(),
             measuring: self.measuring,
             mutations: self.mutations.clone(),
             instance: Self::next_instance(),
@@ -161,16 +169,25 @@ impl Editor {
             at_end: false,
             anchor: None,
             clean: false,
+            scene_lists: false,
             big: false,
             pictures: Default::default(),
             names: Arc::default(),
             look: None,
             hist: History::default(),
+            paragraphs: RefCell::default(),
             measuring: false,
             mutations: Vec::new(),
             instance: Self::next_instance(),
             revision: 0,
         }
+    }
+
+    /// A writing buffer, even when its formatting signs are visible.
+    pub fn from_scene(s: &str) -> Self {
+        let mut editor = Self::from_text(s);
+        editor.scene_lists = true;
+        editor
     }
 
     /// Opt-in metadata-only operation measurement. Reading/loading/drawing a
@@ -299,6 +316,7 @@ impl Editor {
     fn restore(&mut self, s: Snap) {
         self.revision = self.revision.saturating_add(1);
         self.lines = s.lines;
+        *self.paragraphs.get_mut() = None;
         self.cy = s.cy.min(self.lines.len().saturating_sub(1));
         self.cx = s.cx.min(self.line_len(self.cy));
         self.settle();
@@ -490,6 +508,7 @@ impl Editor {
             new,
             Origin::Typing,
         );
+        *self.paragraphs.get_mut() = None;
         self.lines = text.split('\n').map(str::to_string).collect();
         (self.cy, self.cx) = place(&text[..text.len() - back]);
         self.settle();
@@ -501,6 +520,7 @@ impl Editor {
         self.remember(Edit::Whole);
         let last = self.lines.len() - 1;
         self.measure_range((0, 0), (last, self.line_len(last)), text, origin);
+        *self.paragraphs.get_mut() = None;
         self.lines = text.split('\n').map(|l| l.to_string()).collect();
         if self.lines.is_empty() {
             self.lines.push(String::new());
@@ -526,18 +546,27 @@ impl Editor {
         }
     }
 
-    /// Replace actual find ranges, in reverse source order, as one undo step.
-    /// Unchanged paragraphs/words are not represented as replacement input.
-    pub fn replace_matches(&mut self, query: &str, with: &str, opts: crate::search::Opts) -> usize {
-        self.replace_matching_ranges(query, with, |line| {
-            crate::search::matches_with(line, query, opts)
+    /// Char ranges that find can select in a scene row.
+    pub fn find_in_line(
+        &self,
+        y: usize,
+        query: &str,
+        opts: crate::search::Opts,
+    ) -> Vec<(usize, usize)> {
+        self.lines.get(y).map_or_else(Vec::new, |line| {
+            crate::search::matches_in(line, self.at(y), query, opts)
         })
+    }
+
+    /// Replace actual find ranges in reverse source order as one undo step.
+    pub fn replace_matches(&mut self, query: &str, with: &str, opts: crate::search::Opts) -> usize {
+        self.replace_matching_ranges(query, with, |editor, y| editor.find_in_line(y, query, opts))
     }
 
     /// Correct a drifted name using the exact-word and possessive rules.
     pub fn replace_name(&mut self, from: &str, to: &str) -> usize {
-        self.replace_matching_ranges(from, to, |line| {
-            crate::search::exact_name_matches(line, from)
+        self.replace_matching_ranges(from, to, |editor, y| {
+            crate::search::exact_name_matches(&editor.lines[y], from)
         })
     }
 
@@ -545,7 +574,7 @@ impl Editor {
         &mut self,
         query: &str,
         with: &str,
-        matches: impl Fn(&str) -> Vec<(usize, usize)>,
+        matches: impl Fn(&Self, usize) -> Vec<(usize, usize)>,
     ) -> usize {
         // What goes in is worked out for the whole line first, as in a
         // replace across the project, so both write the same signs.
@@ -554,7 +583,7 @@ impl Editor {
         // Work upwards so a replacement containing a line break cannot move
         // the original ranges still to be changed.
         for line in (0..self.lines.len()).rev() {
-            let hits = matches(&self.lines[line]);
+            let hits = matches(self, line);
             if hits.is_empty() {
                 continue;
             }
@@ -568,14 +597,17 @@ impl Editor {
                     self.measure_range((line, a), (line, b), &text, Origin::Replace);
                 }
             }
-            if out.contains('\n') {
+            let keep = self.keep(line);
+            let parts: Vec<_> = out
+                .split('\n')
+                .enumerate()
+                .map(|(i, text)| (text.to_string(), if i == 0 { keep } else { Form::Read }))
+                .collect();
+            if parts.len() > 1 {
                 self.cy = line;
                 self.cx = 0;
-                self.lines[line].clear();
-                self.insert_raw(&out);
-            } else {
-                self.lines[line] = out;
             }
+            self.write_rows(line..line + 1, parts);
         }
         if count > 0 {
             self.place(old.0, old.1);
@@ -637,7 +669,7 @@ impl Editor {
         }
         let head: String = self.lines[l0].chars().take(c0).collect();
         let tail: String = self.lines[l1].chars().skip(c1).collect();
-        self.lines.splice(l0..=l1, [format!("{head}{tail}")]);
+        self.replace_raw_rows(l0..l1 + 1, [format!("{head}{tail}")]);
         self.cy = l0;
         self.cx = c0;
         self.anchor = None;
@@ -675,9 +707,14 @@ impl Editor {
         self.measure_range((line, start), (line, end), with, origin);
         let head: String = chars[..start].iter().collect();
         let tail: String = chars[end..].iter().collect();
-        self.lines[line] = format!("{head}{with}{tail}");
         self.cy = line;
         self.cx = start + with.chars().count();
+        if self.clean {
+            let form = self.keep(line);
+            self.write_line(line, format!("{head}{with}{tail}"), form);
+        } else {
+            self.replace_raw_rows(line..line + 1, [format!("{head}{with}{tail}")]);
+        }
         self.settle();
         self.anchor = None;
         self.hist.last = Some((Edit::Whole, Instant::now()));
@@ -769,7 +806,7 @@ impl Editor {
         );
         let mut chars: Vec<char> = self.lines[line].chars().collect();
         chars.splice(right_start..right_end, insert.chars());
-        self.lines[line] = chars.into_iter().collect();
+        self.replace_raw_rows(line..line + 1, [chars.into_iter().collect()]);
         self.measure_range(
             (line, left_start),
             (line, left_end),
@@ -778,7 +815,7 @@ impl Editor {
         );
         let mut chars: Vec<char> = self.lines[line].chars().collect();
         chars.splice(left_start..left_end, insert.chars());
-        self.lines[line] = chars.into_iter().collect();
+        self.replace_raw_rows(line..line + 1, [chars.into_iter().collect()]);
         self.hist.last = Some((Edit::Whole, Instant::now()));
         self.select((line, sel.0), (line, sel.1));
         true
@@ -817,7 +854,7 @@ impl Editor {
         if !self.cut_clean((l0, c0), (l1, c1)) {
             let head: String = self.lines[l0].chars().take(c0).collect();
             let tail: String = self.lines[l1].chars().skip(c1).collect();
-            self.lines.splice(l0..=l1, [format!("{head}{tail}")]);
+            self.replace_raw_rows(l0..l1 + 1, [format!("{head}{tail}")]);
             self.cy = l0;
             self.cx = c0;
             self.anchor = None;
@@ -846,11 +883,25 @@ impl Editor {
         let end_line = self.cy + n - 1;
         let end_col = if n == 1 { at + last_len } else { last_len };
         parts[n - 1].push_str(&tail);
-        self.lines.splice(self.cy..=self.cy, parts);
+        let start = self.cy;
         self.cy = end_line;
         self.cx = end_col;
+        self.replace_raw_rows(start..start + 1, parts);
         self.edited();
         self.hist.last = Some((Edit::Whole, Instant::now()));
+    }
+
+    fn replace_raw_rows(
+        &mut self,
+        old: std::ops::Range<usize>,
+        new: impl IntoIterator<Item = String, IntoIter: ExactSizeIterator>,
+    ) {
+        if self.clean || self.scene_lists {
+            self.write_rows(old, new.into_iter().map(|text| (text, Form::Read)));
+        } else {
+            self.lines.splice(old, new);
+            *self.paragraphs.get_mut() = None;
+        }
     }
 
     fn line_chars(&self, y: usize) -> Vec<char> {
@@ -867,14 +918,9 @@ impl Editor {
     pub fn layout(&self, width: usize) -> Vec<VisRow> {
         let width = width.max(1);
         let mut rows = Vec::with_capacity(self.lines.len());
-        let fences = if self.clean {
-            shown::fences(&self.lines)
-        } else {
-            Vec::new()
-        };
         for (line, text) in self.lines.iter().enumerate() {
-            if self.clean && !crate::clean::plain(text) {
-                self.wrap_clean(line, fences[line], width, &mut rows);
+            if self.clean && !crate::clean::plain(text, self.at(line)) {
+                self.wrap_clean(line, width, &mut rows);
                 continue;
             }
             let chars: Vec<char> = text.chars().collect();
@@ -1002,8 +1048,8 @@ impl Editor {
         let mut chars = self.line_chars(self.cy);
         let at = self.cx.min(chars.len());
         chars.insert(at, ch);
-        self.lines[self.cy] = chars.into_iter().collect();
         self.cx = at + 1;
+        self.replace_raw_rows(self.cy..self.cy + 1, [chars.into_iter().collect()]);
         self.edited();
     }
 
@@ -1017,10 +1063,10 @@ impl Editor {
         let at = self.cx.min(chars.len());
         let rest: String = chars[at..].iter().collect();
         let keep: String = chars[..at].iter().collect();
-        self.lines[self.cy] = keep;
-        self.lines.insert(self.cy + 1, rest);
+        let y = self.cy;
         self.cy += 1;
         self.cx = 0;
+        self.replace_raw_rows(y..y + 1, [keep, rest]);
         self.edited();
     }
 
@@ -1039,13 +1085,13 @@ impl Editor {
         self.measure_range(start, (self.cy, self.cx), "", Origin::Typing);
         if self.cx > 0 {
             chars.drain(from..self.cx);
-            self.lines[self.cy] = chars.into_iter().collect();
             self.cx = from;
+            self.replace_raw_rows(self.cy..self.cy + 1, [chars.into_iter().collect()]);
         } else if self.cy > 0 {
-            let cur = self.lines.remove(self.cy);
             self.cy -= 1;
             self.cx = self.line_len(self.cy);
-            self.lines[self.cy].push_str(&cur);
+            let joined = self.lines[self.cy].clone() + &self.lines[self.cy + 1];
+            self.replace_raw_rows(self.cy..self.cy + 2, [joined]);
         }
         self.edited();
     }
@@ -1069,10 +1115,10 @@ impl Editor {
         self.measure_range((self.cy, self.cx), end, "", Origin::Typing);
         if self.cx < len {
             chars.drain(self.cx..to);
-            self.lines[self.cy] = chars.into_iter().collect();
+            self.replace_raw_rows(self.cy..self.cy + 1, [chars.into_iter().collect()]);
         } else if self.cy + 1 < self.lines.len() {
-            let next = self.lines.remove(self.cy + 1);
-            self.lines[self.cy].push_str(&next);
+            let joined = self.lines[self.cy].clone() + &self.lines[self.cy + 1];
+            self.replace_raw_rows(self.cy..self.cy + 2, [joined]);
         }
         self.edited();
     }

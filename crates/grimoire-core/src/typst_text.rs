@@ -26,7 +26,7 @@
 //! between two. So *n* line ends there are *n + 1* here.
 
 use crate::citations;
-use crate::clean::{BULLET, Side};
+use crate::clean::{self, BULLET, Block, Scan, Side};
 use crate::prose;
 use std::fmt::Write as _;
 use typst_syntax::{SyntaxKind, SyntaxNode};
@@ -48,11 +48,11 @@ pub fn to_typst(text: &str) -> String {
 
 /// [`to_typst`], with the paragraphs that had to be kept as they were.
 pub fn turn(text: &str) -> Turned {
-    turn_in(text, true)
+    turn_in(text, true, Scan::default())
 }
 
 // A paragraph checked on its own still needs its original context.
-fn turn_in(text: &str, whole_scene: bool) -> Turned {
+fn turn_in(text: &str, whole_scene: bool, mut scan: Scan) -> Turned {
     let mut out = Turned::default();
     let inner = text.trim_matches('\n');
     if inner.is_empty() {
@@ -77,9 +77,19 @@ fn turn_in(text: &str, whole_scene: bool) -> Turned {
     while !rest.is_empty() {
         let len = unit(rest, Some(&last));
         let one = &rest[..len];
+        let first = one.split('\n').next().unwrap_or_default();
+        let block = scan.kind(first).0;
+        if clean::fence(first) > 0 && one.contains('\n') {
+            scan.end_line();
+        } else {
+            scan.advance(first);
+            if one.contains('\n') {
+                scan.end_line();
+            }
+        }
         match fenced_source(one, whole_scene && one.len() == inner.len())
             .map(str::to_string)
-            .or_else(|| paragraph(one))
+            .or_else(|| paragraph(one, block))
         {
             Some(typst) => out.typst.push_str(&typst),
             None => {
@@ -90,6 +100,9 @@ fn turn_in(text: &str, whole_scene: bool) -> Turned {
         rest = &rest[len..];
         let ends = rest.len() - rest.trim_start_matches('\n').len();
         if ends > 0 {
+            if ends > 1 {
+                scan.end_line();
+            }
             out.typst.push('\n');
             out.typst.push_str(&rest[..ends]);
         }
@@ -156,8 +169,8 @@ fn breaks_on(text: &str) -> bool {
 }
 
 /// One paragraph of working text as Typst, if it comes back as it was.
-fn paragraph(text: &str) -> Option<String> {
-    let typst = say(text)?;
+fn paragraph(text: &str, block: Block) -> Option<String> {
+    let typst = say(text, block)?;
     (hear(&typst).as_deref() == Some(text) && whole(&typst)).then_some(typst)
 }
 
@@ -224,7 +237,7 @@ fn whole(typst: &str) -> bool {
         && root.children().all(|n| n.kind() != SyntaxKind::Parbreak)
 }
 
-fn say(text: &str) -> Option<String> {
+fn say(text: &str, block: Block) -> Option<String> {
     let ticks = fence(text.lines().next()?);
     if ticks > 0 && text.contains('\n') {
         let mut lines = text.split('\n');
@@ -242,7 +255,7 @@ fn say(text: &str) -> Option<String> {
     }
     let (side, words) = Side::of(text);
     let to = match side {
-        Side::Left => return say_block(text),
+        Side::Left => return say_block(text, block),
         Side::Centre => "center",
         Side::Right => "right",
     };
@@ -256,13 +269,13 @@ fn say(text: &str) -> Option<String> {
         }
         say_quote(&lines.join("\n"))?
     } else {
-        say_block(words)?
+        say_block(words, block)?
     };
     Some(format!("#align({to})[{said}]"))
 }
 
 /// A paragraph that nothing sets to a side.
-fn say_block(text: &str) -> Option<String> {
+fn say_block(text: &str, block: Block) -> Option<String> {
     if text.starts_with('>') {
         return say_quote(text);
     }
@@ -278,19 +291,16 @@ fn say_block(text: &str) -> Option<String> {
         let words = say_line(words)?;
         return Some(format!("#footnote-text({})[{words}]", string(label)));
     }
-    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     if let Some(words) = text.strip_prefix(BULLET)
         && !words.trim().is_empty()
     {
         return Some(format!("- {}", say_line(words)?));
     }
-    let mark = if (1..=3).contains(&digits) && text[digits..].starts_with(". ") {
-        digits + 2
-    } else {
-        0
-    };
-    if mark > 0 && !text[mark..].trim().is_empty() {
-        return Some(format!("{}{}", &text[..mark], say_line(&text[mark..])?));
+    if matches!(block, Block::Number(_)) {
+        let mark = clean::number_dot(text)? + 2;
+        if !text.get(mark..)?.trim().is_empty() {
+            return Some(format!("{}{}", &text[..mark], say_line(&text[mark..])?));
+        }
     }
     say_line(text)
 }
@@ -741,9 +751,13 @@ pub fn to_working(typst: &str) -> String {
     let root = typst_syntax::parse(inner);
     // A bracket alone can be wrong and still fit one further up.
     let broken = wrong(&root);
+    let mut scan = Scan::default();
     for (gap, piece) in pieces(inner, &root) {
         out.push_str(gap.strip_prefix('\n').unwrap_or_default());
         back.push_str(gap);
+        if gap.len() > 2 {
+            scan.end_line();
+        }
         if broken && wrong(&typst_syntax::parse(piece)) {
             // Source that can't be read yet waits in a block of its own, and
             // the other paragraphs stay what they are.
@@ -751,8 +765,17 @@ pub fn to_working(typst: &str) -> String {
             out.push_str(&waits);
             let _ = write!(back, "#md({})", string(&waits));
         } else {
-            out.push_str(&shown(piece, piece.len() == inner.len()));
-            back.push_str(piece);
+            let (text, canonical) = shown(piece, piece.len() == inner.len(), scan);
+            if clean::fence(text.lines().next().unwrap_or_default()) > 0 && text.contains('\n') {
+                scan.end_line();
+            } else {
+                scan.advance(text.lines().next().unwrap_or_default());
+                if text.contains('\n') {
+                    scan.end_line();
+                }
+            }
+            out.push_str(&text);
+            back.push_str(canonical.as_deref().unwrap_or(piece));
         }
     }
     out.push_str(after);
@@ -765,14 +788,25 @@ pub fn to_working(typst: &str) -> String {
 }
 
 /// One paragraph of Typst as working text.
-fn shown(piece: &str, whole_scene: bool) -> String {
-    hear(piece)
-        .filter(|text| {
-            !text.is_empty()
-                && unit(text, None) == text.len()
-                && turn_in(text, whole_scene).typst == piece
-        })
-        .unwrap_or_else(|| source(piece))
+fn shown(piece: &str, whole_scene: bool, scan: Scan) -> (String, Option<String>) {
+    if let Some(text) = hear(piece)
+        && !text.is_empty()
+        && unit(&text, None) == text.len()
+    {
+        let read = turn_in(&text, whole_scene, scan).typst;
+        if read == piece {
+            return (text, None);
+        }
+        // Old projects could store a date or an out-of-order item as an
+        // explicit Typst number. Keep the words and number as prose.
+        if scan.kind(&text).0 == Block::Text
+            && clean::number_dot(Side::of(&text).1).is_some()
+            && say(&text, Block::Number(1)).as_deref() == Some(piece)
+        {
+            return (text, Some(read));
+        }
+    }
+    (source(piece), None)
 }
 
 /// A block of Typst source, with a fence that nothing in it closes.

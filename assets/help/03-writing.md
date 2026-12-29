@@ -40,7 +40,12 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 - **Large heading**, **Heading** and **Small heading** (`Ctrl-Alt-1`, `2` and `3`), and **Ordinary text** (`Ctrl-Alt-0`).
 - **Quotation or poem** sets the lines in from the edge and keeps each line a line. It's for letters and songs too.
-- **List** puts a dot before each line and **Numbered list** a number. `Enter` starts the next one, and `Enter` on an empty one ends the list.
+- **List** puts a dot before each item. **Numbered list** continues the item just above, or starts at 1.
+  `Enter` starts the next item. `Enter` on an empty one leaves the list.
+- A numbered list begins with `1. `. Only the next number continues it, even after a paragraph,
+  picture or quotation. A heading or scene break starts the count afresh. A date such as
+  `24. December` stays as written unless 24 is the next item. To keep it as text there too, type
+  `24\. December` with the signs showing. You can take out or add an item and WrOS counts the others again.
 - **In the middle** and **On the right** set where the lines stand.
 - **New line in the paragraph** (`Shift-Enter`) goes on in a new line without starting a new paragraph. The text console can't tell `Shift-Enter` from `Enter`, so use the menu there.
 
