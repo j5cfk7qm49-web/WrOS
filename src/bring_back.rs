@@ -113,6 +113,35 @@ type Env = Vec<(&'static str, PathBuf)>;
 #[cfg(test)]
 thread_local! {static NO_THREAD:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 impl BringBack {
+    #[cfg(test)]
+    pub(crate) fn return_notes_for_test(&mut self, parent: &Path, fill: impl FnOnce(&Path)) {
+        let dir = tempfile::tempdir_in(parent).unwrap();
+        fill(&dir.path().join("new"));
+        let device = grimoire_copy::Device {
+            name: "Test".into(),
+            id: "test".into(),
+        };
+        self.job = Some(Job::returned_for_test(Ok(Got::Notes(Notes {
+            _alone: alone(parent).unwrap(),
+            dir,
+            copy: Manifest {
+                format: 1,
+                kind: Kind::Brain,
+                id: "test".into(),
+                title: "Commonplace".into(),
+                device,
+                number: 1,
+                book: 0,
+                time: String::new(),
+                wros: String::new(),
+                files: Vec::new(),
+                waiting: Vec::new(),
+            },
+            lacks: Vec::new(),
+            places: Vec::new(),
+        }))));
+    }
+
     pub(crate) fn new(state: &Path) -> Self {
         let mut new = Self::default();
         new.state = state.to_path_buf();

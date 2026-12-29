@@ -456,6 +456,19 @@ impl<T> Job<T> {
             .is_ok_and(|progress| progress.as_ref().is_some_and(|p| p.phase == phase))
     }
     #[cfg(test)]
+    pub(crate) fn returned_for_test(value: Result<T, String>) -> Self {
+        let (sender, result) = mpsc::sync_channel(1);
+        assert!(sender.send(value).is_ok());
+        Self {
+            result: Rc::new(result),
+            cancelled: Arc::default(),
+            thread: Rc::new(RefCell::new(None)),
+            progress: Shared::default(),
+            started: Instant::now(),
+        }
+    }
+
+    #[cfg(test)]
     pub fn running_for_test(progress: Option<Progress>) -> Self {
         let (sender, result) = mpsc::sync_channel(1);
         std::mem::forget(sender);

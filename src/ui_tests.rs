@@ -95,6 +95,52 @@ fn first_scene(root: &Path) -> PathBuf {
 }
 
 #[test]
+fn r4_app_restore_notes_reopens_active_outline() {
+    use crate::app::outline::DeskView;
+    use grimoire_brain::{bounded_store::PagedBrain, model::Place};
+
+    if !shelf_home("r4_app_restore_notes_reopens_active_outline") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("restored-outline", true), 95, 30);
+    desk.app
+        .commonplace
+        .set_paths(temp.path().join("Commonplace"), temp.path().join("cache"));
+    desk.app.switch_desk_view(DeskView::Outline);
+    desk.draw();
+    assert!(desk.info().contains("Outline · Today"));
+    desk.app
+        .deck
+        .shell
+        .backup
+        .back
+        .return_notes_for_test(temp.path(), |root| {
+            let mut store = PagedBrain::open_library(root, &temp.path().join("old-cache")).unwrap();
+            let parent = store
+                .ensure_today(chrono::Local::now().date_naive())
+                .unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(parent),
+                        after: None,
+                    },
+                    "A lamp for the ferry",
+                )
+                .unwrap();
+        });
+    desk.app.tick_bring_back();
+    assert!(
+        desk.app.msg.contains("Commonplace is back"),
+        "{}",
+        desk.app.msg
+    );
+    desk.draw();
+    assert!(desk.shows("A lamp for the ferry"));
+}
+
+#[test]
 fn outline_today_can_edit_nested_notes_and_reopen_them_without_touching_the_prose() {
     let fixture = tempfile::tempdir().unwrap();
     let library = fixture.path().join("Commonplace");
