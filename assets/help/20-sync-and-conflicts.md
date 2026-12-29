@@ -166,6 +166,7 @@ WrOS reports the problem and keeps the previous copy.
 - If Commonplace has notes already, they stay. The one from Drive goes beside it in Documents.
   To use that one instead, wait for the downloads to finish and quit WrOS. Give the old
   *Commonplace* folder another name, and rename the folder WrOS reports to *Commonplace*.
+- If WrOS says the folder for the downloads changed, bring the copy back again to get the rest.
 - If a file is damaged on Drive, WrOS names it and brings back the rest.
 
 If you save at the very moment sync brings in a file, or sync is cut off partway, WrOS

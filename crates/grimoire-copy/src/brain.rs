@@ -192,13 +192,13 @@ pub fn shelve(file: &Path, sum: &str, library: &Path) -> Result<bool> {
     if !is_sum(sum) || crate::Mark::of(file)?.sha256 != sum {
         return Ok(false);
     }
-    let files = library.join("files");
-    fs::create_dir_all(&files).map_err(io)?;
+    let (_folder, files) =
+        grimoire_core::book_copy::create_project_folder(library, Path::new("files")).map_err(io)?;
     let to = files.join(sum);
     if to.exists() && crate::Mark::of(&to)?.sha256 == sum {
         return Ok(true);
     }
-    let mut new = tempfile::NamedTempFile::new_in(library).map_err(io)?;
+    let mut new = tempfile::NamedTempFile::new_in(&files).map_err(io)?;
     std::io::copy(&mut fs::File::open(file).map_err(io)?, &mut new).map_err(io)?;
     new.as_file().sync_all().map_err(io)?;
     // The file can have changed since it was checked.

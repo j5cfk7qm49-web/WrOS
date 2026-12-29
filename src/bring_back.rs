@@ -12,7 +12,7 @@ use grimoire_book::store::BOOK;
 use grimoire_copy::{
     Held, Kind, Looked, Manifest, Shelf, Trouble, fetch, look, shelve, unfold, unfold_brain,
 };
-use grimoire_core::book_copy::rename_new;
+use grimoire_core::book_copy::{project_folder, rename_new};
 use grimoire_core::projects_shelf::free_destination;
 use grimoire_core::{atomic, shelf};
 use serde::{Deserialize, Serialize};
@@ -363,7 +363,11 @@ impl BringBack {
                 record: None,
                 damaged: 0,
                 #[cfg(unix)]
-                folder: Some(identity(&new).map_err(|e| e.to_string())?),
+                folder: Some(
+                    new.symlink_metadata()
+                        .map(identity)
+                        .map_err(|e| e.to_string())?,
+                ),
             };
             keep(&self.state, &mut coming).map_err(|e| {
                 format!("The notes are still on Drive. WrOS couldn't save the download list. {e}")
@@ -662,10 +666,9 @@ fn stage_places(
 }
 
 #[cfg(unix)]
-fn identity(folder: &Path) -> std::io::Result<(u64, u64)> {
+fn identity(folder: fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
-    let m = folder.symlink_metadata()?;
-    Ok((m.dev(), m.ino()))
+    (folder.dev(), folder.ino())
 }
 
 // The restore lock covers choosing a free record as well as writing it.
@@ -713,6 +716,18 @@ fn keep(state: &Path, coming: &mut Coming) -> Result<(), String> {
     Ok(())
 }
 
+fn retire_media(state: &Path, mut coming: Coming, changed: bool) -> Result<Got, String> {
+    coming.copy.files.clear();
+    keep(state, &mut coming)?;
+    if changed {
+        return Err("The folder for these downloads has changed.".into());
+    }
+    Ok(Got::Media {
+        left: coming,
+        gone: 0,
+    })
+}
+
 /// One of the books, the smallest first, so that what is known stays up to
 /// date. One that is damaged on Drive is given up.
 fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> Result<Got, String> {
@@ -749,32 +764,63 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     }
     #[cfg(unix)]
     if let Some(expected) = coming.folder
-        && let Ok(now) = identity(&library)
+        && let Ok(now) = library.symlink_metadata().map(identity)
         && now != expected
     {
-        coming.copy.files.clear();
-        keep(state, &mut coming)?;
-        return Err("The folder for these downloads has changed.".into());
+        return retire_media(state, coming, true);
     }
-    match library.join("store").symlink_metadata() {
+    const UNAVAILABLE: &str = "Commonplace can't be opened. Downloads will try again.";
+    let (_root, at) = match project_folder(&library, Path::new("")) {
+        Ok(held) => held,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return retire_media(state, coming, false);
+        }
+        Err(_) => return Err(UNAVAILABLE.into()),
+    };
+    // The descriptor keeps reads and writes in the same library, even if it moves.
+    let at = at.join(".");
+    #[cfg(unix)]
+    let held = _root.metadata().map(identity).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    if coming.folder.is_some_and(|expected| expected != held) {
+        return retire_media(state, coming, true);
+    }
+    let moved = || -> Result<bool, String> {
+        #[cfg(unix)]
+        match library.symlink_metadata() {
+            Ok(m) => Ok(identity(m) != held),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(true),
+            Err(_) => Err(UNAVAILABLE.into()),
+        }
+        #[cfg(not(unix))]
+        Ok(false)
+    };
+    match at.join("store").symlink_metadata() {
         Ok(m) if m.is_dir() => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // It was deleted or moved, and nobody waits for its books.
-            coming.copy.files.clear();
-            keep(state, &mut coming)?;
-            return Ok(Got::Media {
-                left: coming,
-                gone: 0,
-            });
+            return retire_media(state, coming, false);
         }
-        _ => return Err("Commonplace can't be opened. Downloads will try again.".into()),
+        _ => return Err(UNAVAILABLE.into()),
     }
+    let files = match project_folder(&at, Path::new("files")) {
+        Ok(held) => Some(held),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => return Err(UNAVAILABLE.into()),
+    };
     let mut all = std::mem::take(&mut coming.copy.files);
     all.sort_by_key(|f| f.size);
     let mut conflict = None;
     let mut missing = Vec::new();
     for file in all {
-        let path = library.join(&file.name);
+        let Some((_, folder)) = &files else {
+            missing.push(file);
+            continue;
+        };
+        let Some(name) = file.name.strip_prefix(MEDIA) else {
+            return Err("The list of files for this download can't be read.".into());
+        };
+        let path = folder.join(name);
         match path.symlink_metadata() {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(file),
             Ok(m)
@@ -783,7 +829,7 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
                     && grimoire_copy::Mark::of(&path)
                         .is_ok_and(|mark| mark.sha256 == file.sha256) => {}
             _ => {
-                conflict = Some(path);
+                conflict = Some(library.join(&file.name));
                 coming.copy.files.push(file);
             }
         }
@@ -804,11 +850,13 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
             // It may only have been damaged on the way, so there's a second try.
             for _ in 0..2 {
                 let dir = hidden(parent)?;
-                let bad = get(shelf, &copy, dir.path(), say)?;
+                let fetched = get(shelf, &copy, dir.path(), say);
+                if moved()? {
+                    return Err(UNAVAILABLE.into());
+                }
+                let bad = fetched?;
                 let got = dir.path().join("got").join(&file.name);
-                if bad.is_empty()
-                    && shelve(&got, &file.sha256, &library).map_err(|e| on_drive(&e))?
-                {
+                if bad.is_empty() && shelve(&got, &file.sha256, &at).map_err(|e| on_drive(&e))? {
                     return Ok(true);
                 }
             }
@@ -820,6 +868,9 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
             coming.damaged = gone;
             missing.remove(0);
         }
+    }
+    if moved()? {
+        return retire_media(state, coming, true);
     }
     coming.copy.files.extend(missing);
     keep(state, &mut coming)?;
