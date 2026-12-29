@@ -1507,7 +1507,7 @@ mod sync_timing_tests {
 
     #[test]
     fn r4_box_author_save_schedules_sync() {
-        if !crate::ui_tests::shelf_home(
+        if !crate::ui_tests::shelf_home_exact(
             "app::backup::sync_timing_tests::r4_box_author_save_schedules_sync",
         ) {
             return;
@@ -1522,9 +1522,24 @@ mod sync_timing_tests {
             background: false,
         };
         let mut app = crate::app::App::with(project, setup).unwrap();
+        timeline::enable(temp.path()).unwrap();
+        app.timeline = Some(crate::app::timeline::Timeline::start(temp.path().to_owned()));
+        let file = grimoire_core::project_files::path(
+            temp.path(),
+            grimoire_core::project_files::FileKind::Settings,
+        );
         let mut settings = app.project.meta.clone();
         settings.author = "River Writing Group".into();
         assert!(app.save_meta(settings));
+        let versions = app
+            .timeline
+            .as_ref()
+            .unwrap()
+            .scene_versions(file)
+            .recv()
+            .unwrap()
+            .unwrap();
+        assert!(versions[0].text.contains("River Writing Group"));
         assert!(app.deck.shell.backup.sync.after_activity.is_some());
     }
 

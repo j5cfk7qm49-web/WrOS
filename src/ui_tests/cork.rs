@@ -599,6 +599,6 @@ fn r4_box_a_short_board_shows_the_end_of_the_typed_synopsis() {
     d.key(KeyCode::Char('e'));
     d.typed(" A lamp on the roof. The light takes the ferry across the bay. Home.");
     assert!(d.shows("Home."));
-    d.resize(80, 11);
+    d.resize(80, 9);
     assert!(d.shows("Home."), "{}", d.screen());
 }

@@ -2173,7 +2173,7 @@ fn switching_projects_saves_and_keeps_the_old_projects_sync_in_the_background() 
     std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
     desk.app.focus = Focus::Editor;
     desk.typed("Words saved when closing. ");
-    let next = book("sync-close-next", true);
+    let next = another_book("sync-close-next");
     assert!(desk.app.open_book(&next), "{}", desk.app.msg);
     assert_eq!(desk.app.project.root, next);
     assert!(desk.app.deck.shell.backup.sync.job.is_none());
@@ -2283,7 +2283,7 @@ finally:
 #[test]
 fn switching_projects_uploads_an_edit_saved_after_the_running_sync_scanned() {
     let (mut desk, dir) = sync_after_scan("switch-after-scan");
-    let next = book("switch-after-scan-next", true);
+    let next = another_book("switch-after-scan-next");
     assert!(desk.app.open_book(&next), "{}", desk.app.msg);
     let saved = std::fs::read_to_string(first_scene(&desk.root)).unwrap();
     assert!(saved.contains("Water at the gate."));
@@ -2308,7 +2308,7 @@ fn switching_projects_uploads_an_edit_saved_after_the_running_sync_scanned() {
 #[test]
 fn a_projects_sync_passes_do_not_overlap_when_switched_away_and_reopened() {
     let (mut desk, dir) = sync_after_scan("switch-sync-serial");
-    let next = book("switch-sync-serial-next", true);
+    let next = another_book("switch-sync-serial-next");
     let root = desk.root.clone();
     let first = |desk: &Desk| {
         desk.app
@@ -2462,7 +2462,7 @@ fn switching_projects_takes_the_last_words_into_the_book_before_the_final_sync()
     desk.app.book_file = crate::book_file::BookFile::start(&old);
     desk.app.focus = Focus::Editor;
     desk.typed("Water at the gate. ");
-    let next = book("switch-book-first-next", true);
+    let next = another_book("switch-book-first-next");
     assert!(desk.app.open_book(&next), "{}", desk.app.msg);
     std::thread::sleep(Duration::from_secs(1));
     let early = runs_for(&dir, &old);
@@ -2544,7 +2544,7 @@ fn shutdown_waits_for_the_shelved_projects_follow_up() {
     use wros_sys::{PowerAction, Request};
 
     let (mut desk, dir) = sync_after_scan("shutdown-after-scan");
-    assert!(desk.app.open_book(&book("shutdown-after-scan-next", true)));
+    assert!(desk.app.open_book(&another_book("shutdown-after-scan-next")));
     let calls = record_widget_requests(&mut desk);
     let requested = || {
         calls
@@ -2590,7 +2590,7 @@ fn switch_away_while_syncing(
     std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
     desk.app.focus = Focus::Editor;
     desk.typed("Words saved when switching. ");
-    let next = book(&format!("{tag}-next"), true);
+    let next = another_book(&format!("{tag}-next"));
     if next_syncs {
         std::fs::write(next.join(".grimoire/sync.json"), "{}").unwrap();
     }

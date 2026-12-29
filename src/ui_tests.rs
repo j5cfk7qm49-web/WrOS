@@ -70,6 +70,19 @@ pub(crate) fn own_data() {
 fn book(tag: &str, seen: bool) -> PathBuf {
     own_data();
     let root = std::env::temp_dir().join(format!("grimoire-ui-{tag}-{}", std::process::id()));
+    scaffold_book(root, seen)
+}
+
+// An extra project that won't be removed by the desk's original project guard.
+fn another_book(tag: &str) -> PathBuf {
+    own_data();
+    scaffold_book(
+        grimoire_core::paths::data_dir().join("test-projects").join(tag),
+        true,
+    )
+}
+
+fn scaffold_book(root: PathBuf, seen: bool) -> PathBuf {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     project::scaffold(&root).unwrap();
@@ -6379,13 +6392,17 @@ fn donate_says_it_is_never_required_and_links_to_kofi() {
 // ---- more than one book --------------------------------------------------
 
 // Run shelf tests with a private HOME without changing another test's environment.
-pub(crate) fn shelf_home(name: &str) -> bool {
+fn shelf_home(name: &str) -> bool {
+    shelf_home_exact(&format!("ui_tests::{name}"))
+}
+
+pub(crate) fn shelf_home_exact(name: &str) -> bool {
     if std::env::var_os("GRIMOIRE_SHELF_TEST").is_some() {
         return true;
     }
     let home = tempfile::tempdir().unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("ui_tests::{name}"), "--nocapture"])
+        .args(["--exact", name, "--nocapture"])
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("APPDATA", home.path().join(".config"))
@@ -6395,7 +6412,7 @@ pub(crate) fn shelf_home(name: &str) -> bool {
         .output()
         .unwrap();
     assert!(
-        out.status.success(),
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("running 1 test"),
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
@@ -12133,7 +12150,7 @@ fn wros_journal_sources_and_book_switch_work_through_a_symlinked_root() {
             .contains("Original reflection")
     );
 
-    let other = book("journal-switch-alias", true);
+    let other = another_book("journal-switch-alias");
     let other_alias = aliases.join("linked-other");
     symlink(&other, &other_alias).unwrap();
     assert!(d.app.open_book(&other_alias));
@@ -19029,10 +19046,8 @@ fn r3_app_console() {
     let mut d = review_desk();
     d.app.linux_console = true;
     d.app.headings = grimoire_core::settings::Headings::Big;
-    let other = tempfile::tempdir().unwrap();
-    project::scaffold(other.path()).unwrap();
-    fs::write(other.path().join(".grimoire/progress.toml"), "").unwrap();
-    assert!(d.app.open_book(other.path()));
+    let other = another_book("more-hills");
+    assert!(d.app.open_book(&other));
     assert!(d.app.linux_console && !d.app.editor.big);
 }
 
