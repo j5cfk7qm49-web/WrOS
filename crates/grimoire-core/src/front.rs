@@ -390,6 +390,35 @@ fn put(front: &str, key: &str, lines: &[String]) -> String {
     }
 }
 
+#[cfg(test)]
+#[test]
+fn r5_replacing_metadata_keeps_standalone_comments() {
+    let before = "aliases:\r\n  - Reed\r\n# Keep this.\r\n  - Ash\r\n  # Keep this too.\r\n  - Snow\r\nstatus: draft\r\n";
+    let after = set_list(Some(before), "aliases", &["Fog".into()]);
+    assert_eq!(
+        after,
+        "aliases:\r\n  - Fog\r\n# Keep this.\r\n  # Keep this too.\r\nstatus: draft\r\n"
+    );
+    let block = "synopsis: |\n  # Part of the value.\n  Another line.\n# A comment.\n";
+    assert_eq!(
+        set(Some(block), "synopsis", "Fog"),
+        "synopsis: Fog\n# A comment.\n"
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn r5_aliases_are_written_as_yaml_strings() {
+    let items = ["null", "True", "24", "0x12", "2.0", "1e3", ".inf", "~", "Fog"];
+    let front = set_list(None, "aliases", &items.map(String::from));
+    assert_eq!(
+        front,
+        "aliases:\n  - \"null\"\n  - \"True\"\n  - \"24\"\n  - \"0x12\"\n  - \"2.0\"\n  - \"1e3\"\n  - \".inf\"\n  - \"~\"\n  - Fog\n"
+    );
+    assert_eq!(list(&front, "aliases"), items.map(String::from));
+    assert_eq!(set(None, "compile", "false"), "compile: false\n");
+}
+
 /// The line ending `text` uses, judged by its first line: CRLF or LF.
 pub(crate) fn eol_of(text: &str) -> &'static str {
     match text.find('\n') {

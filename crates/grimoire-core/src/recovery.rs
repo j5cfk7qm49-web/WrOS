@@ -1792,6 +1792,40 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn r5_interrupted_saves_keep_their_long_scene_names() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("manuscript");
+        fs::create_dir(&folder).unwrap();
+        let prefix = "a".repeat(100);
+        let a = folder.join(format!("{prefix}.md"));
+        let b = folder.join(format!("{prefix}b.md"));
+        fs::write(&a, "Words of A.").unwrap();
+        fs::write(&b, "Words of B.").unwrap();
+
+        let stage = crate::atomic::temp_path(&b);
+        let name = stage.file_name().unwrap().to_str().unwrap();
+        let (before, tail) = name.rsplit_once('.').unwrap();
+        let (stem_pid, count) = before.rsplit_once('.').unwrap();
+        let (stem, _) = stem_pid.rsplit_once('.').unwrap();
+        let stage = stage.with_file_name(format!("{stem}.4999999.{count}.{tail}"));
+        fs::write(&stage, "B after editing.").unwrap();
+        let legacy = folder.join(format!(".~lock.{prefix}.4999998.0.tmp"));
+        fs::write(&legacy, "Words with no known scene.").unwrap();
+
+        let p = Project::load(d.path()).unwrap();
+        assert_eq!(adopt_interrupted_saves(&p), 2);
+        assert!(crate::history::versions(d.path(), &a).is_empty());
+        assert_eq!(crate::history::versions(d.path(), &b)[0].text, "B after editing.");
+        let trash = project::trash_dir(d.path());
+        assert!(fs::read_dir(&trash).unwrap().flatten().any(|item| {
+            fs::read_to_string(item.path()).is_ok_and(|t| t == "Words with no known scene.")
+        }));
+        assert!(!stage.exists());
+        assert!(!legacy.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn what_a_crash_leaves_of_a_save_goes_into_the_history() {
         let d = book("interrupted-save");
         let folder = d.join("manuscript/01-Act-One");

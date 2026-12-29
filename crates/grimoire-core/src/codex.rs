@@ -348,6 +348,17 @@ mod tests {
     }
 
     #[test]
+    fn r5_a_link_matches_an_alias_with_a_filename_extension() {
+        let notes = [entry("Reference", &["README.md"]), entry("APPENDIX.md", &[])];
+        for (target, expected) in [("README.md", Some(0)), ("APPENDIX.md", Some(1))] {
+            let link = format!("[[{target}]]");
+            assert_eq!(link_at(&link, 3, &notes), expected);
+        }
+        let duplicate = [notes[0].clone(), entry("README.md", &[])];
+        assert_eq!(link_at("[[README.md]]", 3, &duplicate), None);
+    }
+
+    #[test]
     fn the_index_and_appearances_come_from_the_files() {
         let d = std::env::temp_dir().join(format!("grimoire-codex-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);

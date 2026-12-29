@@ -82,6 +82,21 @@ mod tests {
     use crate::dice::{Dice, many};
 
     #[test]
+    fn r5_indented_headings_do_not_match_two_unrelated_scenes() {
+        for indent in ["", " ", "  ", "   "] {
+            let template = format!(
+                "{indent}## Where\n\n{indent}## Who wants what\n\n{indent}## What goes wrong\n\n"
+            );
+            assert!(!same_scene(
+                &format!("{template}The cellar."),
+                &format!("{template}The attic.")
+            ));
+        }
+        assert!(same_scene("#marked prose stays here.", "#marked prose stays here."));
+        assert!(same_scene("    ## Code stays here.", "    ## Code stays here."));
+    }
+
+    #[test]
     fn a_later_version_is_alike_and_a_second_letter_isnt() {
         let harbor = "The ferry left at dawn with nobody on it but the cook, and the gulls went along as far as the bar.";
         for (a, b, same) in [

@@ -948,6 +948,42 @@ mod tests {
     use super::*;
     use crate::clean::{BOLD, ITALIC};
 
+    #[test]
+    fn r5_double_click_uses_the_word_on_the_page() {
+        let mut e = page("It was un*real*ly cold.");
+        e.place(0, 12);
+        assert!(e.select_word());
+        assert_eq!(e.selected_text().as_deref(), Some("unreally"));
+
+        e.clean = false;
+        e.place(0, 12);
+        assert!(e.select_word());
+        assert_eq!(e.selected_text().as_deref(), Some("real"));
+    }
+
+    #[test]
+    fn r5_insert_after_a_paragraph_with_continuations() {
+        let before = "One\\\nTwo\\\nThree.\nAfter.";
+        for row in 0..3 {
+            let mut e = page(before);
+            e.place(row, 0);
+            assert!(e.insert_paragraph("New paragraph."));
+            assert_eq!(e.text(), "One\\\nTwo\\\nThree.\n\nNew paragraph.\n\nAfter.");
+            assert!(e.undo());
+            assert_eq!(e.text(), before);
+        }
+    }
+
+    #[test]
+    fn r5_end_leaves_the_hidden_paragraph_prefix_intact() {
+        let mut e = page("{.center}     word");
+        let rows = e.layout(3);
+        e.end(&rows);
+        assert!(e.cx >= 10);
+        e.insert('X');
+        assert!(e.text().starts_with("{.center} "));
+    }
+
     fn page(text: &str) -> Editor {
         let mut e = Editor::from_text(text);
         e.clean = true;

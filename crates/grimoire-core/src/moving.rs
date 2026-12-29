@@ -480,6 +480,11 @@ struct Item {
     there: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_MOVING: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 /// Put `path` into the folder `dir` as `name`, so that `at` others there come
 /// before it.
 fn place(root: &Path, path: &Path, name: String, dir: &Path, at: usize) -> Result<Moved> {
@@ -533,6 +538,10 @@ fn place(root: &Path, path: &Path, name: String, dir: &Path, at: usize) -> Resul
         (renames, room) = renames.into_iter().partition(|(from, _)| inside(from));
     }
     let all = [&renames[..], &room[..]].concat();
+    #[cfg(test)]
+    if let Some(other) = BEFORE_MOVING.take() {
+        other(root);
+    }
     if let Some((was, is)) = &around {
         for (from, _) in &mut renames {
             *from = is.join(from.strip_prefix(was)?);
@@ -616,6 +625,38 @@ fn renumber(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r5_move_keeps_its_scene_between_planning_and_execution() {
+        for by_place in [false, true] {
+            let project = tempfile::tempdir().unwrap();
+            let root = project.path();
+            let folder = root.join("manuscript");
+            fs::create_dir(&folder).unwrap();
+            let one = folder.join("01-Snow.md");
+            let two = folder.join("02-Snow.md");
+            fs::write(&one, "The first scene.").unwrap();
+            fs::write(&two, "The second scene.").unwrap();
+            BEFORE_MOVING.set(Some(|root| {
+                let one = root.join("manuscript/01-Snow.md");
+                let two = root.join("manuscript/02-Snow.md");
+                let _ = apply_moves(root, &[(one.clone(), two.clone()), (two, one)], true);
+            }));
+            let moved = if by_place {
+                move_to(root, &two, &Spot::Before(one.clone()))
+            } else {
+                move_item(root, &two, true)
+            }
+            .unwrap();
+            assert_eq!(fs::read_to_string(&moved.target).unwrap(), "The second scene.");
+            assert_eq!(fs::read_to_string(&two).unwrap(), "The first scene.");
+            let back: Vec<_> = moved.renames.into_iter().map(|(a, b)| (b, a)).collect();
+            apply_moves(root, &back, true).unwrap();
+            assert_eq!(fs::read_to_string(&one).unwrap(), "The first scene.");
+            assert_eq!(fs::read_to_string(&two).unwrap(), "The second scene.");
+        }
+    }
+
     use super::*;
     use crate::dice::{Dice, many};
     use crate::project::{create, rename, restore, trash};
