@@ -44,8 +44,8 @@ impl App {
             return false;
         };
         if self.prepare_desk(desk) && self.pair.switch(self.desk_view, view) {
-            self.arrive_at_desk(view);
             self.msg = format!("{} is on desk {}.", view.label(), desk + 1);
+            self.arrive_at_desk(view);
         }
         true
     }

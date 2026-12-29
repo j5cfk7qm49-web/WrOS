@@ -10,6 +10,7 @@ for page navigation in a PDF attachment.
 On the graphical desk, each screen setup remembers its own open EPUB,
 even when read is the only view left in the arrangement. Opening another
 book keeps that view in place.
+If a desk's EPUB is missing when you go there, WrOS says so.
 If saving the open EPUB fails, WrOS retries after checking the screens.
 You can keep reading while it retries.
 If read is part of the saved arrangement on screen, close the book with Esc

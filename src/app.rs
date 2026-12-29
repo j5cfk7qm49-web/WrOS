@@ -6721,6 +6721,10 @@ impl App {
             // Anywhere in the pane counts; the margins either side of the
             // column land at the nearest end of the line.
             self.focus = self.editor_focus();
+            #[cfg(target_os = "linux")]
+            if self.on_page() && !self.page_is_new() {
+                return;
+            }
             let r = self.rect_editor;
             let cx = x.clamp(r.x, r.x + r.width.saturating_sub(1));
             let cy = y.clamp(r.y, r.y + r.height.saturating_sub(1));

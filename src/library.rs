@@ -317,7 +317,7 @@ trait TrackLoader: Send + Sync {
 }
 
 trait SinkBackend: Send {
-    fn load_and_play(&mut self, path: &Path) -> Result<()>;
+    fn load(&mut self, path: &Path, paused: bool) -> Result<()>;
     fn is_paused(&self) -> bool;
     fn play(&mut self);
     fn pause(&mut self);
@@ -381,12 +381,15 @@ impl RodioSink {
 
 #[cfg(feature = "audio")]
 impl SinkBackend for RodioSink {
-    fn load_and_play(&mut self, path: &Path) -> Result<()> {
+    fn load(&mut self, path: &Path, paused: bool) -> Result<()> {
         let file = std::io::BufReader::new(std::fs::File::open(path)?);
         let decoded = rodio::Decoder::new(file).context("decoding the track")?;
         self.sink.clear();
+        self.sink.pause();
         self.sink.append(decoded);
-        self.sink.play();
+        if !paused {
+            self.sink.play();
+        }
         Ok(())
     }
 
@@ -744,10 +747,7 @@ impl Jukebox {
         };
         let staged = came.map_err(|_| anyhow!("fetching the track stopped"))??;
         let sink = self.ensure_sink()?;
-        sink.load_and_play(staged.path())?;
-        if download.paused {
-            sink.pause();
-        }
+        sink.load(staged.path(), download.paused)?;
         if let Some(new) = staged.keep()
             && let Some(old) = self.playing_file.replace(new)
         {
@@ -944,7 +944,7 @@ mod tests {
         }
         struct FakeSink(Arc<Mutex<SinkState>>);
         impl SinkBackend for FakeSink {
-            fn load_and_play(&mut self, path: &Path) -> Result<()> {
+            fn load(&mut self, path: &Path, _paused: bool) -> Result<()> {
                 let bytes = std::fs::read(path)?;
                 let mut s = self.0.lock().unwrap();
                 if !s.fail_decode_prefix.is_empty() && bytes.starts_with(&s.fail_decode_prefix) {
@@ -1139,7 +1139,7 @@ mod tests {
 
         struct NoopSink;
         impl SinkBackend for NoopSink {
-            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+            fn load(&mut self, _path: &Path, _paused: bool) -> Result<()> {
                 Ok(())
             }
             fn is_paused(&self) -> bool {
@@ -1237,7 +1237,7 @@ mod tests {
         }
         struct NoopSink;
         impl SinkBackend for NoopSink {
-            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+            fn load(&mut self, _path: &Path, _paused: bool) -> Result<()> {
                 Ok(())
             }
             fn is_paused(&self) -> bool {
@@ -1303,9 +1303,9 @@ mod tests {
         }
         struct ToggleSink(Arc<Mutex<(bool, bool)>>);
         impl SinkBackend for ToggleSink {
-            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+            fn load(&mut self, _path: &Path, paused: bool) -> Result<()> {
                 let mut s = self.0.lock().unwrap();
-                s.0 = false;
+                s.0 = paused;
                 s.1 = false;
                 Ok(())
             }
@@ -1431,12 +1431,14 @@ mod tests {
         }
         struct Speaker(Arc<Mutex<Heard>>);
         impl SinkBackend for Speaker {
-            fn load_and_play(&mut self, path: &Path) -> Result<()> {
+            fn load(&mut self, path: &Path, paused: bool) -> Result<()> {
                 let track = std::fs::read_to_string(path)?;
                 let mut heard = self.0.lock().unwrap();
-                heard.started.push(track.clone());
+                if !paused {
+                    heard.started.push(track.clone());
+                }
                 heard.track = track;
-                heard.paused = false;
+                heard.paused = paused;
                 Ok(())
             }
             fn is_paused(&self) -> bool {

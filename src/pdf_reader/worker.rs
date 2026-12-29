@@ -746,6 +746,16 @@ fn is_pdf_delimiter(b: u8) -> bool {
     )
 }
 
+fn pdf_word_end(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b)
+}
+
+fn pdf_keyword(bytes: &[u8], at: usize, word: &[u8]) -> bool {
+    bytes[at..].starts_with(word)
+        && (at == 0 || pdf_word_end(bytes[at - 1]))
+        && bytes.get(at + word.len()).is_none_or(|&b| pdf_word_end(b))
+}
+
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -928,11 +938,7 @@ fn find_indirect_object_end(buf: &[u8]) -> Option<usize> {
         if idx >= buf.len() {
             return None;
         }
-        if buf[idx..].starts_with(b"endobj")
-            && buf
-                .get(idx + b"endobj".len())
-                .is_none_or(|&b| b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b))
-        {
+        if pdf_keyword(buf, idx, b"endobj") {
             return Some(idx + b"endobj".len());
         }
         let next = skip_pdf_value(buf, idx);
@@ -1262,54 +1268,60 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
     let mut candidates = std::collections::HashMap::new();
     let mut unnamed = None;
     for (_, buf) in windows {
-        let mut at = 0;
+        let mut pos = 0;
         let mut header = None;
-        loop {
-            let next = extract_xmp_packet(&buf[at..], max_len);
-            let start = next.map_or(buf.len(), |(n, _)| at + n);
-            let mut pos = at;
-            while pos < start {
-                let bytes = &buf[..start];
-                match bytes[pos] {
-                    b'(' => {
-                        pos = skip_pdf_literal_string(bytes, pos);
-                        continue;
+        let mut in_stream = false;
+        let mut scan = XmpScan::default();
+        while pos < buf.len() {
+            if buf[pos] == b'<'
+                && let Some(packet) = scan.at(buf, pos, max_len)
+            {
+                if let Some(id) = header {
+                    candidates.insert(id, Some(packet));
+                } else {
+                    if unnamed.is_some_and(|old| old != packet) {
+                        return None;
                     }
-                    b'%' => {
-                        pos = skip_pdf_ws_and_comments(bytes, pos);
-                        continue;
-                    }
-                    b'e' if bytes[pos..].starts_with(b"endobj") => {
-                        header = None;
-                        pos += 6;
-                        continue;
-                    }
-                    b'o' if bytes[pos..].starts_with(b"obj") => {}
-                    _ => {
-                        pos += 1;
-                        continue;
-                    }
+                    unnamed = Some(packet);
                 }
-                if let Some(id) = object_header(buf, pos) {
-                    if let Some(old) = candidates.get_mut(&id) {
-                        *old = None;
-                    }
-                    header = Some(id);
-                }
-                pos += 3;
+                pos += packet.len();
+                continue;
             }
-            let Some((_, packet)) = next else {
-                break;
-            };
-            if let Some(id) = header {
-                candidates.insert(id, Some(packet));
-            } else {
-                if unnamed.is_some_and(|old| old != packet) {
-                    return None;
+            if in_stream {
+                if buf[pos] == b'e' && pdf_keyword(buf, pos, b"endstream") {
+                    in_stream = false;
+                    pos += b"endstream".len();
+                } else {
+                    pos += 1;
                 }
-                unnamed = Some(packet);
+                continue;
             }
-            at = start + packet.len();
+            match buf[pos] {
+                b'(' => pos = skip_pdf_literal_string(buf, pos),
+                b'%' => pos = skip_pdf_ws_and_comments(buf, pos),
+                b'/' => {
+                    pos += 1;
+                    pos += buf[pos..].iter().take_while(|&&b| !pdf_word_end(b)).count();
+                }
+                b'e' if pdf_keyword(buf, pos, b"endobj") => {
+                    header = None;
+                    pos += b"endobj".len();
+                }
+                b's' if pdf_keyword(buf, pos, b"stream") => {
+                    in_stream = true;
+                    pos += b"stream".len();
+                }
+                b'o' if pdf_keyword(buf, pos, b"obj") => {
+                    if let Some(id) = object_header(buf, pos) {
+                        if let Some(old) = candidates.get_mut(&id) {
+                            *old = None;
+                        }
+                        header = Some(id);
+                    }
+                    pos += b"obj".len();
+                }
+                _ => pos += 1,
+            }
         }
     }
     let mut agreed = unnamed;
@@ -1326,12 +1338,6 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
 /// Read the number and generation immediately before an obj token.
 fn object_header(buf: &[u8], pos: usize) -> Option<(u32, u16)> {
     let space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0 | 12);
-    if buf
-        .get(pos + 3)
-        .is_some_and(|&b| !space(b) && !is_pdf_delimiter(b))
-    {
-        return None;
-    }
     let mut end = pos;
     let mut previous = || {
         let old = end;
@@ -1357,37 +1363,51 @@ fn object_header(buf: &[u8], pos: usize) -> Option<(u32, u16)> {
 
 /// The first packet and where it starts.
 fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<(usize, &str)> {
-    let tags: [(&[u8], &[u8]); 2] = [
-        (b"<x:xmpmeta", b"</x:xmpmeta>"),
-        (b"<rdf:RDF", b"</rdf:RDF>"),
-    ];
-    let mut scanned = [0; 2];
-    let mut invalid_until = [0; 2];
+    let mut scan = XmpScan::default();
     for (start, &byte) in haystack.iter().enumerate() {
-        if byte != b'<' {
-            continue;
-        }
-        for (i, (open, close)) in tags.iter().enumerate() {
-            if start < invalid_until[i] || !haystack[start..].starts_with(open) {
-                continue;
-            }
-            let stop = haystack.len().min(start + max_len);
-            let from = start.max(scanned[i]);
-            if let Some(n) = find_bytes(&haystack[from..stop], close) {
-                scanned[i] = from + n;
-                let end = from + n + close.len();
-                match std::str::from_utf8(&haystack[start..end]) {
-                    Ok(packet) => return Some((start, packet)),
-                    // Every opening before this bad byte has the same bad prefix.
-                    Err(error) => invalid_until[i] = start + error.valid_up_to() + 1,
-                }
-            } else {
-                // A later packet may end just beyond this one's limit.
-                scanned[i] = stop.saturating_sub(close.len() - 1);
-            }
+        if byte == b'<'
+            && let Some(packet) = scan.at(haystack, start, max_len)
+        {
+            return Some((start, packet));
         }
     }
     None
+}
+
+/// Closing tags and invalid bytes already seen in this read window.
+#[derive(Default)]
+struct XmpScan {
+    scanned: [usize; 2],
+    invalid_until: [usize; 2],
+}
+
+impl XmpScan {
+    fn at<'a>(&mut self, bytes: &'a [u8], start: usize, max_len: usize) -> Option<&'a str> {
+        const TAGS: [(&[u8], &[u8]); 2] = [
+            (b"<x:xmpmeta", b"</x:xmpmeta>"),
+            (b"<rdf:RDF", b"</rdf:RDF>"),
+        ];
+        for (i, (open, close)) in TAGS.into_iter().enumerate() {
+            if start < self.invalid_until[i] || !bytes[start..].starts_with(open) {
+                continue;
+            }
+            let stop = bytes.len().min(start.saturating_add(max_len));
+            let from = start.max(self.scanned[i]);
+            if let Some(n) = find_bytes(&bytes[from..stop], close) {
+                self.scanned[i] = from + n;
+                let end = from + n + close.len();
+                match std::str::from_utf8(&bytes[start..end]) {
+                    Ok(packet) => return Some(packet),
+                    // Every opening before this bad byte has the same bad prefix.
+                    Err(error) => self.invalid_until[i] = start + error.valid_up_to() + 1,
+                }
+            } else {
+                // A later packet may end just beyond this one's limit.
+                self.scanned[i] = stop.saturating_sub(close.len() - 1);
+            }
+        }
+        None
+    }
 }
 
 #[cfg(test)]
@@ -1407,12 +1427,16 @@ fn r3_app_invalid_xmp() {
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    #[cfg(test)]
-    XMP_SCAN.set(XMP_SCAN.get() + haystack.len());
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    let mut windows = haystack.windows(needle.len());
+    #[cfg(test)]
+    let count = windows.len();
+    let found = windows.position(|w| w == needle);
+    #[cfg(test)]
+    XMP_SCAN.set(XMP_SCAN.get() + found.map_or(count, |i| i + 1));
+    found
 }
 
 fn parse_xmp(xml: &str) -> (XmpMetadata, ShortenedMetadata) {

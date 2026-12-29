@@ -43,8 +43,7 @@ struct Part {
 
 /// A chapter, laid out.
 struct Sheets {
-    /// The scene that was open, and what it said.
-    scene: PathBuf,
+    revision: Revision,
     lines: Vec<String>,
     /// The empty line that has a place of its own.
     empty: Option<usize>,
@@ -54,6 +53,15 @@ struct Sheets {
     places: Places,
     scale: f32,
     parts: Vec<Part>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Revision {
+    scene: PathBuf,
+    words: u64,
+    manuscript: u64,
+    meta: project::ProjectMeta,
+    names: Arc<HashMap<String, String>>,
 }
 
 /// What was typed since the page was laid out: in one line, `out` chars gone
@@ -127,10 +135,11 @@ pub(crate) struct PageView {
     /// How far along Up and Down aim, in points.
     goal: Option<(At, f32)>,
     pub(crate) area: Rect,
+    drawn: bool,
     /// Something to tell the writer.
     says: Option<String>,
     /// The words the last page failed for.
-    failed: Option<(PathBuf, u64)>,
+    failed: Option<Revision>,
     album: Album,
     /// Where in its cell the pointer is, in pixels.
     pub(crate) in_cell: Option<(u16, u16)>,
@@ -272,9 +281,9 @@ impl PageView {
                 Told::Laid(turn, laid) => self.laid(turn, laid),
                 Told::Unreadable(turn, why) => {
                     if let Some((_, sheets)) = self.asked.take_if(|a| a.0 == turn) {
-                        self.failed = Some((sheets.scene, hash_of(&sheets.lines)));
+                        self.failed = Some(sheets.revision);
+                        self.says = Some(format!("the page can't be laid out: {why}"));
                     }
-                    self.says = Some(format!("the page can't be laid out: {why}"));
                 }
                 Told::Drawn(turn, drawn) => self.drawn(turn, drawn),
                 Told::Gone(why) => {
@@ -282,7 +291,7 @@ impl PageView {
                     // next change.
                     let waited = self.asked.take().or(self.coming.take());
                     let about = waited.as_ref().map(|w| &w.1).or(self.shown.as_ref());
-                    self.failed = about.map(|s| (s.scene.clone(), hash_of(&s.lines)));
+                    self.failed = about.map(|s| s.revision.clone());
                     self.drawing = false;
                     self.says = Some(format!("{why} · your words are safe"));
                 }
@@ -433,9 +442,19 @@ impl App {
     /// Is the page what the keys and the pointer are for?
     pub(crate) fn on_page(&self) -> bool {
         self.page_view.on
-            && self.page_view.shown.is_some()
+            && self.page_view.drawn
             && !self.page_view.area.is_empty()
             && self.views.active == Pane::Primary
+    }
+
+    fn page_revision(&self, open: usize) -> Revision {
+        Revision {
+            scene: self.project.nodes[open].path.clone(),
+            words: hash_of(&self.editor.lines),
+            manuscript: leaf::layout_revision(&self.project, open),
+            meta: self.project.meta.clone(),
+            names: Arc::clone(&self.editor.names),
+        }
     }
 
     /// Ask for the page of what the scene says now, unless it is asked for.
@@ -446,7 +465,6 @@ impl App {
         let line = self.editor.cy;
         let empty = self.editor.lines.get(line);
         let empty = empty.is_some_and(|l| l.trim().is_empty()).then_some(line);
-        let path = &self.project.nodes[open].path;
         let view = &self.page_view;
         let newest = (view.asked.as_ref().map(|a| &a.1))
             .or(view.coming.as_ref().map(|c| &c.1))
@@ -456,21 +474,17 @@ impl App {
             .and_then(|s| s.pages.first())
             .map_or(612.0, |p| p.width);
         let scale = (((room / wide).min(LARGEST) * 50.0).floor() / 50.0).max(0.3);
+        if view.asked.is_some() || view.coming.is_some() {
+            return;
+        }
+        let revision = self.page_revision(open);
         let same = newest.is_some_and(|s| {
-            s.scene == *path
-                && s.lines == self.editor.lines
+            s.revision == revision
                 && (empty.is_none() || s.empty == empty)
                 && (s.pages.is_empty() || s.scale == scale)
         });
         // One at a time: the next is for what the scene says then.
-        if (same && view.press.is_some())
-            || view.asked.is_some()
-            || view.coming.is_some()
-            || view
-                .failed
-                .as_ref()
-                .is_some_and(|(scene, hash)| scene == path && *hash == hash_of(&self.editor.lines))
-        {
+        if (same && view.press.is_some()) || view.failed.as_ref() == Some(&revision) {
             return;
         }
         let names = Arc::clone(&self.editor.names);
@@ -508,7 +522,7 @@ impl App {
         let typewriter = chapter.typewriter;
         let typst = chapter.typst.clone();
         let sheets = Sheets {
-            scene: path.clone(),
+            revision,
             lines: self.editor.lines.clone(),
             empty,
             scenes: (chapter.scenes.iter())
@@ -556,13 +570,14 @@ impl App {
     fn page_is_ours(&self) -> bool {
         let path = self.open.map(|i| &self.project.nodes[i].path);
         let shown = self.page_view.shown.as_ref();
-        shown.is_some_and(|s| Some(&s.scene) == path)
+        shown.is_some_and(|s| Some(&s.revision.scene) == path)
     }
 
     /// Does the page show exactly what the scene says?
     pub(crate) fn page_is_new(&self) -> bool {
-        let shown = self.page_view.shown.as_ref();
-        self.page_is_ours() && shown.is_some_and(|s| s.lines == self.editor.lines)
+        self.open
+            .zip(self.page_view.shown.as_ref())
+            .is_some_and(|(open, shown)| shown.revision == self.page_revision(open))
     }
 
     /// Draw what was typed into the page there is.
@@ -745,6 +760,9 @@ impl App {
             return false;
         }
         self.page_view.goal = None;
+        if !self.page_is_new() {
+            return true;
+        }
         let Some(to) = self.page_place(x, y) else {
             return true;
         };
@@ -761,7 +779,7 @@ impl App {
 
     pub(crate) fn page_wheel(&mut self, x: u16, y: u16, down: bool) -> bool {
         let view = &mut self.page_view;
-        if !view.wanted() || view.shown.is_none() || !hit(view.area, x, y) {
+        if !view.wanted() || !view.drawn || !hit(view.area, x, y) {
             return false;
         }
         view.scroll += if down { 72.0 } else { -72.0 };
@@ -894,6 +912,7 @@ pub(crate) fn draw(
     pictures: &mut FramePictures,
     focused: bool,
 ) -> bool {
+    app.page_view.drawn = false;
     app.page_view.area = area;
     app.page_view.hear();
     app.page_asks(area);
@@ -938,6 +957,7 @@ pub(crate) fn draw(
             Rect::new(area.x, area.bottom(), area.width, 1),
         );
     }
+    app.page_view.drawn = !area.is_empty();
     let scroll = app.page_view.scroll;
     let corner = (
         i32::from(area.x) * CELL.0 as i32,

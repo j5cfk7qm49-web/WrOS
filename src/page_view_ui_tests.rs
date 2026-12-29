@@ -452,7 +452,8 @@ fn r4_app_page_reacts_to_changes_outside_the_open_scene() {
             _ => None,
         })
         .unwrap();
-    tell.send(Told::Unreadable(turn, "Bad page input".into())).unwrap();
+    tell.send(Told::Unreadable(turn, "Bad page input".into()))
+        .unwrap();
     l.draw();
     assert!(l.d.shows("last good page"));
     let scene = &l.d.app.project.nodes[l.d.app.open.unwrap()].path;
@@ -477,7 +478,9 @@ fn r4_app_page_click_ignores_old_source_positions() {
     let (x, y, high) = l.caret().unwrap();
     let (asks, _asked) = std::sync::mpsc::channel();
     let (_tell, told) = std::sync::mpsc::channel();
-    l.d.app.page_view.press_is(crate::page_worker::Press::with(asks, told));
+    l.d.app
+        .page_view
+        .press_is(crate::page_worker::Press::with(asks, told));
     l.d.app.editor.place(0, 0);
     l.d.key(KeyCode::Enter);
     l.draw();

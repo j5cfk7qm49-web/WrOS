@@ -9,6 +9,7 @@ use crate::clean::{self, Cell, Kind as Thing, Line};
 use crate::footnotes::{analyze_footnotes, normalize};
 use crate::pictures;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 /// How much of a line is under its letters, in ems.
 const FEET: f64 = 0.3;
@@ -64,6 +65,32 @@ pub struct Open<'a> {
     pub scene: usize,
     pub lines: &'a [String],
     pub line: usize,
+}
+
+/// The saved text and arrangement the page depends on, including the earlier
+/// manuscript scenes that affect its chapter, page and figure numbers.
+pub fn layout_revision(p: &Project, open: usize) -> u64 {
+    let mut revision = std::collections::hash_map::DefaultHasher::new();
+    p.roots.hash(&mut revision);
+    p.nodes[open].path.hash(&mut revision);
+    for (index, node) in p.nodes.iter().enumerate().filter(|(_, n)| n.in_manuscript) {
+        index.hash(&mut revision);
+        node.path.hash(&mut revision);
+        node.title.hash(&mut revision);
+        node.children.hash(&mut revision);
+        std::mem::discriminant(&node.kind).hash(&mut revision);
+        node.compile.hash(&mut revision);
+        if node.kind == Kind::Scene {
+            // Saved nodes already carry a fingerprint. Unsaved text in
+            // another editor has no matching file yet.
+            if let Some(seen) = node.seen.filter(|_| !node.dirty) {
+                (seen.len, seen.hash).hash(&mut revision);
+            } else {
+                node.body.hash(&mut revision);
+            }
+        }
+    }
+    revision.finish()
 }
 
 /// The chapter the open scene is in, as it will print. `held` finds the picture

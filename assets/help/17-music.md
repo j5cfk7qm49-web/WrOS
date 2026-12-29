@@ -38,6 +38,7 @@ With the clearing on music:
 
 - `[` and `]` previous and next track.
 - `Space` plays and pauses. If a track has ended and the next one is still loading, press it to stop playback.
+- If you pause while the next track is downloading, it stays silent when it arrives.
 - `r` repeat, `s` shuffle, `+` and `-` volume.
 - `↑` `↓` choose a row, `Enter` does it.
 - `←` `→` go back to the Pomodoro or the Visualizer.

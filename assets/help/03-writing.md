@@ -78,6 +78,8 @@ In `Ctrl-K` these are **Give the chapter the whole screen** and **Keep the outli
 
 While the page catches up, some letters or the cursor may wait for the next drawing. Tables and formulas still open in Source. If drawing stops, WrOS tries the layout again. If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
 
+Clicks and drags wait for the current page. If an inline spelling box shows the text instead, select in the text as usual.
+
 ## The source
 
 *View › Writing view › Source of this scene* shows the scene as Typst, the language that makes the printed page. `_italics_`, `*bold*` and `= A heading` look different there, but it is the same text: what you change in it changes on the page, and `Ctrl-Z` takes it back. Italics, headings, notes and the names of commands have colours of their own. Pasting replaces the selected words.
