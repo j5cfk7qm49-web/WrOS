@@ -82,11 +82,22 @@ def check_reader_guidance():
 
     check('F1' in topic('01-getting-started').split('Any other key')[0], 'welcome help key missing')
     check('the same pages' not in topic('05-notes-and-tks'), 'footnotes promise identical pages')
-    history = topic('11-history-and-recovery').split('WrOS-History')[-1]
-    check('sync' in history[:400].lower() and 'off' in history[:400], 'missing Drive cleanup exception')
+    history = topic('11-history-and-recovery')
+    drive = history.partition('**If project sync is off**')[2].split('**Stays:**')[0]
+    check('turn sync back on' in drive.lower(), 'missing deferred Drive cleanup')
+    safe_copy = history.partition('If `.grimoire/recovery/`')[2].split('If the power goes')[0]
+    away = history.partition("## When the project's folder goes away")[2].split('## The Trash')[0]
+    check('copy your words' in safe_copy and 'copy your words' in away, 'missing recovery copy failure guidance')
+    goals = topic('13-sprints-and-targets')
+    clear_date = goals.partition('Clearing **Done by**')[2].split('##')[0]
+    check('last saved daily target' in clear_date, 'missing saved target when clearing the date')
+    check('**Today**:' in goals and '**This week**:' in goals, 'daily aim applied to weekly count')
     music = topic('17-music').partition('Settings › Music')[2]
     check('F7' in music[:250] and 'Plex' in music[:250], 'missing server player shortcut')
-    check('LibreOffice' in topic('18-compile').split('## PDF')[-1], 'PDF fallback missing')
+    compile_help = topic('18-compile')
+    check('LibreOffice' in compile_help.split('## PDF')[-1], 'PDF fallback missing')
+    check('changed PDF' in compile_help[:500], 'missing guidance on where WrOS keeps a changed PDF')
+    check('copy the first export out of' in compile_help, 'missing way to keep both MLA exports')
     paperback = topic('19-paperback-and-epub')
     check('PDF is set in Libertinus Serif' not in paperback, 'fixed fallback font')
     check('LibreOffice' in paperback and 'Typst is missing' in paperback,
@@ -102,8 +113,17 @@ def check_reader_guidance():
         check(all(detail in sync for detail in ('shared version', 'different paragraphs',
                                                 'automatically', 'unsaved')),
               f'{path} omits when Drive changes merge or wait')
-    sessions = topic('21-writing-sessions').split('`b` brings')[-1]
+    restore = topic('20-sync-and-conflicts')
+    check('512 MiB' in restore and 'twice the size of your notes' in restore, 'wrong room for restoring notes')
+    check('folder WrOS reports' in restore and 'wait for the downloads to finish' in restore,
+          'missing last steps before renaming restored Commonplace')
+    history_scope = topic('21-writing-sessions')
+    check('whole `typst/` folder' in history_scope, 'timeline help omits writer files in the copies folder')
+    sessions = history_scope.split('`b` brings')[-1]
     check('created' in sessions[:190], 'missing session restore limit')
+    menus = topic('27-the-menu')
+    check('complete copy of projects in the new format' in menus, 'menu help omits the complete-copy format limit')
+    check('keep project sync on until Drive confirms' in menus, 'menu help omits the Drive cleanup condition')
     check('Super+1 to Super+4 or **Open a view**' not in topic('41-the-graphical-desk'), 'unavailable desk menu')
     for path in ('assets/help/41-the-graphical-desk.md',
                  'docs/superpowers/specs/2026-12-24-rc37-sway-desk-design.md'):

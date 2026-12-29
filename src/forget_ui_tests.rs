@@ -141,6 +141,46 @@ fn nothing_is_forgotten_while_words_wait_for_a_decision() {
 
 #[cfg(unix)]
 #[test]
+fn r5_forget_with_sync_off_waits_for_drive_confirmation() {
+    if !shelf_home_exact(
+        "ui_tests::forget_ui_tests::r5_forget_with_sync_off_waits_for_drive_confirmation",
+    ) {
+        return;
+    }
+    let mut d = talkative("forget-sync-off");
+    let root = d.app.project.root.clone();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("wros-sync");
+    let log = dir.path().join("asked");
+    fs::write(
+        &script,
+        format!(
+            "import sys\nopen({log:?}, 'w').write(sys.stdin.read())\nprint('{{\"ok\": true, \"data\": {{\"cleared\": true}}}}')\n"
+        ),
+    )
+    .unwrap();
+    d.app.deck.shell.backup.sync.script = Some(script);
+    d.app.deck.shell.backup.status.google_connected = true;
+
+    crate::book_file::forget(&root, false).unwrap();
+    assert!(!d.app.sync_enabled());
+    d.app.tick_forget();
+    assert!(!log.exists());
+    assert!(forget::drive_has_the_past(&root), "Drive never answered");
+
+    fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
+    until(&mut d, "the Drive reply after enabling sync", |_| {
+        !forget::drive_has_the_past(&root)
+    });
+    assert!(
+        fs::read_to_string(log)
+            .unwrap()
+            .contains(r#""op":"forget""#)
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn google_drive_is_cleared_once_it_answers() {
     let mut d = talkative("forget-drive");
     let root = d.app.project.root.clone();
