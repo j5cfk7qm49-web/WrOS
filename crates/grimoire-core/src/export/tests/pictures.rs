@@ -213,7 +213,7 @@ fn r5_text_markdown_shows_pictures_after_unfinished_fences() {
         let md = String::from_utf8(made(&out, "md")).unwrap();
         fs::remove_dir_all(&d).unwrap();
         assert!(Parser::new(&md).any(|event| matches!(
-            event, Event::Start(Tag::Image { dest_url, .. }) if dest_url == "../pictures/mill.png"
+            event, Event::Start(Tag::Image { dest_url, .. }) if dest_url.as_ref() == "../pictures/mill.png"
         )), "{md}");
     }
 }
