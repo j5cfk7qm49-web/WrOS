@@ -18832,6 +18832,11 @@ fn r5_quit_with_the_project_away_still_saves_an_outline_draft() {
     }
     use crate::app::outline::DeskView::Outline;
     let mut d = review_desk();
+    let library = tempfile::tempdir().unwrap();
+    d.app.commonplace.set_paths(
+        library.path().join("Commonplace"),
+        library.path().join("cache"),
+    );
     d.app.switch_desk_view(Outline);
     d.key(KeyCode::Char('n'));
     d.typed("The cistern has a second gate.");
