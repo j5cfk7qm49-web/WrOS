@@ -6978,6 +6978,33 @@ mod tests {
         fs::remove_dir_all(&other).unwrap();
     }
 
+    #[test]
+    fn r5_a_note_returns_to_its_section_even_if_the_section_is_gone() {
+        for area in [Area::Notes, Area::Characters, Area::Places, Area::Research] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path();
+            fs::create_dir(Area::Manuscript.path(root)).unwrap();
+            let section = area.path(root);
+            let folder = section.join("Gathered");
+            fs::create_dir_all(&folder).unwrap();
+            let saved = "---\nsynopsis: Make a map\n---\nNames for the river.\n";
+            fs::write(folder.join("River.md"), saved).unwrap();
+            let trashed = trash(root, &folder).unwrap();
+            fs::remove_dir(&section).unwrap();
+
+            let (from_trash, _) = restore_with_note(root, &trashed.join("River.md")).unwrap();
+            assert_eq!(from_trash, section.join("River.md"));
+            assert_eq!(fs::read_to_string(&from_trash).unwrap(), saved);
+            fs::remove_file(&from_trash).unwrap();
+            fs::remove_dir(&section).unwrap();
+
+            let rel = folder.join("River.md");
+            let from_history = bring_back(root, rel.strip_prefix(root).unwrap(), saved).unwrap();
+            assert_eq!(from_history, section.join("River.md"));
+            assert_eq!(fs::read_to_string(&from_history).unwrap(), saved);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn restore_stays_inside_project() {
