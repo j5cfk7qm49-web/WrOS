@@ -196,7 +196,7 @@ impl App {
             self.commonplace.let_go();
         }
         let settled = self.deck.shell.backup.back.settle(notes, &library, empty);
-        let view_error = if empty || matches!(&settled, Ok((_, true))) {
+        let view_error = if empty || settled.as_ref().is_ok_and(|put| put.in_place) {
             self.reopen_commonplace_views()
                 .err()
                 .map(|error| format!(" Commonplace could not reopen. {error}"))
@@ -206,19 +206,26 @@ impl App {
         };
         match settled {
             Err(why) => why + &view_error,
-            Ok((at, there)) => {
+            Ok(put) => {
                 let lacks = lacking(&notes.lacks);
+                let places = match put.missing_places {
+                    0 => String::new(),
+                    1 => " One reading place could not be saved.".into(),
+                    n => format!(" {n} reading places could not be saved."),
+                };
                 let books = if self.deck.shell.backup.back.coming.is_some() {
                     " Its books, PDFs and recordings follow in the background."
                 } else {
                     ""
                 };
-                if there {
-                    format!("Commonplace is back, with every note.{books}{lacks}{view_error}")
-                } else {
-                    let at = crate::books::pretty(&at);
+                if put.in_place {
                     format!(
-                        "Commonplace has notes already, so the one from Google Drive is beside it, in {at}.{books}{lacks}"
+                        "Commonplace is back, with every note.{books}{lacks}{places}{view_error}"
+                    )
+                } else {
+                    let at = crate::books::pretty(&put.at);
+                    format!(
+                        "Commonplace has notes already, so the one from Google Drive is beside it, in {at}.{books}{lacks}{places}"
                     )
                 }
             }

@@ -71,6 +71,13 @@ pub(crate) struct Notes {
     places: Vec<(tempfile::TempPath, PathBuf)>,
 }
 
+#[derive(Debug)]
+pub(crate) struct PlacedNotes {
+    pub at: PathBuf,
+    pub in_place: bool,
+    pub missing_places: usize,
+}
+
 /// What a job came back with.
 #[derive(Debug)]
 pub(crate) enum Got {
@@ -324,14 +331,13 @@ impl BringBack {
         }
     }
 
-    /// Put the notes into their place, or beside it if there are others. True
-    /// if they're in their place.
+    /// Put the notes into their place, or beside it if there are others.
     pub(crate) fn settle(
         &mut self,
         notes: &Notes,
         library: &Path,
         empty: bool,
-    ) -> Result<(PathBuf, bool), String> {
+    ) -> Result<PlacedNotes, String> {
         if self.stop.load(Ordering::Relaxed) {
             return Err(Trouble::Stopped.to_string());
         }
@@ -390,18 +396,19 @@ impl BringBack {
             self.next = None;
         }
         // A reader may have saved a newer place since we checked.
+        let mut missing_places = 0;
         for (file, path) in &notes.places {
             match fs::hard_link(file, path) {
                 Ok(()) => atomic::sync_parent(path),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(e) => {
-                    return Err(format!(
-                        "The notes are back. A reading place could not be saved. {e}"
-                    ));
-                }
+                Err(_) => missing_places += 1,
             }
         }
-        Ok((to, there))
+        Ok(PlacedNotes {
+            at: to,
+            in_place: there,
+            missing_places,
+        })
     }
 
     /// How many books, PDFs and recordings are still on Drive, and their size.
@@ -1243,14 +1250,16 @@ mod tests {
             fs::read_to_string(place).as_deref().ok(),
             Some(r#"{"page":4}"#)
         );
-        assert!(settled.is_ok(), "the library was already installed: {settled:?}");
+        let settled = settled.unwrap();
+        assert_eq!(settled.missing_places, 1);
+        assert!(settled.at.join("store").is_dir());
     }
 
     fn waiting_for_lamps() -> (Laptop, PathBuf) {
         let mut red = laptop(Laptop::commonplace);
         let library = red.library().path;
         let notes = red.notes();
-        let (at, _) = red.back.settle(&notes, &library, false).unwrap();
+        let at = red.back.settle(&notes, &library, false).unwrap().at;
         (red, at)
     }
 
@@ -1290,7 +1299,11 @@ mod tests {
     fn both_restored_libraries_get_their_files_after_restart() {
         let (mut red, first) = waiting_for_lamps();
         let notes = red.notes();
-        let (second, _) = red.back.settle(&notes, &red.library().path, false).unwrap();
+        let second = red
+            .back
+            .settle(&notes, &red.library().path, false)
+            .unwrap()
+            .at;
         drop(notes);
         let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
         assert!(red.back.sums(&first).contains(&sum));
@@ -1338,7 +1351,9 @@ mod tests {
         let notes = red.notes();
         assert_eq!(notes.lacks, Vec::<String>::new());
         let put = red.back.settle(&notes, &library.path, false).unwrap();
-        assert_eq!(put, (library.path.clone(), true));
+        assert_eq!(put.at, library.path);
+        assert!(put.in_place);
+        assert_eq!(put.missing_places, 0);
         drop(notes);
         let all = bodies(&mut red.open(&library.path));
         assert!(all.contains(&"Wren keeps the lamp".to_string()), "{all:?}");
@@ -1370,16 +1385,20 @@ mod tests {
         let mut red = laptop(Laptop::commonplace);
         let library = red.library().path;
         let notes = red.notes();
-        let (at, there) = red.back.settle(&notes, &library, false).unwrap();
-        assert!(!there);
-        assert_eq!(at, red.documents().join("Commonplace from Google Drive"));
+        let put = red.back.settle(&notes, &library, false).unwrap();
+        assert!(!put.in_place);
+        assert_eq!(
+            put.at,
+            red.documents().join("Commonplace from Google Drive")
+        );
         let here = bodies(&mut red.open(&library));
-        assert_eq!(here, bodies(&mut red.open(&at)));
+        assert_eq!(here, bodies(&mut red.open(&put.at)));
         drop(notes);
         // An empty one makes room, and isn't deleted.
         let notes = red.notes();
-        let (at, there) = red.back.settle(&notes, &library, true).unwrap();
-        assert_eq!((at, there), (library, true));
+        let put = red.back.settle(&notes, &library, true).unwrap();
+        assert_eq!(put.at, library);
+        assert!(put.in_place);
         drop(notes);
         let all = [
             "Commonplace",
