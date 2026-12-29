@@ -182,14 +182,23 @@ pub(crate) enum How {
 }
 
 fn read_drive_marker(source: &Path) -> anyhow::Result<Option<serde_json::Value>> {
-    grimoire_core::statefile::read_with_limit(
-        source,
-        Path::new(".wros-sync.json"),
-        2 * 1024 * 1024,
-    )?
-    .map(|bytes| serde_json::from_slice(&bytes))
-    .transpose()
-    .map_err(Into::into)
+    use std::io::{Error, ErrorKind, Read};
+
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let file = match book_copy::open_regular(&source.join(".wros-sync.json")) {
+        Ok(file) => file,
+        Err(e)
+            if e.downcast_ref::<Error>()
+                .is_some_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= LIMIT, "Drive's sync marker is too large.");
+    Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
 fn entries(dir: &Path, drafts: bool, epubs: bool) -> Result<Vec<Entry>, String> {
