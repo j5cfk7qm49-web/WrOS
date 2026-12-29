@@ -2544,7 +2544,10 @@ fn shutdown_waits_for_the_shelved_projects_follow_up() {
     use wros_sys::{PowerAction, Request};
 
     let (mut desk, dir) = sync_after_scan("shutdown-after-scan");
-    assert!(desk.app.open_book(&another_book("shutdown-after-scan-next")));
+    assert!(
+        desk.app
+            .open_book(&another_book("shutdown-after-scan-next"))
+    );
     let calls = record_widget_requests(&mut desk);
     let requested = || {
         calls

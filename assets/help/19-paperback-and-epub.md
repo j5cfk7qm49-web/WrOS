@@ -21,13 +21,15 @@ For phones, tablets and e-readers. It gets a contents page, as Kindle and others
 
 *Ebook details…* (in the export box, in *Settings › Writing › Manuscript* and in `Ctrl-K`) holds what a shop asks about the ebook. Any row can stay empty, and `Esc` saves.
 
+Publication and author settings go into the project timeline if it is on. If Drive sync is on, it picks up the saved settings after a pause.
+
 - **Cover**: type where the picture is. If the picture is outside the project, WrOS copies it in. An existing file keeps its name and its contents. You can also put a `cover.jpg` or a `cover.png` there yourself.
 - **Description**: the words for the back of the book. Paste them from anywhere.
 - **Subjects**, with commas between them, the **series** and the book's number in it. Enter a number or clear the field. If the number is invalid, the form stays open.
 - **Publisher**, **ISBN** (if there's a slip in the digits, the box says so), and the day it's **published**. A year alone is fine.
 - **Rights** and **language**.
 
-The paperback's copyright page takes the rights, the ISBN and the publisher from here too.
+If WrOS makes a copyright page, it takes the rights, ISBN and publisher from here. If you supply your own paperback front matter, add these details to your copyright page yourself.
 
 ## Front and back matter
 

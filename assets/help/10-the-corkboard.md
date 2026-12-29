@@ -4,6 +4,8 @@ A corkboard is how a lot of writers plan: every scene on an index card, pinned u
 
 `b` in the outline (or *Tools › Revision › Corkboard…*, or *Corkboard* in `Ctrl-K`) lays a part out as index cards, chapter by chapter. It has the whole screen, also when your views are side by side. Along the top is which part you're looking at and how much there is of it. If your scenes have a point of view, the names are up there too, each in its own colour.
 
+If the selected name has no cards left on this board, all names light up again. In a short window, the synopsis follows the cursor while you type.
+
 If the card changes while you type, Enter leaves your edit open. Copy down what you want to keep before you press Esc.
 
 On a card:

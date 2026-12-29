@@ -120,6 +120,7 @@ impl App {
             return;
         }
         self.flush();
+        self.editor.end_undo_group();
         let mut source = Source::of(&self.project.nodes[open].path, &self.editor.text());
         let line = same_place(&self.editor.lines, self.editor.cy, typst_text::to_typst);
         source.editor.place(line, 0);
@@ -135,6 +136,7 @@ impl App {
         }
         self.overlay = Overlay::None;
         if let Some(source) = self.source.take() {
+            self.editor.end_undo_group();
             let (lines, at) = (&source.editor.lines, source.editor.cy);
             self.editor
                 .place(same_place(lines, at, typst_text::to_working), 0);

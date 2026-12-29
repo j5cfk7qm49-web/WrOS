@@ -88,10 +88,7 @@ impl App {
                             formats[2] = false;
                             formats[3] = false;
                         }
-                        self.deck.shell.backup.sync.saved(Instant::now());
-                        if let Some(timeline) = &self.timeline {
-                            timeline.record(Entry::Save);
-                        }
+                        self.record_project_file_save();
                         self.msg = "paper details saved".into();
                     }
                     Err(e) => self.msg = format!("{e:#}"),

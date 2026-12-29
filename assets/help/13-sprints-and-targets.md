@@ -9,6 +9,8 @@
 - **Each day**: how many words make a good day. With a date it's worked out for you, and you can still write your own.
 - **Start from**: numbers to begin with, one `←→` or click away. *A novel* is 80,000 words, 1,000 a day. *A short story* is 5,000 words, 500 a day. *A month of drafting* is 50,000 words in thirty days, today the first of them, so 1,667 a day.
 
+Clearing **Done by** leaves your word targets in place and clears the month preset.
+
 `Enter` keeps them, `Esc` leaves them as they were.
 
 The bottom bar shows where you are: the project's words against its goal, and *today*, which is what the project has grown by since midnight. It goes below zero after a day of cutting, and turns to the accent colour once you reach the day's number.

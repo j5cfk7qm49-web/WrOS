@@ -776,6 +776,14 @@ impl Backups {
 }
 
 impl App {
+    /// A project file was saved outside the scene editor.
+    pub(super) fn record_project_file_save(&mut self) {
+        self.deck.shell.backup.sync.saved(Instant::now());
+        if let Some(timeline) = &self.timeline {
+            timeline.record(Entry::Save);
+        }
+    }
+
     pub fn open_backup_form(&mut self, kind: FormKind, snapshot: String) {
         if self.deck.shell.backup.job.is_some() {
             return;
@@ -1175,10 +1183,7 @@ impl App {
                 );
                 match result {
                     Ok(()) => {
-                        self.deck.shell.backup.sync.saved(Instant::now());
-                        if let Some(timeline) = &self.timeline {
-                            timeline.record(Entry::Save);
-                        }
+                        self.record_project_file_save();
                         self.msg = "Merged independent changes to project sources.".into();
                     }
                     Err(e)
@@ -1523,7 +1528,9 @@ mod sync_timing_tests {
         };
         let mut app = crate::app::App::with(project, setup).unwrap();
         grimoire_core::timeline::enable(temp.path()).unwrap();
-        app.timeline = Some(crate::app::timeline::Timeline::start(temp.path().to_owned()));
+        app.timeline = Some(crate::app::timeline::Timeline::start(
+            temp.path().to_owned(),
+        ));
         let file = grimoire_core::project_files::path(
             temp.path(),
             grimoire_core::project_files::FileKind::Settings,

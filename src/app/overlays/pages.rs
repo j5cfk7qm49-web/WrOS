@@ -311,6 +311,7 @@ impl App {
         match novel_toml::save(&self.project.root, &self.project.meta, &now) {
             Ok(()) => {
                 self.project.meta = now;
+                self.record_project_file_save();
                 true
             }
             Err(e) => {

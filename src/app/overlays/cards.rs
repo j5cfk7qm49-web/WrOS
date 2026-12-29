@@ -183,6 +183,7 @@ impl App {
             if let (Some((field, words)), Some(card)) = (kept, card) {
                 let (key, what) = typed_as(field, &card.title);
                 self.write_on(card.idx, key, what, &words);
+                self.cork_light();
             }
             return;
         }
@@ -338,6 +339,7 @@ impl App {
         if let Some(&now) = self.visible.get(self.sel) {
             self.cork_show(now);
         }
+        self.cork_light();
     }
 
     /// Back to the corkboard after something it asked the outline for. It
@@ -826,8 +828,9 @@ fn type_on_card(f: &mut Frame, app: &App, card: Rect, field: CardField, buf: &st
                 .iter()
                 .position(|l| l.to_string().contains(['█', '▏']))
                 .unwrap_or(0);
-            let first = (caret + 1).saturating_sub(SAYS_H);
-            for (i, l) in lines.into_iter().skip(first).take(SAYS_H).enumerate() {
+            let rows = usize::from(inside.height);
+            let first = (caret + 1).saturating_sub(rows);
+            for (i, l) in lines.into_iter().skip(first).take(rows).enumerate() {
                 let at = Rect::new(inside.x + 1, inside.y + i as u16, room, 1);
                 f.render_widget(l.style(ground), at.intersection(inside));
             }

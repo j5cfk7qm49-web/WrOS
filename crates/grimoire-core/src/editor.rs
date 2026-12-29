@@ -305,6 +305,11 @@ impl Editor {
         self.anchor = None;
     }
 
+    /// Keep the next edit separate from the current run of typing.
+    pub fn end_undo_group(&mut self) {
+        self.hist.last = None;
+    }
+
     /// Record the state before an edit, starting a new undo step when this
     /// edit doesn't belong with the last one. A word and the space after it
     /// are one step; a pause, a change from typing to deleting, a new

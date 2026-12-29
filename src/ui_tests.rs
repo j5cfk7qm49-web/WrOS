@@ -77,7 +77,9 @@ fn book(tag: &str, seen: bool) -> PathBuf {
 fn another_book(tag: &str) -> PathBuf {
     own_data();
     scaffold_book(
-        grimoire_core::paths::data_dir().join("test-projects").join(tag),
+        grimoire_core::paths::data_dir()
+            .join("test-projects")
+            .join(tag),
         true,
     )
 }

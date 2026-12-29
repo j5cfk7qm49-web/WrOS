@@ -423,7 +423,7 @@ impl App {
             _ => {
                 let at = PRESETS
                     .iter()
-                    .position(|p| is_preset(p, book, day))
+                    .position(|p| is_preset(p, book, day, by, today))
                     .map(|i| i as isize);
                 let n = PRESETS.len() as isize;
                 let to = match key {
@@ -498,8 +498,21 @@ impl App {
     }
 }
 
-fn is_preset(p: &(&str, usize, usize, Option<i64>), book: &str, day: &str) -> bool {
-    line::figure(book) == Some(p.1) && line::figure(day) == Some(p.2)
+fn is_preset(
+    p: &(&str, usize, usize, Option<i64>),
+    book: &str,
+    day: &str,
+    by: &str,
+    today: NaiveDate,
+) -> bool {
+    line::figure(book) == Some(p.1)
+        && line::figure(day) == Some(p.2)
+        && match p.3 {
+            Some(days) => {
+                days::read_date(by, today) == Some(today + chrono::Duration::days(days - 1))
+            }
+            None => by.trim().is_empty(),
+        }
 }
 
 /// What the date typed so far comes to.
@@ -540,7 +553,10 @@ pub(super) fn draw_goals(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         picked: row == *sel && *fresh,
     };
     let names = PRESETS.map(|p| p.0);
-    let chosen = PRESETS.iter().position(|p| is_preset(p, book, day));
+    let today = chrono::Local::now().date_naive();
+    let chosen = PRESETS
+        .iter()
+        .position(|p| is_preset(p, book, day, by, today));
     let about_date = about_the_date(app, by, book);
     let about_preset = match chosen.map(|i| PRESETS[i]) {
         Some((name, words, a_day, None)) => {

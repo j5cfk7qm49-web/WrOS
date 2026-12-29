@@ -657,9 +657,9 @@ impl Desk {
             }
         }
 
-        if std::mem::take(&mut self.screens_changed)
-            && self.pending_setup.is_none()
+        if self.pending_setup.is_none()
             && self.discovery.is_none()
+            && std::mem::take(&mut self.screens_changed)
             && !self.start_discovery(app, DiscoveryPurpose::Project)
         {
             app.msg = "Could not check the connected screens.".into();
