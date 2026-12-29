@@ -30,7 +30,6 @@ pkgs.testers.runNixOSTest {
   testScript = ''
     ${encryptedDisk.pythonPreamble}
     import base64
-    import re
     import subprocess
 
     PASSWORD = "writer-secret-password"
