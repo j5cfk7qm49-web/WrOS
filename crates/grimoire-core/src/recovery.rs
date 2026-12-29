@@ -1102,24 +1102,31 @@ pub fn adopt_interrupted_saves(p: &Project) -> usize {
             let Ok(text) = fs::read_to_string(&file) else {
                 continue;
             };
-            let kept = match fs::read_to_string(&scene) {
-                _ if text.trim().is_empty() => Ok(false),
-                Ok(saved) if saved == text => Ok(false),
-                Ok(_) => crate::history::snapshot(&p.root, &scene, &text, None).map(|_| true),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    crate::sync::park_in_trash(&p.root, &scene, &text).map(|to| {
-                        project::note_trash_origin(&p.root, &to, &scene);
-                        true
-                    })
+            let kept = if text.trim().is_empty() {
+                Ok(false)
+            } else if let Some(scene) = &scene {
+                match fs::read_to_string(scene) {
+                    Ok(saved) if saved == text => Ok(false),
+                    Ok(_) => crate::history::snapshot(&p.root, scene, &text, None).map(|_| true),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        crate::sync::park_in_trash(&p.root, scene, &text).map(|to| {
+                            project::note_trash_origin(&p.root, &to, scene);
+                            true
+                        })
+                    }
+                    Err(e) => Err(e.into()),
                 }
-                Err(e) => Err(e.into()),
+            } else {
+                // Use the staged file's permissions and give the words no invented origin.
+                crate::sync::park_unidentified_save(&p.root, &file, &text).map(|_| true)
             };
             // The copy has to be on disk, name and all, before this one goes. If that can't be made
             // sure of, the next start tries again.
             if let Ok(kept) = kept
                 && (!kept
-                    || (make_sure(&p.root, &crate::history::dir_for(&p.root, &scene)).is_ok()
-                        && make_sure(&p.root, &project::trash_dir(&p.root)).is_ok()))
+                    || (scene.as_ref().is_none_or(|scene| {
+                        make_sure(&p.root, &crate::history::dir_for(&p.root, scene)).is_ok()
+                    }) && make_sure(&p.root, &project::trash_dir(&p.root)).is_ok()))
             {
                 let _ = fs::remove_file(&file);
                 adopted += usize::from(kept);
@@ -1815,7 +1822,10 @@ mod tests {
         let p = Project::load(d.path()).unwrap();
         assert_eq!(adopt_interrupted_saves(&p), 2);
         assert!(crate::history::versions(d.path(), &a).is_empty());
-        assert_eq!(crate::history::versions(d.path(), &b)[0].text, "B after editing.");
+        assert_eq!(
+            crate::history::versions(d.path(), &b)[0].text,
+            "B after editing."
+        );
         let trash = project::trash_dir(d.path());
         assert!(fs::read_dir(&trash).unwrap().flatten().any(|item| {
             fs::read_to_string(item.path()).is_ok_and(|t| t == "Words with no known scene.")

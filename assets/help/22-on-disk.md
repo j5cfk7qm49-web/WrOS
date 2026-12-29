@@ -57,7 +57,7 @@ The lines between `---` at the top of a scene:
 - `target`: the scene's word target.
 - `compile: false`: keep it in the outline but out of exports.
 
-A note can have `aliases` too. WrOS only changes the one field it means to, so Obsidian and anything else can keep fields of their own there. A synopsis that runs over several lines is fine, and so is a remark of yours after a `#`. If a scene opens with a line of `---` and ordinary words follow, they are part of the scene, not fields.
+A note can have `aliases` too. WrOS only changes the one field it means to, so Obsidian and anything else can keep fields of their own there. Aliases like `24` stay text. A synopsis that runs over several lines is fine, and so is a remark of yours after a `#`. Remarks between aliases stay when you change the list. If a scene opens with a line of `---` and ordinary words follow, they are part of the scene, not fields.
 
 ## project.toml
 

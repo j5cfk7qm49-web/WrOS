@@ -407,21 +407,7 @@ fn heading_lines(body: &str) -> impl Iterator<Item = (usize, String)> + '_ {
     })
 }
 fn heading(line: &str) -> Option<String> {
-    let trimmed = line.trim_start_matches(' ');
-    if line.len() - trimmed.len() > 3 || trimmed.starts_with('\t') {
-        return None;
-    }
-    let n = trimmed.chars().take_while(|&c| c == '#').count();
-    if !(1..=6).contains(&n) || !matches!(trimmed.chars().nth(n), Some(' ' | '\t')) {
-        return None;
-    }
-    let title = trimmed[n..].trim_matches([' ', '\t']);
-    let without_hashes = title.trim_end_matches('#');
-    let title = if without_hashes.ends_with([' ', '\t']) {
-        without_hashes.trim_end_matches([' ', '\t'])
-    } else {
-        title
-    };
+    let (_, title) = crate::prose::atx_heading(line)?;
     (!title.is_empty()).then(|| title.to_string())
 }
 pub fn resolve(body: &str, anchor: Option<&Anchor>) -> Resolution {

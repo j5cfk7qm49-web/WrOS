@@ -106,6 +106,32 @@ struct Entry<'a> {
     at: Range<usize>,
 }
 
+impl Entry<'_> {
+    /// Comments interleaved with a value belong to the writer. A hash at
+    /// the content indentation of a block scalar is instead part of its text.
+    fn comments(&self) -> String {
+        let indent = |s: &str| s.len() - s.trim_start_matches(' ').len();
+        let block = is_block_sign(self.value).then(|| {
+            self.value
+                .bytes()
+                .find(|b| matches!(b, b'1'..=b'9'))
+                .map(|b| usize::from(b - b'0'))
+                .or_else(|| {
+                    self.under
+                        .lines()
+                        .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                        .map(indent)
+                })
+                .unwrap_or(1)
+                .max(1)
+        });
+        self.under
+            .split_inclusive('\n')
+            .filter(|l| l.trim_start().starts_with('#') && block.is_none_or(|b| indent(l) < b))
+            .collect()
+    }
+}
+
 /// The first entry for `key`. Blank lines and remarks after it aren't part of
 /// it.
 fn entry<'a>(front: &'a str, key: &str) -> Option<Entry<'a>> {
@@ -332,7 +358,18 @@ pub fn set(front: Option<&str>, key: &str, value: &str) -> String {
 /// empty list takes the key out.
 pub fn set_list(front: Option<&str>, key: &str, items: &[String]) -> String {
     let items = items.iter().map(|i| one_line(i)).filter(|i| !i.is_empty());
-    let mut lines: Vec<String> = items.map(|i| format!("  - {}", written(&i))).collect();
+    let mut lines: Vec<String> = items
+        .map(|i| {
+            let lower = i.to_ascii_lowercase();
+            let implicit = matches!(
+                lower.as_str(),
+                "~" | "null" | "true" | "false" | ".inf" | ".nan"
+            ) || i.starts_with(|c: char| c.is_ascii_digit() || c == '+')
+                || i.strip_prefix('.')
+                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+            format!("  - {}", if implicit { quoted(&i) } else { written(&i) })
+        })
+        .collect();
     if !lines.is_empty() {
         lines.insert(0, format!("{key}:"));
     }
@@ -357,8 +394,20 @@ pub(crate) fn title_entry(raw: &str) -> Option<&str> {
 /// `raw` with its `title:` entry back as [`title_entry`] gave it.
 pub(crate) fn with_title_entry(raw: &str, was: &str) -> Option<String> {
     in_file(raw, |front| {
-        let now = entry(front, "title")?.at;
-        Some([&front[..now.start], was, &front[now.end..]].concat())
+        let now = entry(front, "title")?;
+        let mut rest = &front[now.at.end..];
+        let comments = entry(was, "title")?.comments();
+        let inside = now.comments();
+        let saved = comments.strip_prefix(&inside).unwrap_or(&comments);
+        if let Some(after) = rest.strip_prefix(saved) {
+            rest = after;
+        }
+        let extra = if comments.starts_with(&inside) {
+            ""
+        } else {
+            &inside
+        };
+        Some([&front[..now.at.start], was, extra, rest].concat())
     })
 }
 
@@ -384,7 +433,13 @@ fn put(front: &str, key: &str, lines: &[String]) -> String {
         new.push_str(eol);
     }
     match old {
-        Some(old) => [&front[..old.at.start], &new, &front[old.at.end..]].concat(),
+        Some(old) => [
+            &front[..old.at.start],
+            &new,
+            &old.comments(),
+            &front[old.at.end..],
+        ]
+        .concat(),
         None if front.is_empty() || front.ends_with('\n') => format!("{front}{new}"),
         None => format!("{front}{eol}{new}"),
     }
@@ -409,7 +464,9 @@ fn r5_replacing_metadata_keeps_standalone_comments() {
 #[cfg(test)]
 #[test]
 fn r5_aliases_are_written_as_yaml_strings() {
-    let items = ["null", "True", "24", "0x12", "2.0", "1e3", ".inf", "~", "Fog"];
+    let items = [
+        "null", "True", "24", "0x12", "2.0", "1e3", ".inf", "~", "Fog",
+    ];
     let front = set_list(None, "aliases", &items.map(String::from));
     assert_eq!(
         front,

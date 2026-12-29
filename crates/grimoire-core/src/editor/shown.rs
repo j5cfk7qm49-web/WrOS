@@ -52,9 +52,19 @@ impl Editor {
         let mut at = 0;
         loop {
             // A fence is one block, wherever in it the cursor is.
-            let end = clean::fence_end(&self.lines, at).unwrap_or(at);
+            let fence = clean::fence_end(&self.lines, at);
+            let end = fence.unwrap_or(at);
             if end >= self.cy {
                 at = end;
+                if fence.is_none() {
+                    while at + 1 < self.lines.len() {
+                        let next = self.at(at + 1);
+                        if next.source || !next.scan.is_continued() {
+                            break;
+                        }
+                        at += 1;
+                    }
+                }
                 break;
             }
             at = end + 1;

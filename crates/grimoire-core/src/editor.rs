@@ -731,15 +731,20 @@ impl Editor {
     /// without changing selection.
     pub fn word_at_cursor(&self) -> Option<(usize, usize, usize)> {
         let chars: Vec<char> = self.lines.get(self.cy)?.chars().collect();
-        let mut start = self.cx.min(chars.len());
-        while start > 0 && letters::in_word(&chars, start - 1) {
+        let (start, end) = Self::word_span(&chars, self.cx)?;
+        Some((self.cy, start, end))
+    }
+
+    fn word_span(chars: &[char], at: usize) -> Option<(usize, usize)> {
+        let mut start = at.min(chars.len());
+        while start > 0 && letters::in_word(chars, start - 1) {
             start -= 1;
         }
-        let mut end = self.cx.min(chars.len());
-        while end < chars.len() && letters::in_word(&chars, end) {
+        let mut end = at.min(chars.len());
+        while end < chars.len() && letters::in_word(chars, end) {
             end += 1;
         }
-        (end > start).then_some((self.cy, start, end))
+        (end > start).then_some((start, end))
     }
 
     /// Put `mark` on both sides of the selection (or the word at the cursor),
@@ -1260,7 +1265,14 @@ impl Editor {
 
     /// Select the word at the cursor (a double click); true if there was one.
     pub fn select_word(&mut self) -> bool {
-        match self.word_at_cursor() {
+        let word = if self.clean {
+            let face = self.face(self.cy);
+            Self::word_span(&face.letters(), face.slot(self.cx))
+                .map(|(a, b)| (self.cy, face.place(a), face.place(b)))
+        } else {
+            self.word_at_cursor()
+        };
+        match word {
             Some((line, a, b)) => {
                 self.select((line, a), (line, b));
                 true
@@ -1288,10 +1300,13 @@ impl Editor {
     pub fn end(&mut self, rows: &[VisRow]) {
         let (r, _) = self.cursor_vis(rows);
         self.go_to(rows, r, usize::MAX);
-        let start = rows[r].start;
+        let start = rows[r].start.max(self.line_start(self.cy));
         let chars = self.line_chars(self.cy);
-        if self.wraps_on(rows, r) && chars[start..self.cx].iter().any(|c| *c != ' ') {
-            while chars[self.cx - 1] == ' ' {
+        if self.wraps_on(rows, r)
+            && start < self.cx
+            && chars[start..self.cx].iter().any(|c| *c != ' ')
+        {
+            while self.cx > start && chars[self.cx - 1] == ' ' {
                 self.cx -= 1;
             }
         }

@@ -71,6 +71,7 @@ fn change(
     let parent = target.parent().context("that has no folder to sit in")?;
     let folder = path.is_dir();
     let root = book_root(parent);
+    let turn = project::outline_lock(root.as_deref().unwrap_or(parent))?;
     let mut done = Renamed {
         from: path.to_path_buf(),
         to: target.to_path_buf(),
@@ -84,7 +85,7 @@ fn change(
         Some(root) if !folder => links_by_name(root, path, target, &title, ordinary)?,
         _ => LinkNames::new(),
     };
-    let (mut moved, left_behind) = put_there(path, target, folder)?;
+    let (mut moved, left_behind) = put_there(path, target, folder, &turn)?;
     done.left_behind = left_behind;
     let own = as_they_were
         .iter()
@@ -181,7 +182,12 @@ fn put_title(
 type Moves = (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>);
 
 /// The file under its new name, and its conflict copies with it.
-fn put_there(path: &Path, target: &Path, folder: bool) -> Result<Moves> {
+fn put_there(
+    path: &Path,
+    target: &Path,
+    folder: bool,
+    turn: &project::OutlineTurn,
+) -> Result<Moves> {
     if target == path {
         return Ok(Moves::default());
     }
@@ -205,7 +211,7 @@ fn put_there(path: &Path, target: &Path, folder: bool) -> Result<Moves> {
     // A USB stick on Linux says yes to a change of capitals alone and keeps
     // the old ones: it takes them by way of another name.
     if names::listed(path) && !names::listed(target) {
-        project::rename_all(&[(path.to_path_buf(), target.to_path_buf())])?;
+        project::rename_in_turn(&[(path.to_path_buf(), target.to_path_buf())], turn)?;
     }
     let mut moved = vec![(path.to_path_buf(), target.to_path_buf())];
     let mut left_behind = Vec::new();

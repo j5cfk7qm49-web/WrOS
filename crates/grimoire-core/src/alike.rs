@@ -27,7 +27,7 @@ pub fn same_scene(a: &str, b: &str) -> bool {
 /// are left out: a template gives every scene the same ones.
 fn shared(a: &str, b: &str) -> usize {
     let letters = |t: &str| {
-        let lines = t.lines().filter(|l| !l.starts_with('#'));
+        let lines = t.lines().filter(|l| crate::prose::atx_heading(l).is_none());
         let all = lines.flat_map(str::chars).filter(|c| !c.is_whitespace());
         all.collect::<Vec<char>>()
     };
@@ -92,8 +92,14 @@ mod tests {
                 &format!("{template}The attic.")
             ));
         }
-        assert!(same_scene("#marked prose stays here.", "#marked prose stays here."));
-        assert!(same_scene("    ## Code stays here.", "    ## Code stays here."));
+        assert!(same_scene(
+            "#marked prose stays here.",
+            "#marked prose stays here."
+        ));
+        assert!(same_scene(
+            "    ## Code stays here.",
+            "    ## Code stays here."
+        ));
     }
 
     #[test]

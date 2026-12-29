@@ -12,6 +12,8 @@ The title of every note in the notebook is a **name**: as you write, names appea
 
 `aliases: [Kae, the Ferryman]`
 
+A link can use a name that ends in `.md`, like `[[README.md]]`. When that name fits two notes, the link needs the folder or a different name to tell them apart.
+
 ## Opening a name's note
 
 Put the cursor on a name and press `Ctrl-O` (*Open the note for the name under the cursor*, in `Ctrl-K`). Its note opens **beside** the scene, with **Appears in**: every scene that mentions it.

@@ -3772,6 +3772,9 @@ pub fn settle_compared(
     seen: Option<Fingerprint>,
     copy_seen: Option<Fingerprint>,
 ) -> Result<Settled> {
+    let turn = (how == Settle::KeepBoth)
+        .then(|| outline_lock(root))
+        .transpose()?;
     let of = sync::copy_of_path(copy)
         .context("it's a scene of its own now, not a version of another one")?;
     let dir = copy.parent().context("it has no folder")?;
@@ -3825,6 +3828,7 @@ pub fn settle_compared(
             }
         }
         Settle::KeepBoth => {
+            let turn = turn.as_ref().context("the outline is not ready")?;
             let label = format!("{} copy", of.source.name());
             let stem = crate::names::stem(&label);
             // A very long name has to leave room for what's added.
@@ -3835,13 +3839,13 @@ pub fn settle_compared(
                 Some((_, _, rest)) => {
                     let rest = rest.strip_suffix(".md").unwrap_or(&rest);
                     let name = format!("{}-{stem}.md", short(rest));
-                    let moved = moving::place_after(root, copy, &original, name)?;
+                    let moved = moving::place_after(root, copy, &original, name, turn)?;
                     (moved.renames, moved.target)
                 }
                 None => {
                     let to = dir.join(format!("{}-{stem}.md", short(&of.original)));
                     let renames = with_copies(&[(copy.to_path_buf(), to.clone())]);
-                    apply_moves(root, &renames, true)?;
+                    apply_moves_in_turn(root, &renames, true, turn)?;
                     (renames, to)
                 }
             };
@@ -3872,6 +3876,19 @@ pub(crate) fn front_title(raw: &str) -> Option<String> {
 /// destination is taken. `links` rewrites `[[links]]` to follow, as a move or
 /// rename did the first time; a trip to or from the trash leaves them alone.
 pub fn apply_moves(root: &Path, renames: &[(PathBuf, PathBuf)], links: bool) -> Result<()> {
+    if renames.is_empty() {
+        return Ok(());
+    }
+    let turn = outline_lock(root)?;
+    apply_moves_in_turn(root, renames, links, &turn)
+}
+
+pub(crate) fn apply_moves_in_turn(
+    root: &Path,
+    renames: &[(PathBuf, PathBuf)],
+    links: bool,
+    turn: &OutlineTurn,
+) -> Result<()> {
     for (from, to) in renames {
         if !from.exists() {
             anyhow::bail!(
@@ -3897,7 +3914,7 @@ pub fn apply_moves(root: &Path, renames: &[(PathBuf, PathBuf)], links: bool) -> 
             anyhow::bail!("{}", clash_message(&name.to_string_lossy(), &other));
         }
     }
-    rename_all(renames)?;
+    rename_in_turn(renames, turn)?;
     if links {
         rewrite_links(root, renames);
     }
@@ -3911,7 +3928,9 @@ const MOVING: &str = ".grimoire-moving-";
 
 /// Hold the book's outline: one window changes it at a time. `None` on a drive
 /// that has no locks, as some network drives don't; the change goes ahead.
-fn outline_lock(root: &Path) -> Result<Option<fs::File>> {
+pub(crate) struct OutlineTurn(Option<fs::File>);
+
+pub(crate) fn outline_lock(root: &Path) -> Result<OutlineTurn> {
     // A project whose only scene is in the trash has nothing but hidden folders in it, and the
     // scene can still come back.
     let own = root.join(".grimoire");
@@ -3938,8 +3957,8 @@ fn outline_lock(root: &Path) -> Result<Option<fs::File>> {
             held
         };
         match held {
-            Ok(()) => return Ok(Some(file)),
-            Err(fs::TryLockError::Error(_)) => return Ok(None),
+            Ok(()) => return Ok(OutlineTurn(Some(file))),
+            Err(fs::TryLockError::Error(_)) => return Ok(OutlineTurn(None)),
             Err(fs::TryLockError::WouldBlock) => {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
@@ -3951,7 +3970,16 @@ fn outline_lock(root: &Path) -> Result<Option<fs::File>> {
 /// Rename in two passes through temporary names, so a swap (or a shift along)
 /// never collides with itself. All or nothing: if any rename fails, the ones
 /// already made are undone, so nothing is left hidden under a temporary name.
-pub(crate) fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
+#[cfg(test)]
+fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let Some(parent) = renames.first().and_then(|(from, _)| from.parent()) else {
+        return Ok(());
+    };
+    let turn = outline_lock(&book_root(parent).unwrap_or_else(|| parent.to_owned()))?;
+    rename_in_turn(renames, &turn)
+}
+
+pub(crate) fn rename_in_turn(renames: &[(PathBuf, PathBuf)], _turn: &OutlineTurn) -> Result<()> {
     let renames = &with_copies(renames);
     let mut seen_from = std::collections::HashSet::new();
     let mut seen_to = std::collections::HashSet::new();
@@ -3971,12 +3999,8 @@ pub(crate) fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     crate::review_notes::MoveGuard::finish(note_move)
 }
 
-/// The two passes of [`rename_all`]. Nothing lands on a file that's in the way.
+/// The two passes of [`rename_in_turn`]. Nothing lands on a file that's in the way.
 fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
-    let Some(parent) = renames.first().and_then(|(from, _)| from.parent()) else {
-        return Ok(());
-    };
-    let _lock = outline_lock(&book_root(parent).unwrap_or_else(|| parent.to_owned()))?;
     let pid = std::process::id();
     // (where it was, where it waits, where it's going)
     let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
@@ -4096,7 +4120,7 @@ pub(crate) fn restore_stranded_at(root: &Path, now: std::time::SystemTime) -> Ve
         let elsewhere = host.is_some_and(|h| h != moving_host());
         // Whoever is in the middle of a move here holds the lock. Only on a
         // drive without locks is there anything left to ask.
-        let under_way = lock.is_none()
+        let under_way = lock.0.is_none()
             && pid
                 .and_then(|p| p.parse::<u32>().ok())
                 .is_some_and(|p| p != std::process::id() && process_alive(p));

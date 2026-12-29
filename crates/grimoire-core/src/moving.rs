@@ -5,8 +5,11 @@
 //! see, and every name that already says the right thing stays as it is.
 
 use crate::manuscript::{Section, section_of};
+#[cfg(test)]
+use crate::project::apply_moves;
 use crate::project::{
-    Area, Kind, Project, allowed_symlink_md, apply_moves, book_root, rewrite_links, with_copies,
+    Area, Kind, OutlineTurn, Project, allowed_symlink_md, apply_moves_in_turn, book_root,
+    outline_lock, rewrite_links, with_copies,
 };
 use crate::{names, sync, titles};
 use anyhow::{Context, Result, bail};
@@ -176,6 +179,12 @@ pub(crate) fn increment_number(number: usize) -> Result<usize> {
 pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
     let section = section_that_holds(root, path)?;
     let parent = path.parent().context("that has no folder")?;
+    // Creating our lock directory must not make an unrecognised folder's links
+    // eligible to move as project entries.
+    if path.is_symlink() && book_root(parent).is_none() {
+        bail!("it isn't in its folder any more");
+    }
+    let turn = outline_lock(root)?;
     let here = tree_entries(parent);
     let at = here
         .iter()
@@ -186,7 +195,7 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
         false => Some(at + 1).filter(|&b| b < here.len()),
     };
     if let Some(beside) = beside {
-        return place(root, path, name_of(path), parent, beside);
+        return place(root, path, name_of(path), parent, beside, &turn);
     }
     let homes = section.map_or_else(Vec::new, |a| {
         let story = (a == Area::Manuscript).then(|| {
@@ -205,8 +214,15 @@ pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
         false => homes.get(i + 1),
     });
     match next {
-        Some(dir) if up => place(root, path, name_of(path), dir, tree_entries(dir).len()),
-        Some(dir) => place(root, path, name_of(path), dir, 0),
+        Some(dir) if up => place(
+            root,
+            path,
+            name_of(path),
+            dir,
+            tree_entries(dir).len(),
+            &turn,
+        ),
+        Some(dir) => place(root, path, name_of(path), dir, 0, &turn),
         None if up => bail!("it's already first"),
         None => bail!("it's already last"),
     }
@@ -348,6 +364,7 @@ pub fn move_to(root: &Path, path: &Path, spot: &Spot) -> Result<Moved> {
     if dir.starts_with(path) || !section.is_some_and(|a| dir.starts_with(a.path(root))) {
         bail!("it can't go there");
     }
+    let turn = outline_lock(root)?;
     let here = tree_entries(dir);
     let place_of = |other: &Path| {
         let mut others = here.iter().filter(|p| *p != path);
@@ -367,7 +384,7 @@ pub fn move_to(root: &Path, path: &Path, spot: &Spot) -> Result<Moved> {
             links: 0,
         });
     }
-    place(root, path, name_of(path), dir, at)
+    place(root, path, name_of(path), dir, at, &turn)
 }
 
 /// Where something in `parent` can go when it leaves at the top or the bottom:
@@ -459,14 +476,20 @@ fn depth(path: &Path) -> usize {
 
 /// Put `path` right after `other`, in the same folder, and call it `name`
 /// behind its number.
-pub(crate) fn place_after(root: &Path, path: &Path, other: &Path, name: String) -> Result<Moved> {
+pub(crate) fn place_after(
+    root: &Path,
+    path: &Path,
+    other: &Path,
+    name: String,
+    turn: &OutlineTurn,
+) -> Result<Moved> {
     let dir = other.parent().context("that has no folder")?;
     let at = tree_entries(dir)
         .iter()
         .position(|p| p == other)
         .context("it isn't in its folder any more")?;
     // Any number will do in front: it gets its own from its place.
-    place(root, path, format!("0-{name}"), dir, at + 1)
+    place(root, path, format!("0-{name}"), dir, at + 1, turn)
 }
 
 /// A number in front of a name, and how many digits it is written with.
@@ -487,7 +510,14 @@ thread_local! {
 
 /// Put `path` into the folder `dir` as `name`, so that `at` others there come
 /// before it.
-fn place(root: &Path, path: &Path, name: String, dir: &Path, at: usize) -> Result<Moved> {
+fn place(
+    root: &Path,
+    path: &Path,
+    name: String,
+    dir: &Path,
+    at: usize,
+    turn: &OutlineTurn,
+) -> Result<Moved> {
     let mut order: Vec<Item> = tree_entries(dir)
         .into_iter()
         .map(|path| Item {
@@ -546,11 +576,11 @@ fn place(root: &Path, path: &Path, name: String, dir: &Path, at: usize) -> Resul
         for (from, _) in &mut renames {
             *from = is.join(from.strip_prefix(was)?);
         }
-        apply_moves(root, &room, false)?;
+        apply_moves_in_turn(root, &room, false, turn)?;
     }
-    if let Err(e) = apply_moves(root, &renames, false) {
+    if let Err(e) = apply_moves_in_turn(root, &renames, false, turn) {
         let back: Vec<_> = room.into_iter().map(|(from, to)| (to, from)).collect();
-        if let Err(back_error) = apply_moves(root, &back, false) {
+        if let Err(back_error) = apply_moves_in_turn(root, &back, false, turn) {
             return Err(e.context(format!("Could not undo the first moves: {back_error:#}")));
         }
         return Err(e);
@@ -648,7 +678,10 @@ mod tests {
                 move_item(root, &two, true)
             }
             .unwrap();
-            assert_eq!(fs::read_to_string(&moved.target).unwrap(), "The second scene.");
+            assert_eq!(
+                fs::read_to_string(&moved.target).unwrap(),
+                "The second scene."
+            );
             assert_eq!(fs::read_to_string(&two).unwrap(), "The first scene.");
             let back: Vec<_> = moved.renames.into_iter().map(|(a, b)| (b, a)).collect();
             apply_moves(root, &back, true).unwrap();

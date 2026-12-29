@@ -600,10 +600,21 @@ fn park_with(
     when: &str,
     after_pick: &dyn Fn(&Path),
 ) -> Result<PathBuf> {
+    park_with_rights(dir, scene, scene, text, when, after_pick)
+}
+
+fn park_with_rights(
+    dir: &Path,
+    scene: &Path,
+    rights_from: &Path,
+    text: &str,
+    when: &str,
+    after_pick: &dyn Fn(&Path),
+) -> Result<PathBuf> {
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     // Stage the full, synced bytes in a private sibling that sync clients ignore.
     let name = scene.file_name().unwrap_or("scene.md".as_ref());
-    let staged = atomic::stage_like(&dir.join(name), text.as_bytes(), scene)?;
+    let staged = atomic::stage_like(&dir.join(name), text.as_bytes(), rights_from)?;
     let parked = publish_parked(dir, scene, when, |copy, first| {
         if first {
             after_pick(copy);
@@ -694,6 +705,19 @@ fn publish_parked(
 /// lost.
 pub fn park_in_trash(root: &Path, scene: &Path, text: &str) -> Result<PathBuf> {
     park(&crate::project::own_dir(root, "trash")?, scene, text)
+}
+
+pub(crate) fn park_unidentified_save(root: &Path, staged: &Path, text: &str) -> Result<PathBuf> {
+    let dir = crate::project::own_dir(root, "trash")?;
+    let when = chrono::Local::now().format(PARKED).to_string();
+    park_with_rights(
+        &dir,
+        Path::new("Interrupted save.md"),
+        staged,
+        text,
+        &when,
+        &|_| {},
+    )
 }
 
 // ── other programs' conflict copies ─────────────────────────────────

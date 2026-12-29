@@ -50,6 +50,7 @@ On a note in the notebook, `i` sets its **other names**, with commas between (*K
 If the drive can't move a folder without replacing one that's already there, WrOS leaves the folder where it is.
 
 - `K` and `J`, or `Alt-↑` and `Alt-↓`, move the selected scene or folder up and down (*Move up* and *Move down* in `Ctrl-K`). At the ends of a chapter a scene crosses into the next one.
+- If another window is rearranging the same project, let that move finish and try again.
 - You can also **drag** a row with the mouse.
 - On a section heading (Characters, Places…), the same keys change the order of the sections. WrOS leaves unrelated settings untouched and refuses to rewrite an unreadable or unusual `sections` layout.
 - `[[links]]` in your notes follow a scene when it moves. So do its conflict copies, if it has any. If a move would put two items at the same name, WrOS refuses it before changing anything on disk. If a manuscript folder can't be read, exports wait until it can so no chapter is silently left out. A linked folder is never opened, and a linked file that points outside your project is left out.

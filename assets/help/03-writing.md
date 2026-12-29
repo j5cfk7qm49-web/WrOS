@@ -14,7 +14,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 
 ## Selecting, cutting and pasting
 
-- **Drag** with the mouse to select. **Double-click** picks a word, and a third click picks the paragraph.
+- **Drag** with the mouse to select. **Double-click** picks the whole word you see, even if only part of it is italic or bold. A third click picks the paragraph.
 - In page view, a raised letter stays on the same row when you click or move up and down.
 - In page view, if a word wraps, End stops before the last letter on the row so you stay on that row.
 - Hold `Shift` with the arrows, `Home`, `End`, `PgUp` or `PgDn` to select as you go.
@@ -51,7 +51,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 ## Pictures
 
-*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`. If WrOS finds damaged picture data in a PNG, it asks for another copy.
+*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in, including any lines joined by `Shift-Enter`. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`. If WrOS finds damaged picture data in a PNG, it asks for another copy.
 
 If the file goes missing, the words stay and an export tells you which picture it needs. A picture whose file was cut short, say by a copy that stopped halfway, isn't taken: copy it again first. WrOS also checks that the file has picture data.
 

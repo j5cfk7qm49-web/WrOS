@@ -603,6 +603,26 @@ pub(crate) fn heading(line: &str) -> Option<(u8, &str)> {
     Some((level as u8, text))
 }
 
+/// A Markdown heading with at most three spaces before its opening marks.
+pub(crate) fn atx_heading(line: &str) -> Option<(u8, &str)> {
+    let t = line.trim_start_matches(' ');
+    if line.len() - t.len() > 3 {
+        return None;
+    }
+    let level = t.bytes().take_while(|&b| b == b'#').count();
+    if !(1..=6).contains(&level) || !matches!(t.as_bytes().get(level), None | Some(b' ' | b'\t')) {
+        return None;
+    }
+    let text = t[level..].trim_matches([' ', '\t']);
+    let open = text.trim_end_matches('#');
+    let text = if open.is_empty() || open.ends_with([' ', '\t']) {
+        open.trim_end()
+    } else {
+        text
+    };
+    Some((level as u8, text))
+}
+
 /// A line that only says "here the scene ends": `#` (how a manuscript does
 /// it), `***`, `* * *`, `---`, `~`, `§`, `⁂` and the like. A few on a line are
 /// always a break; one dash alone could be the start of a list or of a line

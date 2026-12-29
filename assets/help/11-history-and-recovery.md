@@ -50,7 +50,7 @@ Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keys
 
 If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and skips writing or removing copies there. Your words are kept on this computer instead.
 
-If the power goes in the middle of a save, WrOS looks for what was left behind when you next open the project. It goes into that scene's history, or into the Trash if the scene is gone.
+If the power goes in the middle of a save, WrOS looks for what was left behind when you next open the project. It goes into that scene's history. If the scene is gone or WrOS can't tell which one it was, the words go into the Trash.
 
 ## When the project's folder goes away
 

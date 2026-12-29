@@ -219,13 +219,16 @@ pub fn link_name(p: &Project, target: &str) -> String {
 }
 
 pub(crate) fn matches_link(entry: &Entry, target: &str) -> bool {
-    let target = target.strip_suffix(".md").unwrap_or(target);
+    let stem = target.strip_suffix(".md").unwrap_or(target);
     if target.contains('/') {
-        return entry.note.with_extension("").ends_with(target);
+        return entry.note.with_extension("").ends_with(stem);
     }
-    entry.note.file_stem().is_some_and(|stem| stem == target)
-        || entry.title == target
-        || entry.names.iter().any(|name| name == target)
+    // Older links can add an extension to a title or alias. Keep those working
+    // while treating the literal name as another match for the uniqueness check.
+    let named = |name: &str| name == target || name == stem;
+    named(&entry.title)
+        || entry.names.iter().any(|name| named(name))
+        || entry.note.file_stem().is_some_and(|name| name == stem)
 }
 
 /// One scene that mentions a note.
@@ -349,7 +352,10 @@ mod tests {
 
     #[test]
     fn r5_a_link_matches_an_alias_with_a_filename_extension() {
-        let notes = [entry("Reference", &["README.md"]), entry("APPENDIX.md", &[])];
+        let notes = [
+            entry("Reference", &["README.md"]),
+            entry("APPENDIX.md", &[]),
+        ];
         for (target, expected) in [("README.md", Some(0)), ("APPENDIX.md", Some(1))] {
             let link = format!("[[{target}]]");
             assert_eq!(link_at(&link, 3, &notes), expected);

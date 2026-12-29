@@ -53,14 +53,23 @@ pub fn temp_path(path: &Path) -> PathBuf {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "file".into());
-    let mut end = name.len().min(NAME_KEPT);
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    let name = &name[..end];
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".~lock.{name}.{}.{n}.tmp", std::process::id()))
+    let pid = std::process::id();
+    // In old names the cut could fall three bytes short, inside a letter.
+    // Use a tag for that whole range and keep even the longest name at 143 bytes.
+    if name.len() >= NAME_KEPT - 3 {
+        let start = crate::names::cut(&name, NAME_KEPT - 18);
+        let kind = if name.ends_with(".md") { 's' } else { 'f' };
+        let hash = stage_name_hash(&name);
+        path.with_file_name(format!(".~lock.{start}.{pid}.{n}~{kind}{hash:016x}.tmp"))
+    } else {
+        path.with_file_name(format!(".~lock.{name}.{pid}.{n}.tmp"))
+    }
+}
+
+fn stage_name_hash(name: &str) -> u64 {
+    crate::sync::Fingerprint::of_bytes(name.as_bytes()).hash
 }
 
 /// Is this one of Grimoire's temporary siblings (from this or an earlier
@@ -74,14 +83,40 @@ pub fn is_temp(path: &Path) -> bool {
         || (name.starts_with('.') && name.ends_with(".saving"))
 }
 
-/// The scene a temporary sibling was for, and the process that was saving it. `None` for any other
-/// file. A long name is cut in the sibling's own ([`NAME_KEPT`]): then it's the one scene in the
-/// folder that starts that way, or a name of its own when that can't be told. What's left of it can
-/// end in `.md`, or have `.md.` and more numbers in it, and look like the whole name of another.
-pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
+/// The interrupted save's original scene, if identified, and the saving process.
+/// An old shortened name is not proof of identity, even when one match survives.
+pub(crate) fn staged_scene(path: &Path) -> Option<(Option<PathBuf>, u32)> {
     let name = path.file_name()?.to_str()?;
     let rest = name.strip_prefix(".~lock.")?.strip_suffix(".tmp")?;
     let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some((before, hash)) = rest.rsplit_once("~s")
+        && hash.len() == 16
+        && let Ok(hash) = u64::from_str_radix(hash, 16)
+    {
+        let (before, count) = before.rsplit_once('.')?;
+        let (start, pid) = before.rsplit_once('.')?;
+        if !number(count) || !number(pid) {
+            return None;
+        }
+        let mut scene = None;
+        if let Ok(entries) = fs::read_dir(path.parent()?) {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    scene = None;
+                    break;
+                };
+                let name = entry.file_name();
+                if name.to_str().is_some_and(|n| {
+                    n.starts_with(start) && n.ends_with(".md") && stage_name_hash(n) == hash
+                }) && scene.replace(entry.path()).is_some()
+                {
+                    scene = None;
+                    break;
+                }
+            }
+        }
+        return Some((scene, pid.parse().ok()?));
+    }
     // Up to three bytes short, where a letter didn't fit whole.
     let cut = NAME_KEPT - 3..=NAME_KEPT;
     if let Some(at) = rest.rfind(".md.") {
@@ -95,7 +130,7 @@ pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
         };
         if whole && tail.split('.').all(number) {
             let pid = tail.split('.').next()?.parse().ok()?;
-            return (scene != ".md").then(|| (path.with_file_name(scene), pid));
+            return (scene != ".md").then(|| (Some(path.with_file_name(scene)), pid));
         }
     }
     let (rest, count) = rest.rsplit_once('.')?;
@@ -103,21 +138,7 @@ pub(crate) fn staged_scene(path: &Path) -> Option<(PathBuf, u32)> {
     if !number(count) || !number(pid) || !cut.contains(&start.len()) {
         return None;
     }
-    let mut scenes = fs::read_dir(path.parent()?)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            let name = p.file_name().and_then(|n| n.to_str());
-            name.is_some_and(|n| n.starts_with(start) && n.ends_with(".md"))
-        });
-    let scene = match (scenes.next(), scenes.next()) {
-        (Some(only), None) => only,
-        (None, _) if start.ends_with(".md") => path.with_file_name(start),
-        _ => path.with_file_name(format!("{start}.md")),
-    };
-    Some((scene, pid.parse().ok()?))
+    Some((None, pid.parse().ok()?))
 }
 
 /// The file itself when `path` is a link to it. A writer who keeps a scene
@@ -1866,23 +1887,24 @@ mod tests {
         let scene = d.join("01-Low-Tide.md");
         assert_eq!(
             staged_scene(&temp_path(&scene)),
-            Some((scene, std::process::id()))
+            Some((Some(scene), std::process::id()))
         );
         // As earlier versions named it.
         assert_eq!(
             staged_scene(&d.join(".~lock.01-Low-Tide.md.42.tmp")),
-            Some((d.join("01-Low-Tide.md"), 42))
+            Some((Some(d.join("01-Low-Tide.md")), 42))
         );
         assert_eq!(staged_scene(&d.join(".~lock.project.toml.42.0.tmp")), None);
         let long = d.join(format!("02-{}-One.md", "é".repeat(60)));
         let tmp = temp_path(&long);
-        // With no scene to go by, it's still a scene's, and never another one's.
-        let (unknown, _) = staged_scene(&tmp).unwrap();
-        assert!(!unknown.exists());
+        assert_eq!(staged_scene(&tmp), Some((None, std::process::id())));
         fs::write(&long, "words").unwrap();
-        assert_eq!(staged_scene(&tmp), Some((long.clone(), std::process::id())));
+        assert_eq!(
+            staged_scene(&tmp),
+            Some((Some(long.clone()), std::process::id()))
+        );
         fs::write(d.join(format!("02-{}-Two.md", "é".repeat(60))), "words").unwrap();
-        assert_eq!(staged_scene(&tmp).unwrap().0, unknown);
+        assert_eq!(staged_scene(&tmp).unwrap().0, Some(long));
     }
 
     /// A long name is cut in its hidden copy's, and what's left can look like
@@ -1896,15 +1918,15 @@ mod tests {
             let long = d.path().join(format!("{start}.{}.md", "1".repeat(20)));
             fs::write(&long, "words").unwrap();
             let tmp = temp_path(&long);
-            assert_eq!(staged_scene(&tmp), Some((long, pid)), "{letters}");
+            assert_eq!(staged_scene(&tmp), Some((Some(long), pid)), "{letters}");
         }
-        // One of a hundred letters isn't cut, whether the scene is there or not.
+        // A tagged one of a hundred bytes only belongs to a matching scene.
         let d = tempfile::tempdir().unwrap();
         let scene = d.path().join(format!("{}.md", "a".repeat(97)));
         let tmp = temp_path(&scene);
-        assert_eq!(staged_scene(&tmp), Some((scene.clone(), pid)));
+        assert_eq!(staged_scene(&tmp), Some((None, pid)));
         fs::write(&scene, "words").unwrap();
-        assert_eq!(staged_scene(&tmp), Some((scene, pid)));
+        assert_eq!(staged_scene(&tmp), Some((Some(scene), pid)));
     }
 }
 
