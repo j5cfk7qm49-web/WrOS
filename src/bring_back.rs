@@ -1264,6 +1264,42 @@ mod tests {
     }
 
     #[test]
+    fn media_does_not_follow_a_replacement_commonplace() {
+        for during_download in [false, true] {
+            let (mut red, at) = waiting_for_lamps();
+            let moved = at.with_extension("old");
+            let (script, mut env) = red.drive();
+            if during_download {
+                let fixture = fs::read_to_string(&script).unwrap();
+                let get = "elif request['op'] == 'copy-get':\n";
+                let move_notes = "    library = Path(os.environ['TEST_LIBRARY'])\n    library.rename(library.with_suffix('.old'))\n    (library / 'store').mkdir(parents=True)\n";
+                assert!(fixture.contains(get));
+                fs::write(&script, fixture.replace(get, &format!("{get}{move_notes}"))).unwrap();
+                env.push(("TEST_LIBRARY", at.clone()));
+            } else {
+                fs::rename(&at, &moved).unwrap();
+                fs::create_dir_all(at.join("store")).unwrap();
+            }
+
+            red.back.tick_media(script, env);
+            let result = red.wait();
+            assert!(at.join("store").is_dir());
+            assert!(moved.join("store").is_dir());
+            let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+            assert!(
+                !at.join("files").join(&sum).exists(),
+                "wrote into another library"
+            );
+            assert!(!moved.join("files").join(sum).exists());
+            assert!(
+                matches!(result, Some(Err(why)) if why.contains("folder for these downloads has changed"))
+            );
+            red.back = BringBack::new(&red.dir.path().join("state"));
+            assert_eq!(red.back.still_there(), None);
+        }
+    }
+
+    #[test]
     fn an_unreadable_store_keeps_its_downloads_after_restart() {
         let (mut red, at) = waiting_for_lamps();
         let store = at.join("store");

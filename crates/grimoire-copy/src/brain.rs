@@ -457,6 +457,24 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn shelving_rejects_a_link_in_place_of_the_media_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let library = dir.path().join("Library");
+        let other = dir.path().join("Other");
+        fs::create_dir(&library).unwrap();
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&other, library.join("files")).unwrap();
+        let got = dir.path().join("got");
+        fs::write(&got, "pages about lamps").unwrap();
+        let sum = Mark::of(&got).unwrap().sha256;
+
+        let result = shelve(&got, &sum, &library);
+        assert!(!other.join(&sum).exists(), "wrote outside the library");
+        assert!(result.is_err());
+    }
+
+    #[test]
     fn an_empty_brain_has_nothing_to_copy() {
         let desk = Desk {
             dir: tempfile::tempdir().unwrap(),
