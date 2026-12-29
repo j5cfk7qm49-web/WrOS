@@ -292,7 +292,17 @@ fn a_scene_put_in_another_chapters_copy_takes_no_other_ones_place() {
     let mut store = Store::create(&root).unwrap();
     let before = own(&root);
     let copy = fs::read_to_string(root.join(STORM)).unwrap();
-    let copy = format!("{copy}\n\n{}\n", first_scene(&root));
+    let scene = first_scene(&root);
+
+    // The collision suffix sorts before the existing file. Appending would move the scene.
+    fs::write(root.join(STORM), format!("{copy}\n\n{scene}\n")).unwrap();
+    let edited = store.edited_copies().unwrap();
+    assert!(store.take_copy(&edited[0], guarded).is_err());
+    assert_eq!(own(&root), before);
+    assert_eq!(store.edited_copies().unwrap(), edited);
+
+    let first = copy.find("#scene(").unwrap();
+    let copy = format!("{}{scene}\n\n{}", &copy[..first], &copy[first..]);
     fs::write(root.join(STORM), copy).unwrap();
     let edited = store.edited_copies().unwrap();
     store.take_copy(&edited[0], guarded).unwrap();
@@ -1245,8 +1255,18 @@ fn r5_parking_a_copy_leaves_an_occupied_name_alone() {
 #[test]
 fn r5_edited_copies_follow_their_text_across_a_rename_and_reopen() {
     for (before, after, old_copy, old_word) in [
-        ("notes/ideas/Later.md", "notes/ideas/Soon.md", "typst/notes/ideas/Later.typ", "ship"),
-        ("manuscript/01-Part/01-Harbour", "manuscript/01-Part/01-Cove", HARBOUR, "Nobody"),
+        (
+            "notes/ideas/Later.md",
+            "notes/ideas/Soon.md",
+            "typst/notes/ideas/Later.typ",
+            "ship",
+        ),
+        (
+            "manuscript/01-Part/01-Harbour",
+            "manuscript/01-Part/01-Cove",
+            HARBOUR,
+            "Nobody",
+        ),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let root = project(dir.path());
@@ -1259,15 +1279,33 @@ fn r5_edited_copies_follow_their_text_across_a_rename_and_reopen() {
 
         fs::rename(root.join(before), root.join(after)).unwrap();
         store.take_in(true).unwrap();
+        if before.starts_with("notes/") {
+            fs::write(root.join(before), "A different note.\n").unwrap();
+            store.take_in(true).unwrap();
+        }
         drop(store);
         let mut store = Store::open(&root).unwrap();
-        assert_eq!(store.edited_copies().unwrap(), [original.clone()]);
+        assert_eq!(
+            store.edited_copies().unwrap(),
+            std::slice::from_ref(&original)
+        );
 
         store.take_copy(&original, guarded).unwrap();
         assert!(store.edited_copies().unwrap().is_empty());
         assert!(own(&root).iter().any(|(at, text)| {
             at.starts_with(after) && String::from_utf8_lossy(text).contains("Something new")
         }));
+        if before.starts_with("notes/") {
+            assert_eq!(
+                fs::read_to_string(root.join(before)).unwrap(),
+                "A different note.\n"
+            );
+            assert!(
+                fs::read_to_string(root.join(old_copy))
+                    .unwrap()
+                    .contains("A different note.")
+            );
+        }
     }
 }
 
@@ -1278,7 +1316,11 @@ fn r5_inserting_a_scene_cannot_change_its_position_on_disk() {
     let mut store = Store::create(&root).unwrap();
     let typst = fs::read_to_string(root.join(HARBOUR)).unwrap();
     let second = typst.match_indices("#scene(").nth(1).unwrap().0;
-    let edited = format!("{}#scene(\"NewScene01\")\n\nAnother light.\n\n{}", &typst[..second], &typst[second..]);
+    let edited = format!(
+        "{}#scene(\"NewScene01\")\n\nAnother light.\n\n{}",
+        &typst[..second],
+        &typst[second..]
+    );
     fs::write(root.join(HARBOUR), edited).unwrap();
     let edit = store.edited_copies().unwrap().remove(0);
     let before = store.book.state();
@@ -1287,7 +1329,12 @@ fn r5_inserting_a_scene_cannot_change_its_position_on_disk() {
         assert_eq!(store.edited_copies().unwrap(), [edit]);
     } else {
         let disk = Reader::default().read(&root).unwrap();
-        let scene = &disk.folders.iter().find(|f| f.place.ends_with("01-Harbour")).unwrap().scenes[1];
+        let scene = &disk
+            .folders
+            .iter()
+            .find(|f| f.place.ends_with("01-Harbour"))
+            .unwrap()
+            .scenes[1];
         assert!(scene.raw().contains("Another light."));
     }
 }
@@ -1330,15 +1377,20 @@ fn r5_recovery_refuses_a_parent_swapped_for_a_link() {
     let stopped = b"Stopped before the next save.";
     fs::write(&alternate, stopped).unwrap();
     let writing = book_file(&root, WRITING);
-    let note = Writing::from([(WREN.into(), [Some(mark_of(&original)), Some(mark_of(stopped))])]);
+    let note = Writing::from([(
+        WREN.into(),
+        [Some(mark_of(&original)), Some(mark_of(stopped))],
+    )]);
     fs::write(&writing, serde_json::to_vec(&note).unwrap()).unwrap();
 
     let parked = dir.path().join("original");
     let target = outside.path().to_path_buf();
-    BEFORE_SETTLE.with(|change| change.set(Some(Box::new(move || {
-        fs::rename(&chapter, parked).unwrap();
-        std::os::unix::fs::symlink(target, chapter).unwrap();
-    }))));
+    BEFORE_SETTLE.with(|change| {
+        change.set(Some(Box::new(move || {
+            fs::rename(&chapter, parked).unwrap();
+            std::os::unix::fs::symlink(target, chapter).unwrap();
+        })))
+    });
 
     assert!(Store::open(&root).is_err());
     assert!(writing.is_file());

@@ -498,7 +498,10 @@ fn r5_a_failed_cleanup_keeps_the_record_and_blocks_retry() {
     let mut staging = None;
     let result = convert(&old, &stop, &mut |step| {
         if step == Step::Building {
-            let tmp = list().unwrap().1[0].hidden.clone().unwrap();
+            let pending = list().unwrap().1.remove(0);
+            let tmp = pending.hidden.unwrap();
+            let token = pending.token.unwrap();
+            fs::remove_file(tmp.join(format!("{MARKER}-{token}"))).unwrap();
             fs::set_permissions(&tmp, fs::Permissions::from_mode(0o500)).unwrap();
             staging = Some(tmp);
             stop.store(true, Ordering::Relaxed);
@@ -524,11 +527,14 @@ fn r5_a_missing_book_file_is_not_a_legacy_conversion() {
     let old = project(dir.path());
     drop(Store::create(&old).unwrap());
     fs::remove_dir_all(old.join(crate::store::DIR)).unwrap();
+    fs::remove_dir_all(old.join(COPIES)).unwrap();
+    fs::create_dir(old.join(COPIES)).unwrap();
+    fs::write(old.join(COPIES).join("wros.typ"), crate::store::HELPERS).unwrap();
     assert!(had_one(&old));
     assert!(!is_old(&old));
 
     let result = go(&old).unwrap_err().to_string();
-    assert!(result.contains("book file"), "{result}");
+    assert!(result.contains("project file"), "{result}");
     assert!(!has_moved(&old));
     assert_eq!(beside(&old), ["The Lamp"]);
 }

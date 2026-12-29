@@ -898,12 +898,16 @@ fn r5_concurrent_first_copies_use_the_one_retained_device() {
     let gate = std::sync::Barrier::new(16);
     let ids = std::thread::scope(|scope| {
         let work: Vec<_> = (0..16)
-            .map(|_| scope.spawn(|| {
-                gate.wait();
-                Device::here(data.path(), "Desk").unwrap()
-            }))
+            .map(|_| {
+                scope.spawn(|| {
+                    gate.wait();
+                    Device::here(data.path(), "Desk").unwrap()
+                })
+            })
             .collect();
-        work.into_iter().map(|worker| worker.join().unwrap()).collect::<Vec<_>>()
+        work.into_iter()
+            .map(|worker| worker.join().unwrap())
+            .collect::<Vec<_>>()
     });
     let saved = Device::existing(data.path()).unwrap();
     assert!(ids.iter().all(|id| id == &saved));
