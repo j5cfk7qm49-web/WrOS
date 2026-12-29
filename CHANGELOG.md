@@ -131,6 +131,7 @@
   - Pause and Next answer at once while a track from Jellyfin or Plex is still downloading.
   - Reading aloud no longer runs a whole page of Chinese or Japanese together as one sentence, or
     stops at the initials in *J. R. Finch*.
+  - When WrOS can't read the latest details in a PDF, it leaves them blank instead of showing old ones.
   - `grimoire export --pdf` fails when no PDF was made.
 
   If you go back to rc36, it doesn't know about words kept while a project was away. They wait on

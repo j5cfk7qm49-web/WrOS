@@ -64,6 +64,7 @@ The page shows how your words look and hides the signs that make them so. To see
 ## Headings while you type
 
 A heading is bold while you type. *Settings › Writing › Editor › Headings while typing* can make large headings twice the size, in *big letters* or in *the book's font*. Press it again for the next one. Small headings stay as they are. **Change how headings look while typing** in `Ctrl-K` does the same. The text console keeps headings bold and on one row, even when you switch projects.
+If the desk can't draw big letters, it spaces the heading out. Accents and joined emoji stay together.
 
 ## The outline, or the chapter alone
 

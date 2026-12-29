@@ -52,12 +52,26 @@ pub fn sentences(lines: &[String], name: impl Fn(&str) -> String) -> Vec<Sentenc
                 }
                 links_left = false;
             }
-            if let Some(end) = sentence_end(&chars, start, i) {
-                push(&mut out, line, &chars, start, end, &name);
-                start = end;
-                i = end;
-            } else {
-                i += 1;
+            let spoken_digit = |at: usize| {
+                if links_left && chars[at..].starts_with(&['[', '[']) {
+                    if let Some(end) = link_end(&chars, at) {
+                        let raw: String = chars[at..end].iter().collect();
+                        let spoken = grimoire_core::prose::without_links(&raw, &name);
+                        return spoken
+                            .chars()
+                            .find(|c| !c.is_whitespace() && !matches!(c, '*' | '_' | '#'))
+                            .is_some_and(|c| decimal_digit(&c));
+                    }
+                    links_left = false;
+                }
+                chars.get(at).is_some_and(decimal_digit)
+            };
+            match sentence_end(&chars, start, i, spoken_digit) {
+                Ok(end) => {
+                    push(&mut out, line, &chars, start, end, &name);
+                    (start, i) = (end, end);
+                }
+                Err(next) => i = next,
             }
         }
         push(&mut out, line, &chars, start, chars.len(), &name);
@@ -104,9 +118,31 @@ thread_local! {
     static SIGN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Where the sentence from `start` ends, when the sign at `i` ends it: after
-/// all its signs, and the quotes and brackets that close with it.
-fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
+fn decimal_digit(c: &char) -> bool {
+    // Zeroes of the Unicode 16 decimal digit sets. This excludes fractions and superscripts.
+    const ZEROES: &[u32] = &[
+        0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+        0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+        0xff10, 0x104a0, 0x10d30, 0x10d40, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450,
+        0x114d0, 0x11650, 0x116c0, 0x116d0, 0x116da, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50,
+        0x11d50, 0x11da0, 0x11f50, 0x16130, 0x16a60, 0x16ac0, 0x16b50, 0x16d70, 0x1ccf0, 0x1d7ce,
+        0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
+    ];
+    let code = u32::from(*c);
+    ZEROES
+        .partition_point(|&zero| zero <= code)
+        .checked_sub(1)
+        .is_some_and(|at| code - ZEROES[at] < 10)
+}
+
+/// The end of this sentence, or the next place to check for a boundary.
+fn sentence_end(
+    chars: &[char],
+    start: usize,
+    i: usize,
+    spoken_digit: impl FnOnce(usize) -> bool,
+) -> Result<usize, usize> {
     let sign = |c: &char| matches!(c, '.' | '!' | '?' | '…' | '\u{964}' | '؟' | '۔');
     // Pages in Chinese and Japanese have no spaces to wait for.
     let wide = |c: &char| matches!(c, '。' | '！' | '？' | '．' | '｡');
@@ -118,11 +154,14 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
     };
     let c = chars[i];
     if !sign(&c) && !wide(&c) {
-        return None;
+        return Err(i + 1);
     }
-    let digit = |c: &char| c.is_ascii_digit() || matches!(c, '０'..='９');
-    if c == '．' && i > 0 && digit(&chars[i - 1]) && chars.get(i + 1).is_some_and(digit) {
-        return None;
+    if c == '．'
+        && i > 0
+        && decimal_digit(&chars[i - 1])
+        && chars.get(i + 1).is_some_and(decimal_digit)
+    {
+        return Err(i + 1);
     }
     let run = |from: usize, of: &dyn Fn(&char) -> bool| {
         from + chars[from..].iter().take_while(|c| of(c)).count()
@@ -134,15 +173,15 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
     });
     let end = run(signs, &closing);
     if end < chars.len() && !chars[end].is_whitespace() && !chars[i..signs].iter().any(wide) {
-        return None;
+        return Err(signs);
     }
     // French has a space before the mark that closes: « Oui. »
     let gap = run(end, &|c| c.is_whitespace());
     if gap > end && matches!(chars.get(gap), Some('»' | '›')) {
-        return Some(run(gap + 1, &closing));
+        return Ok(run(gap + 1, &closing));
     }
     if c != '.' {
-        return Some(end);
+        return Ok(end);
     }
     let from = chars[start..i]
         .iter()
@@ -153,10 +192,7 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
     let word = word.trim_start_matches(opening);
     let small = word.to_lowercase();
     // `No. 7` is a number, and `No. Never.` is an answer.
-    let number = small == "no"
-        && chars
-            .get(run(gap, &|c| matches!(c, '*' | '_')))
-            .is_some_and(digit);
+    let number = small == "no" && spoken_digit(run(gap, &|c| matches!(c, '*' | '_' | '#')));
     // The initials of J. R. Finch, but not the end of `It was I.`
     let previous = chars[start..from]
         .split(|c| c.is_whitespace())
@@ -168,7 +204,11 @@ fn sentence_end(chars: &[char], start: usize, i: usize) -> Option<usize> {
         && word
             .split('.')
             .all(|w| w.chars().count() == 1 && w.chars().all(char::is_uppercase));
-    (!number && !initials && !ABBREVIATIONS.contains(&small.as_str())).then_some(end)
+    if number || initials || ABBREVIATIONS.contains(&small.as_str()) {
+        Err(i + 1)
+    } else {
+        Ok(end)
+    }
 }
 
 /// A voice to read with.
@@ -932,7 +972,7 @@ mod tests {
             "[[rooms/seven]]",
         ] {
             let raw = format!("Room No. {link} is ready.");
-            let sentences = sentences(&[raw.clone()], named);
+            let sentences = sentences(std::slice::from_ref(&raw), named);
             assert_eq!(sentences.len(), 1, "{sentences:?}");
             assert_eq!(sentences[0].end, raw.chars().count());
         }

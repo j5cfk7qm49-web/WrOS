@@ -55,7 +55,7 @@ even offline. WrOS skips damaged text when looking for a PDF title or author. If
 the new filename before saving. See *On disk* and *Read an EPUB*.
 
 WrOS skips details it finds in PDF comments. If it can't tell which details belong to the latest
-version of the PDF, it leaves those details out.
+version of the PDF, or the latest details can't be read, it leaves those details out.
 
 ## Choose a view
 

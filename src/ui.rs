@@ -1632,6 +1632,7 @@ fn draw_big(
     #[cfg(not(target_os = "linux"))]
     let _ = pictures;
     // No pictures here: the letters stand as far apart as the big ones would.
+    use grimoire_core::unicode_segmentation::UnicodeSegmentation;
     let _ = (t, over);
     for row in big {
         let Some(y) = row.at.checked_sub(app.editor.scroll) else {
@@ -1641,11 +1642,22 @@ fn draw_big(
             continue;
         }
         let mut spans = vec![Span::raw(" ".repeat(row.pad))];
-        for (said, style) in &row.said {
-            for c in said.chars() {
-                let gap = " ".repeat(crate::text::width(&c.to_string()));
-                spans.push(Span::styled(format!("{c}{gap}"), *style));
+        let mut text = String::new();
+        let ends: Vec<_> = row
+            .said
+            .iter()
+            .map(|(said, style)| {
+                text.push_str(said);
+                (text.len(), *style)
+            })
+            .collect();
+        let mut span = 0;
+        for (start, grapheme) in text.grapheme_indices(true) {
+            while ends[span].0 <= start {
+                span += 1;
             }
+            let gap = " ".repeat(crate::text::width(grapheme));
+            spans.push(Span::styled(format!("{grapheme}{gap}"), ends[span].1));
         }
         let area = Rect {
             y: col.y + y as u16,

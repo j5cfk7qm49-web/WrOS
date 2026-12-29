@@ -1160,8 +1160,7 @@ fn find_top_level_dict_value(dict: &[u8], key: &[u8]) -> Option<usize> {
 
 fn parse_stream_length(
     dict: &[u8],
-    source: Source<'_>,
-    offsets: &std::collections::HashMap<(u32, u16), u64>,
+    resolve: impl FnOnce((u32, u16)) -> Option<usize>,
 ) -> Option<usize> {
     let val_start = find_top_level_dict_value(dict, b"/Length")?;
     let (obj, i1) = parse_u64_at(dict, val_start)?;
@@ -1174,13 +1173,46 @@ fn parse_stream_length(
                 .is_none_or(|&b| b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b))
         {
             let len_ref = (u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?);
-            let obj_bytes = read_indirect_object(source, offsets, len_ref, 256)?;
-            let obj_pos = find_bytes(&obj_bytes, b"obj")?;
-            let (len, _) = parse_u64_at(&obj_bytes, obj_pos + b"obj".len())?;
-            return usize::try_from(len).ok();
+            return resolve(len_ref);
         }
     }
     usize::try_from(obj).ok()
+}
+
+fn stream_data_start(bytes: &[u8], dict_end: usize) -> Option<usize> {
+    let stream = skip_pdf_ws(bytes, dict_end);
+    if !pdf_keyword(bytes, stream, b"stream") {
+        return None;
+    }
+    let data = stream + b"stream".len();
+    match bytes.get(data..) {
+        Some([b'\r', b'\n', ..]) => Some(data + 2),
+        Some([b'\n', ..]) => Some(data + 1),
+        _ => None,
+    }
+}
+
+/// A declared length has priority over any marker in the data.
+fn stream_data_end(bytes: &[u8], declared: Option<usize>) -> Option<(usize, usize)> {
+    let close = |at| {
+        let end = at + b"endstream".len();
+        pdf_keyword(bytes, at, b"endstream").then_some(end)
+    };
+    if let Some(len) = declared {
+        return (len <= bytes.len())
+            .then(|| close(skip_pdf_ws(bytes, len)).map(|end| (len, end)))
+            .flatten();
+    }
+    // Older PDFs can lack a usable length. Check the end of the object as well.
+    for (at, &byte) in bytes.iter().enumerate() {
+        if byte == b'e'
+            && let Some(end) = close(at)
+            && pdf_keyword(bytes, skip_pdf_ws(bytes, end), b"endobj")
+        {
+            return Some((at, end));
+        }
+    }
+    None
 }
 
 fn read_active_catalog_xmp(
@@ -1210,30 +1242,21 @@ fn read_active_catalog_xmp(
     if find_top_level_dict_value(dict, b"/Filter").is_some() {
         return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     }
-    let after_dict = skip_pdf_ws_and_comments(&meta_raw, dict_end);
-    if !meta_raw[after_dict..].starts_with(b"stream") {
-        return None;
-    }
-    let mut data_start = after_dict + b"stream".len();
-    if meta_raw.get(data_start) == Some(&b'\r') && meta_raw.get(data_start + 1) == Some(&b'\n') {
-        data_start += 2;
-    } else if meta_raw.get(data_start) == Some(&b'\n') {
-        data_start += 1;
-    }
+    let data_start = stream_data_start(&meta_raw, dict_end)?;
     let rest = &meta_raw[data_start..];
-    let stream_bytes = if let Some(declared_len) = parse_stream_length(dict, source, &offsets) {
-        if declared_len > max_packet || declared_len > rest.len() {
-            return Some((XmpMetadata::default(), ShortenedMetadata::default()));
-        }
-        let after_data = skip_pdf_ws(rest, declared_len);
-        if !rest[after_data..].starts_with(b"endstream") {
-            return Some((XmpMetadata::default(), ShortenedMetadata::default()));
-        }
-        &rest[..declared_len]
-    } else {
-        let data_end = find_bytes(rest, b"endstream").unwrap_or(rest.len());
-        &rest[..data_end.min(max_packet)]
+    let declared = parse_stream_length(dict, |id| {
+        let raw = read_indirect_object(source, &offsets, id, 256)?;
+        let (_, after) = object_header(&raw, skip_pdf_ws(&raw, 0))?;
+        let (len, _) = parse_u64_at(&raw, after)?;
+        usize::try_from(len).ok()
+    });
+    let Some((data_end, _)) = stream_data_end(rest, declared) else {
+        return Some(Default::default());
     };
+    if declared.is_some() && data_end > max_packet {
+        return Some(Default::default());
+    }
+    let stream_bytes = &rest[..data_end.min(max_packet)];
     if let Some((_, packet)) = extract_xmp_packet(stream_bytes, max_packet) {
         Some(parse_xmp(packet))
     } else {
@@ -1267,10 +1290,10 @@ fn read_xmp(source: Source<'_>) -> (XmpMetadata, ShortenedMetadata) {
 fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&str> {
     let mut candidates = std::collections::HashMap::new();
     let mut unnamed = None;
-    for (_, buf) in windows {
-        let mut pos = 0;
+    let mut inside_data_until = 0u64;
+    for (offset, buf) in windows {
+        let mut pos = (inside_data_until.saturating_sub(*offset)).min(buf.len() as u64) as usize;
         let mut header = None;
-        let mut in_stream = false;
         let mut scan = XmpScan::default();
         while pos < buf.len() {
             if buf[pos] == b'<'
@@ -1287,16 +1310,44 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                 pos += packet.len();
                 continue;
             }
-            if in_stream {
-                if buf[pos] == b'e' && pdf_keyword(buf, pos, b"endstream") {
-                    in_stream = false;
-                    pos += b"endstream".len();
-                } else {
-                    pos += 1;
-                }
-                continue;
-            }
             match buf[pos] {
+                b'<' if buf[pos..].starts_with(b"<<") => {
+                    let (_, end) = parse_pdf_dict_slice(&buf[pos..])?;
+                    let dict = &buf[pos..pos + end];
+                    pos += end;
+                    let Some(data) = stream_data_start(buf, pos) else {
+                        continue;
+                    };
+                    let typed = find_top_level_dict_value(dict, b"/Type")
+                        .filter(|&at| dict.get(at) == Some(&b'/'))
+                        .map(|at| decode_pdf_name_at(dict, at).0);
+                    let metadata = typed.as_deref() == Some(b"/Metadata");
+                    if let Some(id) = header.filter(|_| metadata) {
+                        candidates.insert(id, None);
+                    }
+                    let declared = parse_stream_length(dict, |_| None);
+                    if let Some(len) = declared.filter(|len| *len > buf.len() - data) {
+                        inside_data_until =
+                            offset.checked_add(data as u64)?.checked_add(len as u64)?;
+                        break;
+                    }
+                    let (len, after) = stream_data_end(&buf[data..], declared)?;
+                    if (metadata || typed.is_none())
+                        && find_top_level_dict_value(dict, b"/Filter").is_none()
+                        && let Some((_, packet)) =
+                            extract_xmp_packet(&buf[data..data + len], max_len)
+                    {
+                        if let Some(id) = header {
+                            candidates.insert(id, Some(packet));
+                        } else {
+                            if unnamed.is_some_and(|old| old != packet) {
+                                return None;
+                            }
+                            unnamed = Some(packet);
+                        }
+                    }
+                    pos = data + after;
+                }
                 b'(' => pos = skip_pdf_literal_string(buf, pos),
                 b'%' => pos = skip_pdf_ws_and_comments(buf, pos),
                 b'/' => {
@@ -1307,18 +1358,16 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                     header = None;
                     pos += b"endobj".len();
                 }
-                b's' if pdf_keyword(buf, pos, b"stream") => {
-                    in_stream = true;
-                    pos += b"stream".len();
-                }
-                b'o' if pdf_keyword(buf, pos, b"obj") => {
-                    if let Some(id) = object_header(buf, pos) {
+                b'0'..=b'9' if pos == 0 || pdf_word_end(buf[pos - 1]) => {
+                    if let Some((id, after)) = object_header(buf, pos) {
                         if let Some(old) = candidates.get_mut(&id) {
                             *old = None;
                         }
                         header = Some(id);
+                        pos = after;
+                    } else {
+                        pos += 1;
                     }
-                    pos += b"obj".len();
                 }
                 _ => pos += 1,
             }
@@ -1335,30 +1384,17 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
     agreed
 }
 
-/// Read the number and generation immediately before an obj token.
-fn object_header(buf: &[u8], pos: usize) -> Option<(u32, u16)> {
-    let space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0 | 12);
-    let mut end = pos;
-    let mut previous = || {
-        let old = end;
-        while end > 0 && space(buf[end - 1]) {
-            end -= 1;
-        }
-        if old == end {
-            return None;
-        }
-        let stop = end;
-        while end > 0 && buf[end - 1].is_ascii_digit() {
-            end -= 1;
-        }
-        std::str::from_utf8(&buf[end..stop]).ok()
-    };
-    let generation = previous()?.parse().ok()?;
-    let number = previous()?.parse().ok()?;
-    if end > 0 && !space(buf[end - 1]) && !is_pdf_delimiter(buf[end - 1]) {
+fn object_header(buf: &[u8], pos: usize) -> Option<((u32, u16), usize)> {
+    let (number, pos) = parse_u64_at(buf, pos)?;
+    let (generation, pos) = parse_u64_at(buf, pos)?;
+    let obj = skip_pdf_ws(buf, pos);
+    if !pdf_keyword(buf, obj, b"obj") {
         return None;
     }
-    Some((number, generation))
+    Some((
+        (number.try_into().ok()?, generation.try_into().ok()?),
+        obj + b"obj".len(),
+    ))
 }
 
 /// The first packet and where it starts.

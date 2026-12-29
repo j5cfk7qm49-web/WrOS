@@ -281,7 +281,6 @@ impl Copier {
             shelf: DriveShelf::new(script, env, self.stop.clone())
                 .with_consent(self.state.join(AGREED)),
             state: self.state.clone(),
-            stop: self.stop.clone(),
             marks: self.marks.clone(),
             // Before WrOS closes only the words go, and the rest at the next start.
             until: Instant::now() + others.as_ref().map_or(Duration::ZERO, |_| TURN),
@@ -460,7 +459,6 @@ impl Kept {
 struct Run {
     shelf: DriveShelf,
     state: PathBuf,
-    stop: Arc<AtomicBool>,
     marks: Arc<Mutex<HashMap<PathBuf, Marks>>>,
     until: Instant,
 }
@@ -542,7 +540,7 @@ impl Run {
         down: &mut Option<Trouble>,
         say: &Shared,
     ) -> Result<(), String> {
-        if self.stop.load(Ordering::Relaxed) || !self.state.join(AGREED).is_file() {
+        if self.shelf.stopped() {
             return Ok(());
         }
         let before = kept.things.get(root).cloned();
@@ -621,10 +619,14 @@ impl Run {
             }
             // The thread drops its end if it can't: its own message says why.
             Some(Ask::Open(_, packed)) => loop {
-                if self.stop.load(Ordering::Relaxed) {
+                if self.shelf.stopped() {
                     return Err(Trouble::Stopped.into());
                 }
-                match packed.recv_timeout(Duration::from_millis(50)) {
+                let reply = packed.recv_timeout(Duration::from_millis(50));
+                if self.shelf.stopped() {
+                    return Err(Trouble::Stopped.into());
+                }
+                match reply {
                     Ok(result) => break result?,
                     Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(_) => return Err(Trouble::Here("its book file is behind".into()).into()),
@@ -989,9 +991,8 @@ mod tests {
         let (script, env) = drive(&red.dir.path().join("drive"));
         let stop = Arc::new(AtomicBool::new(true));
         let run = Run {
-            shelf: DriveShelf::new(script, env, stop.clone()),
+            shelf: DriveShelf::new(script, env, stop),
             state: red.dir.path().join("state"),
-            stop,
             marks: Default::default(),
             until: Instant::now(),
         };
@@ -1016,9 +1017,8 @@ mod tests {
         let (script, env) = drive(&red.dir.path().join("drive"));
         let stop = Arc::new(AtomicBool::new(false));
         let run = Run {
-            shelf: DriveShelf::new(script, env, stop.clone()).with_consent(state.join(AGREED)),
+            shelf: DriveShelf::new(script, env, stop).with_consent(state.join(AGREED)),
             state: state.clone(),
-            stop,
             marks: Default::default(),
             until: Instant::now(),
         };
