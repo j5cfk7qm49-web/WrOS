@@ -29,7 +29,7 @@ The box lists what goes and what stays. Type the name of the project's folder, a
 
 - **Goes on this laptop:** the timeline and writing sessions, the past in the book file, dated copies, and old files WrOS put aside. The Trash, milestones and scene variants go too. Press `Tab` to keep those three.
 - **On Google Drive**, WrOS asks Drive to remove the project's folder in `WrOS-History` and complete copies from before. Keep project sync on until Drive confirms. WrOS clears the complete copies it can still match to this folder, even if you stopped making them. Check Drive for separate copies if you moved the folder or lost the settings on this laptop. WrOS retries while the project is open.
-- **If project sync is off**, WrOS skips that request. Turning sync on later won't send it. Check Drive for old copies and history.
+- **If project sync is off**, WrOS waits. Turn sync back on for that project and keep it on until Drive confirms. Check Drive for separate copies.
 - **Stays:** encrypted backups, copies and exports you made, the old folder from before the new format, and whatever is on other computers. Google Drive also keeps deleted files in its bin, and earlier versions of changed ones, for about 30 days. You can clear both on Drive's website.
 
 If words wait for a decision, like recovered ones or a sync conflict, settle those first. If a folder that has to be cleared, like `typst/`, is only a link to somewhere else, WrOS forgets nothing and says which one: put the folder itself in its place first. If the power goes halfway, WrOS finishes the next time you open the project. It does the same when something can't be cleared, like a folder it isn't allowed to look in: the rest goes, and WrOS names what's left. A project in the old format has to move first: see *Your projects*. Commonplace has no *Forget history*, and its notes keep their past.
@@ -49,15 +49,15 @@ If the scene some of those words belonged to has gone since (deleted, or renamed
 
 Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keystroke at launch can't lose anything.
 
-If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and skips writing or removing copies there. Your words are kept on this computer instead.
+If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and tries to keep a recovery copy elsewhere on this laptop. If that fails too, WrOS tells you to copy your words somewhere safe.
 
 If the power goes in the middle of a save, WrOS looks for what was left behind when you next open the project. It goes into that scene's history. If the scene is gone or WrOS can't tell which one it was, the words go into the Trash.
 
 ## When the project's folder goes away
 
-A USB stick pulled out, a network drive that drops, a folder moved while its project is open: the project stays on your screen, and you can keep writing. The bottom row says the folder isn't there, and what you write is kept on this computer meanwhile. WrOS checks which project has come back before saving. If it can't tell, your words stay on this computer.
+A USB stick pulled out, a network drive that drops, a folder moved while its project is open: the project stays on your screen, and you can keep writing. The bottom row says the folder isn't there. WrOS tries to keep a copy on this laptop and tells you to copy your words somewhere safe if it can't. It checks which project has come back before saving.
 
-You can also close the project, or shut down, before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. If the project has no ID, a short opening shared by two projects isn't enough to tell them apart. If WrOS knows the project but can't tell which scene the words came from, it offers them separately. If the project IDs differ, the words stay on this computer even when a scene matches. Writing totals and sprints from while it was away aren't counted if you close first.
+Once WrOS has kept a copy, you can close the project or shut down before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. If the project has no ID, a short opening shared by two projects isn't enough to tell them apart. If WrOS knows the project but can't tell which scene the words came from, it offers them separately. If the project IDs differ, the words stay on this computer even when a scene matches. Writing totals and sprints from while it was away aren't counted if you close first.
 
 If another project opens at the same place while words are still being kept, those words stay with the project they came from.
 

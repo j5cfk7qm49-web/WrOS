@@ -159,7 +159,7 @@
   update. What you write meanwhile is saved in the project's folder.
 - **You can make a project forget its past.** *Project › This project › Forget history…* clears old
   versions here and keeps every word the project says now. Keep project sync on until Drive
-  confirms the cleanup. If sync is off, old versions can stay on Drive. WrOS lists what goes
+  confirms the cleanup. If sync is off, WrOS waits until you turn it back on. WrOS lists what goes
   and what stays, and you type the folder's name to say yes. Encrypted backups keep the old words.
 - **WrOS can keep a copy of your projects and Commonplace on Google Drive.** It includes each
   project in the new format with its history, and all of Commonplace with its books, PDFs and

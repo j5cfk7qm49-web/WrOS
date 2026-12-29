@@ -141,7 +141,7 @@ project… › Import a project… › A complete copy on Google Drive*. Each on
 two of each project. WrOS keeps the newest copy and prefers a complete older one.
 Keep project sync on until Drive confirms that Forget history has cleared earlier copies. With sync off, old copies can stay on Drive. If the newest copy is
 damaged, try the other one.
-If several files have the same name, WrOS looks for one that matches the copy. Leave room to unpack your notes. WrOS stops if that would leave less than 256 MiB free.
+If several files have the same name, WrOS looks for one that matches the copy. To unpack your notes, you need 512 MiB free plus twice the size of your notes.
 The latest copy from the same laptop comes first even if its clock went back or you renamed the project.
 If an upload disappears before it finishes or its file list is too big to bring back,
 WrOS reports the problem and keeps the previous copy.
@@ -163,9 +163,9 @@ WrOS reports the problem and keeps the previous copy.
 - A file damaged on Drive can still be missing when the other downloads finish.
 - WrOS checks a file that's here before it counts it as back. If the files differ,
   move the one here aside so the download can finish.
-- If Commonplace has notes already, they stay. The one from Drive goes beside it, into
-  *Commonplace from Google Drive* in Documents. To use that one instead, quit WrOS, give the
-  folder *Commonplace* another name, and name the new one *Commonplace*.
+- If Commonplace has notes already, they stay. The one from Drive goes beside it in Documents.
+  To use that one instead, wait for the downloads to finish and quit WrOS. Give the old
+  *Commonplace* folder another name, and rename the folder WrOS reports to *Commonplace*.
 - If a file is damaged on Drive, WrOS names it and brings back the rest.
 
 If you save at the very moment sync brings in a file, or sync is cut off partway, WrOS

@@ -267,19 +267,17 @@ impl App {
             return;
         }
         // Looked at now and then: a Forget that was cut off ends in a thread.
-        if on_drive.next.is_some_and(|next| now < next) || self.forgetting.is_some() {
+        if on_drive.next.is_some_and(|next| now < next)
+            || self.forgetting.is_some()
+            || !self.sync_enabled()
+        {
             return;
         }
-        on_drive.next = Some(now + AGAIN);
+        self.deck.shell.backup.forget.next = Some(now + AGAIN);
         let root = self.project.root.clone();
         // Before the look: one that comes in between is asked about again.
         let times = forget::count(&root);
         if !forget::drive_has_the_past(&root) {
-            return;
-        }
-        if !self.sync_enabled() {
-            // Sync knows of no folder there.
-            let _ = forget::drive_is_clear_of(&root, times);
             return;
         }
         let backup = &self.deck.shell.backup;

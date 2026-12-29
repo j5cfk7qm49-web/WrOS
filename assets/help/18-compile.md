@@ -1,6 +1,6 @@
 # Compile: the manuscript
 
-If another program saves changes to an export as WrOS is writing it, WrOS keeps those changes and asks you to try again. If WrOS already moved the earlier export aside, it says where to find it.
+If another program changes an export before WrOS can save over it, WrOS keeps those changes. For a changed PDF, look beside the new export for a copy marked with the date it changed. If WrOS can't save an export, it says so.
 
 When the project is ready to send, *Export…* in the menu (*Export for readers* in `Ctrl-K`) compiles it into a manuscript in **William Shunn's modern standard manuscript format**, the one agents and editors expect.
 
@@ -101,7 +101,7 @@ The files go in the project's `exports/` folder, named the way agents ask: `Surn
 
 Each export makes its files new. If you or an editor wrote in the last one (comments in the Word file, say), that one stays too: it gets the day it was changed in its name, and the new one goes beside it.
 
-A manuscript sample or choice of parts gets a file name of its own. An MLA sample can use the same file name as the whole project. Export it to a different folder to keep both. Export stops if a scene can't be read, and names it. If a scene is in an older text encoding, convert it to UTF-8 first.
+A manuscript sample or choice of parts gets a file name of its own. An MLA sample uses the same name as the full paper. To keep both, copy the first export out of the project's exports folder before making the second. Export stops if a scene can't be read, and names it. If a scene is in an older text encoding, convert it to UTF-8 first.
 
 ## Manuscript look…
 

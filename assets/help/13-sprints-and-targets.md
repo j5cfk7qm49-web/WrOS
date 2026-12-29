@@ -9,7 +9,7 @@
 - **Each day**: how many words make a good day. With a date it's worked out for you, and you can still write your own.
 - **Start from**: numbers to begin with, one `←→` or click away. *A novel* is 80,000 words, 1,000 a day. *A short story* is 5,000 words, 500 a day. *A month of drafting* is 50,000 words in thirty days, today the first of them, so 1,667 a day.
 
-Clearing **Done by** leaves your word targets in place and clears the month preset.
+Clearing **Done by** clears the month preset and restores your last saved daily target. The project target stays as it is.
 
 `Enter` keeps them, `Esc` leaves them as they were.
 
@@ -26,7 +26,8 @@ Notes and TKs never count. The outline and scene counts always include footnotes
 *Tools › Progress › Progress…* (or a click on the word count at the bottom left, or `Ctrl-K` › *Progress*) shows how the project is coming along:
 
 - **The project** against its goal, as a bar.
-- **Today** and **this week**: what you've written, against what you aim for in a day.
+- **Today**: what you've written, against what you aim for in a day.
+- **This week**: how much you've written this week, shown when the count differs from today's.
 - **Lately**: about how many words a week you write, once there are enough to say.
 - **The goal**: roughly when you'll reach it at that pace. With a date of your own, how many words a day get you there by then.
 - **Each week**: the last eight weeks, as bars.
