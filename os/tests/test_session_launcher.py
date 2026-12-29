@@ -93,6 +93,43 @@ class Launcher(unittest.TestCase):
                                  capture_output=True, text=True, check=False)
         self.assertEqual(ran.stdout.splitlines(), ['-w -C /etc/wros/swayidle-writing.conf'])
 
+    def test_night_light_starts_once_with_or_without_the_journal(self):
+        import re
+        import shlex
+        import subprocess
+
+        config = (ROOT / 'nixos/modules/sway.nix').read_text(encoding='utf-8')
+        command = next(line for line in config.splitlines()
+                       if 'exec "WROS_SUNSETR=' in line).split('"')[1]
+        wrapper = re.search(r'nightLightLaunch = .*?\x27\x27\n(.*?)\n  \x27\x27;', config, re.S)
+        for journal_available in (True, False):
+            with self.subTest(journal_available=journal_available), tempfile.TemporaryDirectory() as home:
+                folder = Path(home)
+                journal, helper, launch = (folder / name for name in ('journal', 'helper', 'launch'))
+                journal.write_text('#!/bin/sh\nshift 2\nexec "$@"\n' if journal_available
+                                   else '#!/bin/sh\nexit 1\n')
+                helper.write_text('#!/bin/sh\nprintf "%s\\n" "$WROS_SUNSETR $WROS_WLUMA $WROS_GAMMA_RESET"\nexit 3\n')
+                journal.chmod(0o700)
+                helper.chmod(0o700)
+                paths = {
+                    '${pkgs.systemd}/bin/systemd-cat': shlex.quote(str(journal)),
+                    '${lib.getExe pkgs.sunsetr}': 'warmth',
+                    '${lib.getExe pkgs.wluma}': 'brightness',
+                    '${wrosPkgs.grimoire}/bin/grimoire': 'reset',
+                    '${wrosPkgs.paths.helperPaths.nightLight}': shlex.quote(str(helper)),
+                }
+                if wrapper:
+                    script = wrapper[1].replace('${pkgs.runtimeShell}', 'sh')
+                    script = script.replace('${pkgs.systemd}/bin/systemd-cat', shlex.quote(str(journal)))
+                    launch.write_text(script)
+                    paths['${nightLightLaunch}'] = 'sh ' + shlex.quote(str(launch))
+                run = command
+                for path, stand_in in paths.items():
+                    run = run.replace(path, stand_in)
+                result = subprocess.run(['sh', '-c', run], cwd=home, env={'HOME': home},
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.stdout.splitlines(), ['warmth brightness reset'], result.stderr)
+
     def test_an_explicit_console_choice_is_respected(self):
         for kwargs in ({'choice': 'console'},):
             with self.subTest(**kwargs):

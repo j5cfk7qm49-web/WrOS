@@ -56,6 +56,17 @@ class InstalledPages(unittest.TestCase):
         base = (ROOT / 'nixos/modules/base.nix').read_text(encoding='utf-8')
         self.assertRegex(base, r'pathsToLink = \[[^\]]*"/share/doc/wros"')
 
+    def test_the_content_inventory_links_only_to_installed_files(self):
+        recipe = (ROOT / 'nixos/pkgs/licenses.nix').read_text(encoding='utf-8')
+        shipped = named_pages() | WITH_THE_NOTICES
+        if 'install -m 644 docs/*licenses.json "$out/share/doc/wros/docs/"' in recipe:
+            shipped.update(path.name for path in (ROOT / 'docs').glob('*licenses.json'))
+        text = (ROOT / 'docs/CONTENT_LICENSES.md').read_text(encoding='utf-8')
+        for link in re.findall(r'\]\(([^)#]+)', text):
+            if '://' not in link:
+                with self.subTest(link=link):
+                    self.assertIn(link, shipped)
+
 
 if __name__ == '__main__':
     unittest.main()
