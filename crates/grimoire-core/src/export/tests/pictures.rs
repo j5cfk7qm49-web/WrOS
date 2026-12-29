@@ -225,7 +225,11 @@ fn r5_text_markdown_shows_pictures_after_unfinished_fences_in_essays_and_front_m
     let mut hidden = Vec::new();
     for template in ["essay", "novel"] {
         let d = with_pictures("r5-other-open-fence", "A lamp.");
-        put(&d, "project.toml", &format!("template = '{template}'"));
+        let mut settings = format!("template = '{template}'\n");
+        if template == "essay" {
+            settings.push_str("export_profile = 'mla-9'\n");
+        }
+        put(&d, "project.toml", &settings);
         let path = if template == "essay" {
             "manuscript/Chapter-One.md"
         } else {
@@ -233,6 +237,7 @@ fn r5_text_markdown_shows_pictures_after_unfinished_fences_in_essays_and_front_m
         };
         put(&d, path, source);
         let p = Project::load(&d).unwrap();
+        assert_eq!(p.meta.uses_mla(), template == "essay");
         let out = export(
             &p,
             &ExportOptions {
