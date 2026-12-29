@@ -219,6 +219,42 @@ fn r5_text_markdown_shows_pictures_after_unfinished_fences() {
 }
 
 #[test]
+fn r5_text_markdown_shows_pictures_after_unfinished_fences_in_essays_and_front_matter() {
+    use pulldown_cmark::{Event, Parser, Tag};
+    let source = "```rust\n\n![Mill](pictures/mill.png)\n";
+    let mut hidden = Vec::new();
+    for template in ["essay", "novel"] {
+        let d = with_pictures("r5-other-open-fence", "A lamp.");
+        put(&d, "project.toml", &format!("template = '{template}'"));
+        let path = if template == "essay" {
+            "manuscript/Chapter-One.md"
+        } else {
+            "front-matter/01-Title.md"
+        };
+        put(&d, path, source);
+        let p = Project::load(&d).unwrap();
+        let out = export(
+            &p,
+            &ExportOptions {
+                markdown: true,
+                docx: false,
+                epub: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let md = String::from_utf8(made(&out, "md")).unwrap();
+        fs::remove_dir_all(&d).unwrap();
+        if !Parser::new(&md).any(|event| matches!(
+            event, Event::Start(Tag::Image { dest_url, .. }) if dest_url.as_ref() == "../pictures/mill.png"
+        )) {
+            hidden.push((template, md));
+        }
+    }
+    assert!(hidden.is_empty(), "{hidden:#?}");
+}
+
+#[test]
 fn r5_text_epub_flushes_the_paragraph_after_a_picture_and_before_a_note() {
     let text = "Before.\n\n![Mill](pictures/mill.png)\n\nAfter[^a].\n\n[^a]: Note.";
     let d = with_pictures("r5-picture-indent", text);
