@@ -568,3 +568,37 @@ fn r3_box_pov() {
         );
     }
 }
+
+#[test]
+fn r4_box_the_last_card_for_a_name_clears_the_filter() {
+    if !shelf_home("cork::r4_box_the_last_card_for_a_name_clears_the_filter") {
+        return;
+    }
+    let mut d = board_desk("board-last-name", 120, 40);
+    d.click_on("■ Tobias");
+    assert_eq!(picked(&d).title, "The Quay");
+    d.key(KeyCode::Char('v'));
+    for _ in 0..6 {
+        d.key(KeyCode::Backspace);
+    }
+    d.typed("Wren");
+    d.key(KeyCode::Enter);
+    assert!(matches!(d.app.overlay, Overlay::Cork { pov: None, .. }));
+    d.click_on("■ Wren");
+    d.key(KeyCode::Char('d'));
+    d.key(KeyCode::Char('y'));
+    assert!(matches!(d.app.overlay, Overlay::Cork { pov: None, .. }));
+}
+
+#[test]
+fn r4_box_a_short_board_shows_the_end_of_the_typed_synopsis() {
+    if !shelf_home("cork::r4_box_a_short_board_shows_the_end_of_the_typed_synopsis") {
+        return;
+    }
+    let mut d = board_desk("board-synopsis-small", 80, 40);
+    d.key(KeyCode::Char('e'));
+    d.typed(" A lamp on the roof. The light takes the ferry across the bay. Home.");
+    assert!(d.shows("Home."));
+    d.resize(80, 11);
+    assert!(d.shows("Home."), "{}", d.screen());
+}

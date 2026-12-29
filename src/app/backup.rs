@@ -1506,6 +1506,29 @@ mod sync_timing_tests {
     const SECOND: Duration = Duration::from_secs(1);
 
     #[test]
+    fn r4_box_author_save_schedules_sync() {
+        if !crate::ui_tests::shelf_home(
+            "app::backup::sync_timing_tests::r4_box_author_save_schedules_sync",
+        ) {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        grimoire_core::project::scaffold(temp.path()).unwrap();
+        let project = grimoire_core::project::Project::load(temp.path()).unwrap();
+        let setup = crate::app::Setup {
+            music: crate::music::Config::default(),
+            theme: crate::theme::default_theme(),
+            settings: grimoire_core::settings::Settings::default(),
+            background: false,
+        };
+        let mut app = crate::app::App::with(project, setup).unwrap();
+        let mut settings = app.project.meta.clone();
+        settings.author = "River Writing Group".into();
+        assert!(app.save_meta(settings));
+        assert!(app.deck.shell.backup.sync.after_activity.is_some());
+    }
+
+    #[test]
     fn sync_runs_on_open_and_every_five_minutes_without_changes() {
         let now = Instant::now();
         let mut sync = SyncState::default();

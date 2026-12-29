@@ -6379,7 +6379,7 @@ fn donate_says_it_is_never_required_and_links_to_kofi() {
 // ---- more than one book --------------------------------------------------
 
 // Run shelf tests with a private HOME without changing another test's environment.
-fn shelf_home(name: &str) -> bool {
+pub(crate) fn shelf_home(name: &str) -> bool {
     if std::env::var_os("GRIMOIRE_SHELF_TEST").is_some() {
         return true;
     }
@@ -8241,6 +8241,24 @@ fn goals_start_from_a_month_of_drafting_and_save_to_project_toml() {
     d.key(KeyCode::Enter);
     assert!(d.app.msg.contains("a goal needs a number above zero"));
     assert_eq!(d.app.project.meta.target_words, 55_000);
+}
+
+#[test]
+fn r4_box_clearing_the_finish_date_clears_the_month_preset() {
+    if !shelf_home("r4_box_clearing_the_finish_date_clears_the_month_preset") {
+        return;
+    }
+    let mut d = Desk::open(book("clear-month", true), 120, 35);
+    d.app.run_action(palette::Action::Goals);
+    d.keys(&[KeyCode::Up, KeyCode::Left, KeyCode::Enter]);
+    d.app.run_action(palette::Action::Goals);
+    d.key(KeyCode::Down);
+    d.key(KeyCode::End);
+    while matches!(&d.app.overlay, Overlay::Goals { by, .. } if !by.is_empty()) {
+        d.key(KeyCode::Backspace);
+    }
+    assert!(!d.shows("a month of drafting"));
+    assert!(d.shows("1,667"));
 }
 
 #[test]
@@ -19011,8 +19029,10 @@ fn r3_app_console() {
     let mut d = review_desk();
     d.app.linux_console = true;
     d.app.headings = grimoire_core::settings::Headings::Big;
-    let other = book("more-hills", true);
-    assert!(d.app.open_book(&other));
+    let other = tempfile::tempdir().unwrap();
+    project::scaffold(other.path()).unwrap();
+    fs::write(other.path().join(".grimoire/progress.toml"), "").unwrap();
+    assert!(d.app.open_book(other.path()));
     assert!(d.app.linux_console && !d.app.editor.big);
 }
 

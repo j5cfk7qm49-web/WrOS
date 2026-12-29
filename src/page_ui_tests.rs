@@ -227,6 +227,24 @@ fn the_source_is_the_same_text_with_the_same_undo() {
 }
 
 #[test]
+fn r4_box_source_typing_starts_a_new_undo_step() {
+    if !shelf_home("page_ui_tests::r4_box_source_typing_starts_a_new_undo_step") {
+        return;
+    }
+    let mut d = page("source-undo-boundary", "A lamp.");
+    let _ = on_key(&mut d.app, key_named("B"), &mut d.armed);
+    assert_eq!(d.app.editor.text(), "BA lamp.");
+    d.app.run_action(palette::Action::Source);
+    let _ = on_key(&mut d.app, key_named("C"), &mut d.armed);
+    d.app.page_follows_source();
+    assert_eq!(d.app.editor.text(), "CBA lamp.");
+    d.ctrl('z');
+    assert_eq!(d.app.editor.text(), "BA lamp.");
+    d.ctrl('y');
+    assert_eq!(d.app.editor.text(), "CBA lamp.");
+}
+
+#[test]
 fn a_click_and_a_paste_work_in_the_source() {
     let mut d = page("page-source-click", "One.\n\nTwo.\n");
     d.app.run_action(palette::Action::Source);

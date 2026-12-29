@@ -2485,6 +2485,34 @@ mod tests {
         feed_discovery(desk, app, DiscoveryPurpose::Book, setup, "");
     }
 
+    #[test]
+    fn r4_box_hotplug_during_an_arrangement_waits_for_discovery() {
+        let (_dir, mut app) = paired_app();
+        let old = "eDP-1:1280x800";
+        app.pair.use_project(&app.project.root, old.into());
+        let (reply, result) = mpsc::sync_channel(1);
+        reply.send(Ok(None)).unwrap();
+        let mut desk = Desk {
+            flight: Some(Flight {
+                layout: None,
+                mode: Mode::Solo,
+                preview: false,
+                project: app.project.root.clone(),
+                setup: old.into(),
+                solo_rollback: None,
+                result,
+            }),
+            screens_changed: true,
+            ..Desk::default()
+        };
+        feed_discovery(&mut desk, &app, DiscoveryPurpose::Project, old, "eDP-1");
+        desk.tick_state(&mut app);
+        assert!(
+            desk.screens_changed,
+            "the older discovery cannot consume the new event"
+        );
+    }
+
     fn feed_discovery(
         desk: &mut Desk,
         app: &App,

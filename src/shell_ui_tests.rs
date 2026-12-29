@@ -5709,6 +5709,7 @@ fn r3_app_checkpoint_notice() {
     wait_system(&mut desk);
     desk.app.productivity.unrecorded.added = 1;
     desk.choose("Install now");
+    wait_system(&mut desk);
     assert_eq!(world.count(|r| *r == Request::ApplyStagedUpdate), 0);
     assert!(
         !desk.app.deck.note.contains("unsaved buffers"),
