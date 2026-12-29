@@ -400,6 +400,44 @@ mod tests {
         )
         .unwrap()
     }
+
+    #[test]
+    fn r5_a_saved_rc36_profile_compares_unchanged_text() {
+        // The fixture was written by RC36's prepare and save functions.
+        let text = material().replace('.', " Choose plan B! Then leave.")
+            + &"\n\nRate: `100%%`.\n\nThe public words carry on.\n\nProse %% private thought.\n"
+                .repeat(25)
+            + "\n```\nA marker %% in source.\n```\n\nA visible paragraph.\n\n%% One more private thought.\n";
+        let scene = source("scene.md", &text);
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("manuscript")).unwrap();
+        let file = root.path().join(RELATIVE);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(
+            file,
+            include_str!("../tests/fixtures/rc36-voice-profile.json"),
+        )
+        .unwrap();
+        let library = load(root.path()).unwrap();
+        let profile = &library.value.profiles[0];
+        assert!(reference_matches(profile, std::slice::from_ref(&scene)));
+        let report = prose_metrics::analyze(scene.clone(), profile.options.clone()).unwrap();
+        let deviations = compare(profile, &report).unwrap();
+        assert!(deviations.is_empty(), "unchanged text: {deviations:?}");
+        let made = prepare(
+            &profile.label,
+            &[scene],
+            profile.options.clone(),
+            &profile.created_at,
+        )
+        .unwrap();
+        assert_eq!(made.references(), profile.references);
+        assert_eq!(
+            serde_json::to_value(made.metrics()).unwrap(),
+            serde_json::to_value(&profile.metrics).unwrap(),
+        );
+    }
+
     #[test]
     fn short_repeated_empty_and_research_material_cannot_become_a_fake_voice_profile() {
         assert!(
