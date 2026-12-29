@@ -593,6 +593,20 @@ fn settings_box(screen: &str) -> String {
     out.join("\n")
 }
 
+fn recovery_has_answer(screen: &str) -> bool {
+    screen.contains("Unavailable: starting") || screen.contains("Root filesystem: ")
+}
+
+#[test]
+fn the_recovery_wait_accepts_a_helper_that_exits_with_an_error() {
+    assert!(!recovery_has_answer("Recovery status was not read"));
+    assert!(recovery_has_answer("Root filesystem: btrfs"));
+    assert!(recovery_has_answer("Unavailable: starting wros-update"));
+    assert!(recovery_has_answer(
+        "Recovery status was not read\nUnavailable: wros-update: status request failed"
+    ));
+}
+
 #[test]
 fn settings_pages_are_reached_by_name_and_drawn_as_their_snapshots() {
     let home = Home::new("settings");
@@ -623,9 +637,7 @@ fn settings_pages_are_reached_by_name_and_drawn_as_their_snapshots() {
     }
     app.choose("Updates and recovery");
     // The status comes from a program of its own, which not every machine that runs this test has.
-    app.until("the answer about recovery", |s, _| {
-        s.contains("Unavailable: starting") || s.contains("Root filesystem: ")
-    });
+    app.until("the answer about recovery", |s, _| recovery_has_answer(s));
     let page = app.settings_box("WrOS · Settings › Updates and recovery");
     let mut rows: Vec<String> = page.lines().map(String::from).collect();
     let last = rows.len() - 2;

@@ -9,6 +9,8 @@ use pdf_reader::{Error, Failure, MAX_FILE_BYTES, Reply, Request, Session, Tile};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 // One lock for every test that takes the PDF helper permit, shared with the
@@ -19,7 +21,7 @@ const SHORT: Duration = Duration::from_secs(3);
 const NORMAL: Duration = Duration::from_secs(60);
 
 const FIXTURE: &str = r#"
-import socket, struct, sys, time
+import pathlib, socket, struct, sys, time
 
 mode = sys.argv[1]
 sock = socket.socket(fileno=1)
@@ -36,6 +38,8 @@ reply(0, struct.pack("<I", 1))
 while request := pipe.read(36):
     version, op, page, *tile = struct.unpack("<9I", request)
     if mode == "hang":
+        if len(sys.argv) > 2:
+            pathlib.Path(sys.argv[2]).touch()
         time.sleep(300)
     if mode == "exit":
         sock.sendall(b"\x01\x00")
@@ -85,8 +89,17 @@ fn input() -> File {
 }
 
 fn fixture(mode: &str, timeout: Duration) -> Result<Session, Error> {
+    fixture_with_marker(mode, timeout, None)
+}
+
+fn fixture_with_marker(
+    mode: &str,
+    timeout: Duration,
+    marker: Option<&Path>,
+) -> Result<Session, Error> {
     let mut command = Command::new(python());
     command.args(["-I", "-c", FIXTURE, mode]);
+    command.args(marker);
     Session::open_with(&input(), &mut command, timeout, || false)
 }
 
@@ -216,6 +229,39 @@ fn cancelling_an_in_flight_request_allows_an_explicit_reopen() {
     ));
     assert!(start.elapsed() < NORMAL / 2);
     healthy();
+}
+
+#[test]
+fn foreground_open_preempts_an_in_flight_background_page_request() {
+    let _serial = TEST_WORKER.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir().unwrap();
+    let reading = dir.path().join("reading");
+    let mut background = fixture_with_marker("hang", NORMAL, Some(&reading)).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    background.mark_background(Arc::clone(&cancel));
+
+    std::thread::scope(|scope| {
+        let scan = scope.spawn(|| {
+            background.request(Request::PageHasText(0), || cancel.load(Ordering::Acquire))
+        });
+        let deadline = Instant::now() + NORMAL;
+        while !reading.exists() {
+            assert!(
+                Instant::now() < deadline && !scan.is_finished(),
+                "scan request did not reach the helper"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let new_document = fixture("ok", NORMAL);
+        // Also release the blocked thread if the foreground open failed.
+        cancel.store(true, Ordering::Release);
+        assert!(matches!(scan.join().unwrap(), Err(Error::Cancelled)));
+        let mut new_document = new_document.expect("the foreground open should preempt the scan");
+        assert!(matches!(
+            new_document.request(Request::Page(0), || false),
+            Ok(Reply::Page(_))
+        ));
+    });
 }
 
 #[test]
