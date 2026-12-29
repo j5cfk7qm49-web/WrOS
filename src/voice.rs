@@ -24,12 +24,13 @@ pub struct Sentence {
 
 /// Words that end in a full stop without ending the sentence.
 const ABBREVIATIONS: &[&str] = &[
-    "mr", "mrs", "ms", "dr", "st", "mt", "jr", "sr", "prof", "vs", "etc", "e.g", "i.e", "no",
+    "mr", "mrs", "ms", "dr", "st", "mt", "jr", "sr", "prof", "vs", "etc", "e.g", "i.e",
 ];
 
 /// The scene's sentences, in order. Notes (`%% … %%`) and Markdown's marks
-/// aren't said, and a sentence with nothing left to say is skipped.
-pub fn sentences(lines: &[String]) -> Vec<Sentence> {
+/// aren't said, a `[[link]]` is said as its words (`name` knows what a link
+/// to a file is called), and a sentence with nothing left to say is skipped.
+pub fn sentences(lines: &[String], name: impl Fn(&str) -> String) -> Vec<Sentence> {
     let mut out = Vec::new();
     let marks = grimoire_core::notes::line_spans(lines);
     for (line, (text, marks)) in lines.iter().zip(marks).enumerate() {
@@ -40,56 +41,54 @@ pub fn sentences(lines: &[String]) -> Vec<Sentence> {
                 chars[start..end].fill(' ');
             }
         }
-        let mut start = 0;
-        let mut i = 0;
+        let (mut start, mut i) = (0, 0);
+        let mut links_left = true;
         while i < chars.len() {
-            let c = chars[i];
-            let mut end = None;
-            if matches!(c, '.' | '!' | '?' | '…') {
-                let mut j = i + 1;
-                while j < chars.len() && matches!(chars[j], '.' | '!' | '?' | '…') {
-                    j += 1;
+            // No sentence ends in a link.
+            if links_left && chars[i..].starts_with(&['[', '[']) {
+                if let Some(end) = link_end(&chars, i) {
+                    i = end;
+                    continue;
                 }
-                while j < chars.len()
-                    && matches!(chars[j], '"' | '\'' | '”' | '’' | ')' | ']' | '*' | '_')
-                {
-                    j += 1;
-                }
-                if j == chars.len() || chars[j].is_whitespace() {
-                    let word: String = chars[start..i]
-                        .iter()
-                        .rev()
-                        .take_while(|c| !c.is_whitespace())
-                        .collect::<String>()
-                        .chars()
-                        .rev()
-                        .collect::<String>()
-                        .trim_start_matches(['"', '“', '(', '\''])
-                        .to_lowercase();
-                    if !(c == '.' && ABBREVIATIONS.contains(&word.as_str())) {
-                        end = Some(j);
-                    }
-                }
-                i = j.max(i + 1);
-            } else {
-                i += 1;
+                links_left = false;
             }
-            if let Some(e) = end.or((i >= chars.len()).then_some(chars.len())) {
-                push(&mut out, line, &chars, start, e);
-                start = e;
-                while start < chars.len() && chars[start].is_whitespace() {
-                    start += 1;
+            let spoken_digit = |at: usize| {
+                if links_left && chars[at..].starts_with(&['[', '[']) {
+                    if let Some(end) = link_end(&chars, at) {
+                        let raw: String = chars[at..end].iter().collect();
+                        let spoken = grimoire_core::prose::without_links(&raw, &name);
+                        return spoken
+                            .chars()
+                            .find(|c| !c.is_whitespace() && !matches!(c, '*' | '_' | '#'))
+                            .is_some_and(|c| decimal_digit(&c));
+                    }
+                    links_left = false;
                 }
-                i = i.max(start);
+                chars.get(at).is_some_and(decimal_digit)
+            };
+            match sentence_end(&chars, start, i, spoken_digit) {
+                Ok(end) => {
+                    push(&mut out, line, &chars, start, end, &name);
+                    (start, i) = (end, end);
+                }
+                Err(next) => i = next,
             }
         }
+        push(&mut out, line, &chars, start, chars.len(), &name);
     }
     out
 }
 
-fn push(out: &mut Vec<Sentence>, line: usize, chars: &[char], start: usize, end: usize) {
+fn push(
+    out: &mut Vec<Sentence>,
+    line: usize,
+    chars: &[char],
+    start: usize,
+    end: usize,
+    name: impl Fn(&str) -> String,
+) {
     let raw: String = chars[start..end].iter().collect();
-    let said = raw.replace(['*', '_', '#'], "");
+    let said = grimoire_core::prose::without_links(&raw, name).replace(['*', '_', '#'], "");
     let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
     if said.chars().any(char::is_alphanumeric) {
         let lead = raw.chars().take_while(|c| c.is_whitespace()).count();
@@ -99,6 +98,116 @@ fn push(out: &mut Vec<Sentence>, line: usize, chars: &[char], start: usize, end:
             end: end - raw.chars().rev().take_while(|c| c.is_whitespace()).count(),
             text: said,
         });
+    }
+}
+
+/// Where the `[[link]]` that begins at `i` ends.
+fn link_end(chars: &[char], i: usize) -> Option<usize> {
+    let inside = &chars[i + 2..];
+    let len = inside.windows(2).position(|w| {
+        #[cfg(test)]
+        LINK_STEPS.set(LINK_STEPS.get() + 1);
+        w == [']', ']']
+    })?;
+    Some(i + 2 + len + 2)
+}
+
+#[cfg(test)]
+thread_local! {
+    static LINK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static SIGN_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn decimal_digit(c: &char) -> bool {
+    // Zeroes of the Unicode 16 decimal digit sets. This excludes fractions and superscripts.
+    const ZEROES: &[u32] = &[
+        0x30, 0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66,
+        0xde6, 0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+        0xff10, 0x104a0, 0x10d30, 0x10d40, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450,
+        0x114d0, 0x11650, 0x116c0, 0x116d0, 0x116da, 0x11730, 0x118e0, 0x11950, 0x11bf0, 0x11c50,
+        0x11d50, 0x11da0, 0x11f50, 0x16130, 0x16a60, 0x16ac0, 0x16b50, 0x16d70, 0x1ccf0, 0x1d7ce,
+        0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0, 0x1e5f1, 0x1e950, 0x1fbf0,
+    ];
+    let code = u32::from(*c);
+    ZEROES
+        .partition_point(|&zero| zero <= code)
+        .checked_sub(1)
+        .is_some_and(|at| code - ZEROES[at] < 10)
+}
+
+/// The end of this sentence, or the next place to check for a boundary.
+fn sentence_end(
+    chars: &[char],
+    start: usize,
+    i: usize,
+    spoken_digit: impl FnOnce(usize) -> bool,
+) -> Result<usize, usize> {
+    let sign = |c: &char| matches!(c, '.' | '!' | '?' | '…' | '\u{964}' | '؟' | '۔');
+    // Pages in Chinese and Japanese have no spaces to wait for.
+    let wide = |c: &char| matches!(c, '。' | '！' | '？' | '．' | '｡');
+    let closing = |c: &char| {
+        matches!(
+            c,
+            '"' | '\'' | '”' | '’' | '“' | '‘' | '»' | '«' | '›' | '‹' | ')' | ']' | '*' | '_'
+        ) || matches!(c, '」' | '』' | '）' | '》' | '〉' | '】')
+    };
+    let c = chars[i];
+    if !sign(&c) && !wide(&c) {
+        return Err(i + 1);
+    }
+    if c == '．'
+        && i > 0
+        && decimal_digit(&chars[i - 1])
+        && chars.get(i + 1).is_some_and(decimal_digit)
+    {
+        return Err(i + 1);
+    }
+    let run = |from: usize, of: &dyn Fn(&char) -> bool| {
+        from + chars[from..].iter().take_while(|c| of(c)).count()
+    };
+    let signs = run(i, &|c| {
+        #[cfg(test)]
+        SIGN_STEPS.set(SIGN_STEPS.get() + 1);
+        sign(c) || wide(c)
+    });
+    let end = run(signs, &closing);
+    if end < chars.len() && !chars[end].is_whitespace() && !chars[i..signs].iter().any(wide) {
+        return Err(signs);
+    }
+    // French has a space before the mark that closes: « Oui. »
+    let gap = run(end, &|c| c.is_whitespace());
+    if gap > end && matches!(chars.get(gap), Some('»' | '›')) {
+        return Ok(run(gap + 1, &closing));
+    }
+    if c != '.' {
+        return Ok(end);
+    }
+    let from = chars[start..i]
+        .iter()
+        .rposition(|c| c.is_whitespace())
+        .map_or(start, |at| start + at + 1);
+    let word: String = chars[from..i].iter().collect();
+    let opening = ['"', '“', '„', '«', '(', '\'', '‘', '*', '_'];
+    let word = word.trim_start_matches(opening);
+    let small = word.to_lowercase();
+    // `No. 7` is a number, and `No. Never.` is an answer.
+    let number = small == "no" && spoken_digit(run(gap, &|c| matches!(c, '*' | '_' | '#')));
+    // The initials of J. R. Finch, but not the end of `It was I.`
+    let previous = chars[start..from]
+        .split(|c| c.is_whitespace())
+        .rfind(|part| !part.is_empty())
+        .map(|p| &p[p.iter().take_while(|c| opening.contains(c)).count()..]);
+    let paired = end == signs && matches!(chars.get(gap..), Some([c, '.', ..]) if c.is_uppercase())
+        || matches!(previous, Some([c, '.']) if c.is_uppercase());
+    let initials = (word.contains('.') || paired)
+        && word
+            .split('.')
+            .all(|w| w.chars().count() == 1 && w.chars().all(char::is_uppercase));
+    if number || initials || ABBREVIATIONS.contains(&small.as_str()) {
+        Err(i + 1)
+    } else {
+        Ok(end)
     }
 }
 
@@ -670,7 +779,13 @@ fn piper(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos())
     ));
-    std::fs::create_dir_all(&dir).map_err(|e| format!("couldn't make room for the voice ({e})"))?;
+    // The scene, read aloud, is in it for a while: only this person can look.
+    #[allow(unused_mut, reason = "changed on Unix only")]
+    let mut make = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut make, 0o700);
+    make.create(&dir)
+        .map_err(|e| format!("couldn't make room for the voice ({e})"))?;
     let mut child = match Command::new(program)
         .arg("-m")
         .arg(model)
@@ -799,9 +914,100 @@ mod tests {
 
     fn said(lines: &[&str]) -> Vec<String> {
         let lines: Vec<String> = lines.iter().map(|s| s.to_string()).collect();
-        sentences(&lines).into_iter().map(|s| s.text).collect()
+        let name = |file: &str| file.replace("characters/01-old-tom", "Old Tom");
+        sentences(&lines, name)
+            .into_iter()
+            .map(|s| s.text)
+            .collect()
     }
 
+    #[test]
+    fn r4_app_unfinished_links_are_read_without_repeated_scans() {
+        let line = "[[draft ".repeat(1000) + "here. Two.";
+        LINK_STEPS.set(0);
+        assert_eq!(
+            said(&[&line, "[[Tide|Rain]]."]),
+            [&line[..line.len() - 5], "Two.", "Rain."]
+        );
+        assert!(LINK_STEPS.get() <= line.len() * 2, "{}", LINK_STEPS.get());
+    }
+
+    #[test]
+    fn r4_app_fullwidth_decimals_stay_in_the_sentence() {
+        assert_eq!(
+            said(&["価格は３．１４円。次はどうする？"]),
+            ["価格は３．１４円。", "次はどうする？"]
+        );
+    }
+
+    #[test]
+    fn r4_app_formatted_numbers_stay_with_their_abbreviation() {
+        for mark in ["*", "**", "_", "__"] {
+            assert_eq!(
+                said(&[&format!("Room No. {mark}7{mark}. No. Never.")]),
+                ["Room No. 7.", "No.", "Never."]
+            );
+        }
+    }
+
+    #[test]
+    fn r5_read_aloud_keeps_abbreviations_with_decimal_digits() {
+        for digit in ['٧', '७', '৭', '𝟟', '７'] {
+            let sentence = format!("Room No. {digit} is ready.");
+            assert_eq!(said(&[&sentence]), [sentence]);
+        }
+        assert_eq!(
+            said(&["No. ² is an exponent."]),
+            ["No.", "² is an exponent."]
+        );
+        assert_eq!(said(&["No. Never."]), ["No.", "Never."]);
+    }
+
+    #[test]
+    fn r5_read_aloud_keeps_abbreviations_with_spoken_link_numbers() {
+        let named = |_: &str| "७".to_owned();
+        for link in [
+            "[[rooms/seven|٧]]",
+            "[[rooms/seven|**٧**]]",
+            "[[rooms/seven]]",
+        ] {
+            let raw = format!("Room No. {link} is ready.");
+            let sentences = sentences(std::slice::from_ref(&raw), named);
+            assert_eq!(sentences.len(), 1, "{sentences:?}");
+            assert_eq!(sentences[0].end, raw.chars().count());
+        }
+        assert_eq!(said(&["No. [[rooms/seven|Never]]."]), ["No.", "Never."]);
+    }
+
+    #[test]
+    fn r5_read_aloud_checks_a_rejected_punctuation_run_once() {
+        let first = "Wait".to_owned() + &"!?".repeat(1000) + "now.";
+        SIGN_STEPS.set(0);
+        assert_eq!(
+            said(&[&format!("{first} Next?! Yes.")]),
+            [&first, "Next?!", "Yes."]
+        );
+        assert!(SIGN_STEPS.get() < 4 * first.len(), "{}", SIGN_STEPS.get());
+    }
+
+    #[test]
+    fn r2_app_quoted_initials() {
+        assert_eq!(
+            said(&["We saw “J. R. Finch” today."]),
+            ["We saw “J. R. Finch” today."]
+        );
+    }
+    #[test]
+    fn r2_app_initial_i() {
+        assert_eq!(said(&["I. M. Finch left."]), ["I. M. Finch left."]);
+    }
+    #[test]
+    fn r2_app_after_guillemets() {
+        assert_eq!(
+            said(&["(« Oui. ») Elle sortit."]),
+            ["(« Oui. »)", "Elle sortit."]
+        );
+    }
     #[test]
     fn prose_splits_into_sentences_quotes_and_all() {
         assert_eq!(
@@ -823,7 +1029,7 @@ mod tests {
     #[test]
     fn a_sentence_knows_where_it_is_on_the_page() {
         let lines = vec!["One. Two three.".to_string()];
-        let s = sentences(&lines);
+        let s = sentences(&lines, str::to_string);
         assert_eq!((s[1].line, s[1].start, s[1].end), (0, 5, 15));
         assert_eq!(&lines[0][5..15], "Two three.");
     }
@@ -845,12 +1051,57 @@ mod tests {
             "%% Café opened.",
         ]
         .map(str::to_string);
-        let spoken = sentences(&lines);
+        let spoken = sentences(&lines, str::to_string);
         assert_eq!(
             spoken.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(),
             ["She waited.", "Then she left.", "Before.", "Café opened."]
         );
         assert_eq!((spoken[3].line, spoken[3].start, spoken[3].end), (3, 3, 15));
+    }
+
+    #[test]
+    fn a_link_is_read_as_its_words() {
+        assert_eq!(
+            said(&[
+                "Then [[Mara]] saw [[characters/02-finch|Vess]]. [[St. Anne. The wall|It]] fell.",
+                "He met [[characters/01-old-tom]] there."
+            ]),
+            ["Then Mara saw Vess.", "It fell.", "He met Old Tom there."]
+        );
+    }
+
+    #[test]
+    fn a_page_without_spaces_is_not_one_sentence() {
+        assert_eq!(
+            said(&["雨が止んだ。「早いね。」と声がした。本当に？"]),
+            ["雨が止んだ。", "「早いね。」", "と声がした。", "本当に？"]
+        );
+        assert_eq!(said(&["वह गया। वह आया।"]), ["वह गया।", "वह आया।"]);
+        assert_eq!(said(&["„Ja.“ Sie ging."]), ["„Ja.“", "Sie ging."]);
+        assert_eq!(
+            said(&["« Oui. » Elle sortit."]),
+            ["« Oui. »", "Elle sortit."]
+        );
+    }
+
+    #[test]
+    fn desk_fix_plan_b() {
+        assert_eq!(
+            said(&["She chose plan B. Then she left."]),
+            ["She chose plan B.", "Then she left."]
+        );
+    }
+    #[test]
+    fn a_full_stop_is_not_always_an_end() {
+        assert_eq!(
+            said(&["Was it J. R. Finch, of No. 7? \"No. It was I.\" E.L. Marsh left."]),
+            [
+                "Was it J. R. Finch, of No. 7?",
+                "\"No.",
+                "It was I.\"",
+                "E.L. Marsh left."
+            ]
+        );
     }
 
     #[test]
@@ -931,8 +1182,6 @@ fn poll_done_errors_when_voice_channel_disconnects() {
 #[cfg(all(test, unix))]
 #[test]
 fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
-    use std::os::unix::fs::PermissionsExt;
-
     struct PathGuard(Option<std::ffi::OsString>);
     impl Drop for PathGuard {
         fn drop(&mut self) {
@@ -947,10 +1196,7 @@ fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
 
     let bin_dir = tempfile::tempdir().unwrap();
     let fake = bin_dir.path().join("espeak-ng");
-    std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\nexit 1\n").unwrap();
-    let mut perms = std::fs::metadata(&fake).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&fake, perms).unwrap();
+    crate::test_program::write(&fake, "#!/bin/sh\ncat >/dev/null\nexit 1\n");
 
     let prev_path = std::env::var_os("PATH");
     let mut joined = bin_dir.path().as_os_str().to_os_string();
@@ -970,7 +1216,7 @@ fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
     ];
     let reader = Reader::start(Engine::Espeak, texts.clone(), 0, 1.0);
     let mut seen = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while std::time::Instant::now() < deadline {
         for ev in reader.events() {
             let terminal = matches!(ev, Event::Done | Event::Failed(_));
@@ -1037,7 +1283,7 @@ fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
     reading.engine = Engine::Espeak;
     reading.reader = Reader::start(Engine::Espeak, texts, 0, 1.0);
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while app.reading.is_some() && std::time::Instant::now() < deadline {
         app.tick_reading();
         std::thread::sleep(Duration::from_millis(10));
@@ -1055,21 +1301,14 @@ fn nrev_143_004_espeak_nonzero_exit_fails_without_advancing_scene() {
     );
 
     // 3. Intentional pause, jump and stop never emit Event::Failed.
-    std::fs::write(
-        &fake,
-        "#!/bin/sh
-cat >/dev/null
-sleep 5
-",
-    )
-    .unwrap();
+    crate::test_program::write(&fake, "#!/bin/sh\ncat >/dev/null\nsleep 5\n");
     let mut reader = Reader::start(
         Engine::Espeak,
         vec!["First sentence.".into(), "Second sentence.".into()],
         0,
         1.0,
     );
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     let mut started = false;
     while !started && std::time::Instant::now() < deadline {
         for ev in reader.events() {

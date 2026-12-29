@@ -33,8 +33,14 @@ shows the fix.
   **Remove this placement**, and **Delete item everywhere…** until you press
   `Enter` to place or `Esc` to cancel. **Edit** still lists them and rejects
   them with "Finish or cancel placing first."
-- `I` shows a note's details and every place it sits, with the way back to
-  each. Press `1` to `9` to jump to a route on the current page. When there
+- `i` opens a note's details beside the list: its fields and tags, what it
+  links to, what links to it, and where else it sits. They follow you from
+  note to note. A number stands before each thing you can open: press it, or
+  click the row. `Page Down` and `Page Up` move a long one, and `i` or `Esc`
+  closes it. The list stays where it is, and all its keys work as before.
+- On a small window, and beside Write, `i` shows the details in place of the
+  list. **Edit › Item locations** does that on any window. There you see
+  every place a note sits, with the way back to each. Press `1` to `9` to jump to a route on the current page. When there
   are more than 9 routes, `Page Down` and `Page Up` move between pages so you
   can reach and open any route.
   If a route you pick has moved or been removed, the Outline tells you
@@ -52,10 +58,12 @@ shows the fix.
   and `Esc` keeps it. `Enter` with `Ctrl` or `Alt` held does nothing here, and neither do
   `Ctrl-Z` or `Ctrl-Y` while it asks. `Ctrl-Z` brings it back afterwards.
 - **Edit › Unfiled** lists notes with no place yet, so nothing gets lost.
-  **Edit › Item locations** and **Edit › Remove this placement** do what `I`
+  **Edit › Item locations** and **Edit › Remove this placement** do what `i`
   and `Delete` do.
 
 ## Your draft is safe
+
+Normal quit saves Outline drafts even if you have unplugged the open project.
 
 A draft remembers the note and the place you started it in. Switch views and
 come back, and it's still there. If saving fails, the draft stays open so you

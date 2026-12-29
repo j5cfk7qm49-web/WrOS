@@ -1,19 +1,35 @@
 { pkgs, lib, version, src }:
+let
+  # The pages that the app or its help sends a writer to, and the one that explains the
+  # licences. The rest of docs/ is for people who work on WrOS, and stays in the repository.
+  # os/tests/test_installed_pages.py checks this list against the app and the help.
+  pages = [
+    "CONTENT_LICENSES.md"
+    "FEATURE_MATRIX.md"
+    "INSTALLATION.md"
+    "NATIVE_BACKUP.md"
+  ];
+in
 pkgs.stdenv.mkDerivation {
   pname = "wros-licenses";
   inherit version;
   src = lib.fileset.toSource {
     root = src;
-    fileset = lib.fileset.unions [
+    fileset = lib.fileset.unions ([
       (src + "/LICENSE")
       (src + "/packaging/copyright")
       (src + "/assets/DEJAVU-LICENSE")
       (src + "/assets/dict/DICTIONARY-LICENSE")
       (src + "/assets/fonts/UNIFONT-OFL-1.1.txt")
       (src + "/assets/fonts/UNIFONT-SOURCE.md")
-      (src + "/docs")
+      (lib.fileset.fileFilter (file: lib.hasSuffix "licenses.json" file.name) (src + "/docs"))
+      (src + "/docs/keyboard-reference.html")
+      (src + "/docs/upstream-notice-sources.json")
+      (src + "/docs/python-tools-lock.json")
+      (src + "/docs/python-tool-notices.json")
       (src + "/os/licenses")
-    ];
+    ]
+    ++ map (page: src + "/docs/${page}") pages);
   };
 
   buildPhase = ''
@@ -27,7 +43,6 @@ pkgs.stdenv.mkDerivation {
     install -m 644 assets/fonts/UNIFONT-SOURCE.md "$out/share/doc/wros/UNIFONT-SOURCE.md"
     install -m 644 docs/*.md "$out/share/doc/wros/docs/"
     install -m 644 docs/*licenses.json "$out/share/doc/wros/docs/"
-    install -m 644 docs/feature-status.json "$out/share/doc/wros/feature-status.json"
     install -m 644 docs/keyboard-reference.html "$out/share/doc/wros/keyboard-reference.html"
     install -m 644 docs/upstream-notice-sources.json "$out/share/doc/wros/upstream-notice-sources.json"
     install -m 644 docs/python-tools-lock.json "$out/share/doc/wros/python-tools-lock.json"
