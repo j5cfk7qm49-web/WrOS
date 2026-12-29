@@ -2530,6 +2530,95 @@ mod tests {
         });
     }
 
+    fn r5_solo_app() -> (tempfile::TempDir, App) {
+        let (dir, mut app) = paired_app();
+        app.pair.use_project(&app.project.root, TWO_SCREENS.into());
+        assert_eq!(app.pair.mode, Mode::Solo);
+        assert!(!app.pair.pending);
+        (dir, app)
+    }
+
+    fn fail_solo_room_request(desk: &mut Desk, app: &App, project: PathBuf) {
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Err(io::Error::other("lost the reply"))).unwrap();
+        desk.asked_full = Some(false);
+        desk.flight = Some(Flight {
+            layout: None,
+            mode: Mode::Solo,
+            preview: false,
+            project,
+            setup: app.pair.setup_key.clone(),
+            solo_rollback: None,
+            result,
+        });
+    }
+
+    #[test]
+    fn r5_a_late_room_failure_does_not_count_as_the_new_desks_request() {
+        let (dir, mut app) = r5_solo_app();
+        let mut desk = Desk::default();
+        fail_solo_room_request(&mut desk, &app, dir.path().join("previous"));
+        desk.tick_state(&mut app);
+        assert!(desk.asked_full.is_none());
+    }
+
+    #[test]
+    fn r5_a_solo_room_request_has_a_second_chance() {
+        let (dir, mut app) = r5_solo_app();
+        let mut desk = Desk {
+            socket: Some(dir.path().join("unused-sway.sock")),
+            ..Desk::default()
+        };
+        fail_solo_room_request(&mut desk, &app, app.project.root.clone());
+        desk.tick_state(&mut app);
+        let retry = desk.flight.take().expect("the room is requested again");
+        assert_eq!(retry.project, app.project.root);
+
+        fail_solo_room_request(&mut desk, &app, app.project.root.clone());
+        desk.tick_state(&mut app);
+        assert!(desk.flight.is_none(), "the retry is bounded");
+    }
+
+    #[test]
+    fn r5_a_failed_hotplug_check_reports_the_error() {
+        let (dir, mut app) = r5_solo_app();
+        let mut desk = Desk {
+            socket: Some(dir.path().join("unused-sway.sock")),
+            screens_changed: true,
+            ..Desk::default()
+        };
+        desk.tick_state(&mut app);
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Err(io::Error::other("lost the reply"))).unwrap();
+        desk.discovery.as_mut().unwrap().result = result;
+        assert!(desk.poll_discovery(&mut app));
+        assert!(app.msg.contains("Could not check the connected screens"));
+        assert_eq!(app.pair.setup_key, TWO_SCREENS);
+    }
+
+    #[test]
+    fn r5_unplugging_the_keyboard_screen_in_solo_refocuses_the_view() {
+        let (dir, mut app) = r5_solo_app();
+        app.pair.on = "HDMI-A-1".into();
+        let mut desk = Desk {
+            socket: Some(dir.path().join("unused-sway.sock")),
+            on: app.pair.on.clone(),
+            asked_full: Some(true),
+            ..Desk::default()
+        };
+        feed_discovery(
+            &mut desk,
+            &app,
+            DiscoveryPurpose::Project,
+            "eDP-1:1280x800",
+            "eDP-1",
+        );
+        desk.tick_state(&mut app);
+        assert_eq!(desk.on, "eDP-1");
+        assert_eq!(app.pair.on, "eDP-1");
+        assert_eq!(desk.flight.as_ref().expect("refocus solo").mode, Mode::Solo);
+    }
+
     const TWO_SCREENS: &str = "HDMI-A-1:1920x1080+eDP-1:1280x800";
 
     /// Pressed right after signing in, before sway has said which screens there are.
