@@ -1222,6 +1222,30 @@ mod tests {
         assert!(place.is_symlink());
     }
 
+    #[test]
+    fn restored_notes_keep_the_other_places_if_one_cannot_be_saved() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library();
+        let reader = &library.places[0].1;
+        fs::remove_file(reader.join("a.json")).unwrap();
+        let mut notes = red.notes();
+        assert_eq!(notes.places.len(), 1);
+        let (staged, _) = &notes.places[0];
+        fs::remove_file(staged).unwrap();
+
+        let other = tempfile::NamedTempFile::new_in(reader).unwrap();
+        fs::write(other.path(), r#"{"page":4}"#).unwrap();
+        let place = reader.join("b.json");
+        notes.places.push((other.into_temp_path(), place.clone()));
+
+        let settled = red.back.settle(&notes, &library.path, false);
+        assert_eq!(
+            fs::read_to_string(place).as_deref().ok(),
+            Some(r#"{"page":4}"#)
+        );
+        assert!(settled.is_ok(), "the library was already installed: {settled:?}");
+    }
+
     fn waiting_for_lamps() -> (Laptop, PathBuf) {
         let mut red = laptop(Laptop::commonplace);
         let library = red.library().path;
