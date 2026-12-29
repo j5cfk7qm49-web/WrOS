@@ -14,7 +14,9 @@ missing or unsupported linked metadata before assigning replacement identities.
 
 Writing checks use local Spellbook/optional Harper, Proselint and Nabokov/spaCy.
 Dictionary and thesaurus lookups use local WordNet. Word/EPUB generation is local;
-PDF conversion uses the existing headless LibreOffice adapter when installed. Export preserves
+PDFs are made on the laptop by Typst, which fetches nothing. Headless
+LibreOffice can make manuscript PDFs when Typst is unavailable. Paperback
+PDFs need Typst, and MLA PDFs need Typst and Liberation Serif. Export preserves
 URL text without fetching the linked resource. These features do not call a
 hosted AI, online grammar or cloud document service.
 
@@ -100,7 +102,8 @@ when it opens, 90 seconds after the last save or edit and every 5 minutes while 
 is open. The app also requests a final sync after saving before closing a project
 or shutting down; retry the action once the run finishes. Sleep starts a final sync
 without delaying the lock. It sends only
-files that changed since the last agreed version. Those copies are plaintext.
+files that changed since the last agreed version, and leaves out the book file and the
+plain copies WrOS makes in `typst/`. What it sends is plaintext.
 Offline runs fail quietly and wait for the next one.
 
 For a synced project, the helper also lists, verifies, uploads and fetches Git

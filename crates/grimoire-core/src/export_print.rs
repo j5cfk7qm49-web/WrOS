@@ -23,14 +23,27 @@
 //! DOCX's odd-page section breaks by giving the skipped page the chapter's
 //! first-page style, which puts a running head on the chapter's opening
 //! page; Word gets them right.)
+//!
+//! With Typst here (in WrOS it always is) the PDF is made from a third way of
+//! writing the model ([`typst`]), and LibreOffice isn't needed.
+
+mod typst;
+
+pub use typst::Face;
 
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use crate::export::{Block, Book, Piece, blocks, chapter_heading, inline, pack, xml_escape};
+use crate::clean::Side;
+use crate::export::{
+    Block, Book, Pictures, Piece, blocks, book_typography, chapter_heading, docx_words, pack,
+    xml_escape,
+};
 use crate::project::{EbookMeta, PaperbackMeta};
+use crate::prose::inline;
+use crate::typeset::SpacedHyphen;
 
 /// A paperback's page size, in inches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +81,16 @@ impl Trim {
             Trim::T525x8 => (5.25, 8.0),
             Trim::T55x85 => (5.5, 8.5),
             Trim::T6x9 => (6.0, 9.0),
+        }
+    }
+
+    /// How the settings write it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Trim::T5x8 => "5x8",
+            Trim::T525x8 => "5.25x8",
+            Trim::T55x85 => "5.5x8.5",
+            Trim::T6x9 => "6x9",
         }
     }
 
@@ -202,9 +225,34 @@ const NOTE_CLOSE: char = '\u{E001}';
 #[derive(Default)]
 struct Notes {
     list: Vec<Note>,
+    /// How a hyphen between spaces is set.
+    hyphen: SpacedHyphen,
+    pictures: Pictures,
+    drawings: usize,
+    /// The most a picture may take, in points.
+    room: (f64, f64),
 }
 
 impl Notes {
+    /// A picture and the words under it.
+    fn picture(&mut self, found: crate::pictures::Alone, typed: &str) -> Vec<Para> {
+        let Some(shown) = self.pictures.find(found.file) else {
+            return vec![Para::text(Style::Centred, typed)];
+        };
+        let size = shown.picture.fit(self.room.0, self.room.1);
+        let words = self.pictures.words(found.words);
+        let mut out = vec![Para::new(Style::Picture, Vec::new())];
+        out[0].picture = Some(Drawn {
+            word: shown.word(&words, size, &mut self.drawings),
+            typst: shown.typst(size),
+            office: (shown.name(), size.0, size.1),
+        });
+        if !words.is_empty() {
+            out.push(Para::text(Style::Caption, &words));
+        }
+        out
+    }
+
     /// `text` with its footnote definitions taken out and each reference
     /// replaced by a marker for the next note number. A reference without a
     /// definition, a definition used nowhere, or two definitions with one label
@@ -235,7 +283,8 @@ impl Notes {
             let Some(definition) = analysis.definitions.get(&key) else {
                 bail!("resolve missing or duplicate footnotes before exporting the paperback");
             };
-            self.list.push(note_paras(&definition.content));
+            let note = book_typography(&definition.content, self.hyphen);
+            self.list.push(note_paras(&note));
             edits.push((
                 reference.offset..reference.end_offset,
                 format!("{NOTE_OPEN}{}{NOTE_CLOSE}", self.list.len()),
@@ -246,7 +295,8 @@ impl Notes {
         for (range, with) in edits {
             out.replace_range(range, &with);
         }
-        Ok(out)
+        // `prose` left this text as it was typed, for its footnotes' names.
+        Ok(book_typography(&out, self.hyphen).into_owned())
     }
 }
 
@@ -315,16 +365,21 @@ enum Style {
     SubHeading,
     Ornament,
     Quote,
+    Item,
+    Centred,
+    Right,
     BookTitle,
     BookAuthor,
     Copyright,
     MatterCentered,
     MatterText,
     MatterHeading,
+    Picture,
+    Caption,
 }
 
 impl Style {
-    const ALL: [Style; 15] = [
+    const ALL: [Style; 20] = [
         Style::Blank,
         Style::Body,
         Style::BodyFirst,
@@ -334,12 +389,17 @@ impl Style {
         Style::SubHeading,
         Style::Ornament,
         Style::Quote,
+        Style::Item,
+        Style::Centred,
+        Style::Right,
         Style::BookTitle,
         Style::BookAuthor,
         Style::Copyright,
         Style::MatterCentered,
         Style::MatterText,
         Style::MatterHeading,
+        Style::Picture,
+        Style::Caption,
     ];
 
     fn id(self) -> &'static str {
@@ -353,12 +413,17 @@ impl Style {
             Style::SubHeading => "SubHeading",
             Style::Ornament => "Ornament",
             Style::Quote => "BookQuote",
+            Style::Item => "ListItem",
+            Style::Centred => "Centred",
+            Style::Right => "RightAligned",
             Style::BookTitle => "BookTitle",
             Style::BookAuthor => "BookAuthor",
             Style::Copyright => "Copyright",
             Style::MatterCentered => "MatterCentered",
             Style::MatterText => "MatterText",
             Style::MatterHeading => "MatterHeading",
+            Style::Picture => "Picture",
+            Style::Caption => "Caption",
         }
     }
 
@@ -373,12 +438,17 @@ impl Style {
             Style::SubHeading => "Scene Heading",
             Style::Ornament => "Scene Break",
             Style::Quote => "Book Quote",
+            Style::Item => "List Item",
+            Style::Centred => "Centred",
+            Style::Right => "Right Aligned",
             Style::BookTitle => "Book Title",
             Style::BookAuthor => "Book Author",
             Style::Copyright => "Copyright",
             Style::MatterCentered => "Matter Centred",
             Style::MatterText => "Matter Text",
             Style::MatterHeading => "Matter Heading",
+            Style::Picture => "Picture",
+            Style::Caption => "Caption",
         }
     }
 }
@@ -390,6 +460,17 @@ struct Para {
     /// The first letter (with any quotation mark before it) as a two-line
     /// drop cap.
     drop: bool,
+    /// It's this, and has no spans.
+    picture: Option<Drawn>,
+}
+
+/// A picture as each writer says it.
+#[derive(Debug, Clone, PartialEq)]
+struct Drawn {
+    word: String,
+    typst: String,
+    /// For LibreOffice: its name, its width and its height.
+    office: (String, f64, f64),
 }
 
 impl Para {
@@ -398,6 +479,7 @@ impl Para {
             style,
             spans,
             drop: false,
+            picture: None,
         }
     }
 
@@ -535,13 +617,46 @@ fn scene_paras(
                 out.push(Para::text(Style::Ornament, &layout.ornament));
                 first = true;
             }
-            Block::Quote(t) => {
-                out.push(Para::new(Style::Quote, spans(t, 0)));
+            Block::Quote(lines) => {
+                quoted(&lines, out);
+                first = true;
+            }
+            Block::Item(mark, t) => {
+                out.push(item(mark, t));
+                first = true;
+            }
+            Block::Set(side, t) => {
+                out.push(set(side, t));
+                first = true;
+            }
+            Block::Picture(found, typed) => {
+                out.extend(notes.picture(found, typed));
                 first = true;
             }
         }
     }
     Ok(())
+}
+
+/// The lines of a letter or a poem. An empty one is as high as the others.
+fn quoted(lines: &[&str], out: &mut Vec<Para>) {
+    out.extend(lines.iter().map(|t| Para::new(Style::Quote, spans(t, 0))));
+}
+
+/// One of a list. Its words line up after the dot or number.
+fn item(mark: &str, text: &str) -> Para {
+    let mut words = plain_span(&format!("{mark}\t"));
+    words.extend(spans(text, 0));
+    Para::new(Style::Item, words)
+}
+
+fn set(side: Side, text: &str) -> Para {
+    let style = if side == Side::Right {
+        Style::Right
+    } else {
+        Style::Centred
+    };
+    Para::new(style, spans(text, 0))
 }
 
 /// A page of front or back matter, as the author wrote it.
@@ -558,7 +673,16 @@ fn matter_paras(
             Block::Para(t) => Para::new(para, spans(t, 0)),
             Block::Heading(t) => Para::new(heading, spans(t, 0)),
             Block::Break => Para::text(Style::Ornament, "*"),
-            Block::Quote(t) => Para::new(Style::Quote, spans(t, 0)),
+            Block::Quote(lines) => {
+                quoted(&lines, out);
+                continue;
+            }
+            Block::Item(mark, t) => item(mark, t),
+            Block::Set(side, t) => set(side, t),
+            Block::Picture(found, typed) => {
+                out.extend(notes.picture(found, typed));
+                continue;
+            }
         });
     }
     Ok(())
@@ -567,7 +691,18 @@ fn matter_paras(
 /// The whole book as sections of paragraphs.
 fn build(b: &Book, pr: &Print) -> Result<(Vec<Section>, Vec<Note>)> {
     let layout = &pr.layout;
-    let mut notes = Notes::default();
+    let (width, height) = layout.trim.inches();
+    let (top, bottom, inside, outside) = margins(estimate_pages(b, layout, pr.back.len()));
+    let mut notes = Notes {
+        list: Vec::new(),
+        hyphen: b.look.spaced_hyphen,
+        pictures: b.pictures.clone(),
+        drawings: 0,
+        room: (
+            (width - inside - outside) * 72.0,
+            (height - top - bottom) * 72.0 * 0.7,
+        ),
+    };
     let mut out: Vec<Section> = Vec::new();
     let section = |start, heads, paras| Section {
         start,
@@ -731,10 +866,13 @@ fn build(b: &Book, pr: &Print) -> Result<(Vec<Section>, Vec<Note>)> {
 /// same book. Sizes in points.
 struct Look {
     align: &'static str,
+    /// Of its first line. Less than nothing: the others are set in.
     indent: f64,
     margin_lr: f64,
     before: f64,
     after: f64,
+    /// No space before or after it next to a line of the same style.
+    together: bool,
     size: f64,
     /// Exact line height.
     line: f64,
@@ -755,6 +893,7 @@ fn look(style: Style, l: &Layout) -> Look {
         margin_lr: 0.0,
         before: 0.0,
         after: 0.0,
+        together: false,
         size,
         line: lead,
         italic: false,
@@ -825,6 +964,18 @@ fn look(style: Style, l: &Layout) -> Look {
             line: size * 0.95 * 1.3,
             before: lead / 2.0,
             after: lead / 2.0,
+            together: true,
+            ..base
+        },
+        Style::Item => Look {
+            align: "left",
+            indent: -size * 1.6,
+            margin_lr: size * 3.2,
+            ..base
+        },
+        Style::Centred => centred(base),
+        Style::Right => Look {
+            align: "right",
             ..base
         },
         Style::BookTitle => centred(Look {
@@ -865,6 +1016,19 @@ fn look(style: Style, l: &Layout) -> Look {
             tracking: 2.0,
             keep_next: true,
             heading: Some(1),
+            ..base
+        }),
+        Style::Picture => centred(Look {
+            before: lead,
+            after: lead / 2.0,
+            keep_next: true,
+            ..base
+        }),
+        Style::Caption => centred(Look {
+            size: size * 0.9,
+            line: size * 0.9 * 1.3,
+            italic: true,
+            after: lead,
             ..base
         }),
     }
@@ -949,11 +1113,8 @@ fn docx_runs(spans: &[Span]) -> String {
             }
             out.push_str("</w:rPr>");
         }
-        let _ = write!(
-            out,
-            "<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            xml_escape(&s.text)
-        );
+        out.push_str(&docx_words(&s.text));
+        out.push_str("</w:r>");
     }
     out
 }
@@ -982,7 +1143,10 @@ fn docx_para(p: &Para, layout: &Layout, sect: Option<&str>) -> String {
         "<w:p><w:pPr><w:pStyle w:val=\"{}\"/>{}</w:pPr>{}</w:p>",
         p.style.id(),
         sect.unwrap_or(""),
-        docx_runs(&spans)
+        match &p.picture {
+            Some(drawn) => drawn.word.clone(),
+            None => docx_runs(&spans),
+        }
     );
     out
 }
@@ -1014,17 +1178,33 @@ fn docx_styles(layout: &Layout, lang: &str) -> String {
         ppr.push_str("<w:widowControl/>");
         let _ = write!(
             ppr,
-            "<w:spacing w:before=\"{}\" w:after=\"{}\" w:line=\"{}\" w:lineRule=\"exact\"/>\
-             <w:ind w:left=\"{3}\" w:right=\"{3}\" w:firstLine=\"{4}\"/><w:jc w:val=\"{5}\"/>",
+            "<w:spacing w:before=\"{}\" w:after=\"{}\" {}/>\
+             <w:ind w:left=\"{3}\" w:right=\"{3}\" w:{7}=\"{4}\"/>{5}<w:jc w:val=\"{6}\"/>",
             tw(k.before),
             tw(k.after),
-            tw(k.line),
+            if style == Style::Picture {
+                // As high as the picture is.
+                "w:line=\"240\" w:lineRule=\"auto\"".to_string()
+            } else {
+                format!("w:line=\"{}\" w:lineRule=\"exact\"", tw(k.line))
+            },
             tw(k.margin_lr),
-            tw(k.indent),
+            tw(k.indent.abs()),
+            if k.together {
+                "<w:contextualSpacing/>"
+            } else {
+                ""
+            },
             match k.align {
                 "center" => "center",
                 "left" => "left",
+                "right" => "right",
                 _ => "both",
+            },
+            if k.indent < 0.0 {
+                "hanging"
+            } else {
+                "firstLine"
             }
         );
         if let Some(level) = k.heading {
@@ -1232,7 +1412,7 @@ fn docx(
         }
         files.push(("word/footnotes.xml".into(), docx_notes(notes)));
     }
-    pack(&files)
+    pack(&b.pictures.word_parts(files))
 }
 
 /// The footnote text and reference styles: smaller type, single-spaced.
@@ -1332,6 +1512,8 @@ const ODF_NS: &str = "xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:offic
      xmlns:text=\"urn:oasis:names:tc:opendocument:xmlns:text:1.0\" \
      xmlns:fo=\"urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0\" \
      xmlns:svg=\"urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0\" \
+     xmlns:draw=\"urn:oasis:names:tc:opendocument:xmlns:drawing:1.0\" \
+     xmlns:xlink=\"http://www.w3.org/1999/xlink\" \
      xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
      xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\"";
 
@@ -1397,13 +1579,20 @@ fn fodt(b: &Book, pr: &Print, sections: &[Section], notes: &[Note], pages: usize
             side = pt(k.margin_lr),
             before = pt(k.before),
             after = pt(k.after),
-            line = pt(k.line)
+            line = if style == Style::Picture {
+                "100%".into()
+            } else {
+                pt(k.line)
+            }
         );
         if k.keep_next {
             para.push_str(" fo:keep-with-next=\"always\"");
         }
         if k.align == "justify" {
             para.push_str(" fo:text-align-last=\"start\"");
+        }
+        if k.together {
+            para.push_str(" style:contextual-spacing=\"true\"");
         }
         let mut text = format!("fo:font-size=\"{}\"", pt(k.size));
         if k.italic {
@@ -1580,7 +1769,7 @@ fn fodt(b: &Book, pr: &Print, sections: &[Section], notes: &[Note], pages: usize
                 continue;
             }
             let bits = u8::from(sp.italic) | (u8::from(sp.bold) << 1) | (u8::from(sp.small) << 2);
-            let text = xml_escape(&sp.text);
+            let text = fodt_words(&sp.text);
             if bits == 0 {
                 out.push_str(&text);
             } else {
@@ -1606,7 +1795,10 @@ fn fodt(b: &Book, pr: &Print, sections: &[Section], notes: &[Note], pages: usize
             let _ = writeln!(
                 s,
                 "<text:p text:style-name=\"{style}\">{}</text:p>",
-                span_xml(&p.spans)
+                match &p.picture {
+                    Some(drawn) => fodt_picture(drawn),
+                    None => span_xml(&p.spans),
+                }
             );
         }
     }
@@ -1614,12 +1806,30 @@ fn fodt(b: &Book, pr: &Print, sections: &[Section], notes: &[Note], pages: usize
     s
 }
 
+/// A picture that stands beside the document.
+fn fodt_picture(drawn: &Drawn) -> String {
+    let (name, width, height) = &drawn.office;
+    format!(
+        "<draw:frame text:anchor-type=\"as-char\" svg:width=\"{}\" svg:height=\"{}\">\
+         <draw:image xlink:href=\"{name}\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame>",
+        pt(*width),
+        pt(*height)
+    )
+}
+
+/// Words with their tabs and new lines as ODF writes them.
+fn fodt_words(text: &str) -> String {
+    xml_escape(text)
+        .replace('\n', "<text:line-break/>")
+        .replace('\t', "<text:tab/>")
+}
+
 /// Spans as ODF text, for a footnote's paragraphs (which hold no notes).
 fn fodt_spans(spans: &[Span]) -> String {
     let mut out = String::new();
     for sp in spans {
         let bits = u8::from(sp.italic) | (u8::from(sp.bold) << 1) | (u8::from(sp.small) << 2);
-        let text = xml_escape(&sp.text);
+        let text = fodt_words(&sp.text);
         if bits == 0 {
             out.push_str(&text);
         } else {
@@ -1630,6 +1840,13 @@ fn fodt_spans(spans: &[Span]) -> String {
         }
     }
     out
+}
+
+/// The print edition as Typst, set in `face`.
+pub(crate) fn typeset(b: &Book, pr: &Print, face: &Face) -> Result<String> {
+    let (sections, notes) = build(b, pr)?;
+    let pages = estimate_pages(b, &pr.layout, pr.back.len());
+    Ok(typst::document(b, pr, &sections, &notes, pages, face))
 }
 
 /// The print edition: the DOCX, and the LibreOffice document for the PDF.
@@ -1668,10 +1885,10 @@ fn soffice() -> Option<(Vec<String>, bool)> {
 /// Make `pdf` from the paperback's LibreOffice document, fonts embedded and
 /// the blank pages a printer needs kept. Says how to get LibreOffice when it
 /// isn't there.
-pub fn to_pdf(document: &str, pdf: &Path) -> Result<PathBuf> {
+pub fn to_pdf(document: &str, pictures: &Pictures, pdf: &Path) -> Result<PathBuf> {
     let Some((cmd, sandboxed)) = soffice() else {
         bail!(
-            "no PDF: LibreOffice isn't installed — get it from libreoffice.org (or `flatpak install flathub org.libreoffice.LibreOffice`) and export again, or open {} in Word and save it as PDF",
+            "no PDF: that takes LibreOffice, which isn't installed. Get it free from libreoffice.org (or `flatpak install flathub org.libreoffice.LibreOffice`) and export again, or open {} in Word and save it as PDF",
             pdf.with_extension("docx")
                 .file_name()
                 .unwrap_or_default()
@@ -1689,7 +1906,9 @@ pub fn to_pdf(document: &str, pdf: &Path) -> Result<PathBuf> {
     std::fs::create_dir_all(&stage).with_context(|| format!("creating {}", stage.display()))?;
     let src = stage.join("paperback.fodt");
     std::fs::write(&src, document).with_context(|| format!("writing {}", src.display()))?;
-    let result = convert(&cmd, &stage, &src, pdf);
+    let result = pictures
+        .put_beside(document, &stage)
+        .and_then(|()| convert(&cmd, &stage, &src, pdf));
     let _ = std::fs::remove_dir_all(&stage);
     result
 }
@@ -1729,7 +1948,7 @@ fn convert(cmd: &[String], stage: &Path, src: &Path, pdf: &Path) -> Result<PathB
         bail!("no PDF: LibreOffice couldn't lay out the paperback");
     }
     let bytes = std::fs::read(&made).context("reading the PDF")?;
-    crate::atomic::write(pdf, &bytes)?;
+    crate::made::put(crate::made::book_of(pdf), pdf, &bytes)?;
     Ok(pdf.to_path_buf())
 }
 

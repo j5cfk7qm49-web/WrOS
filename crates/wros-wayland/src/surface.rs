@@ -2,7 +2,7 @@
 
 use crate::{
     CellPos, CellSize, Modifiers, PixelSize, PointerButton, WindowConfig, WindowEvent, WindowId,
-    shm::{BufferRing, blit_pixels_xrgb8888, cells_for_pixels, pixel_to_cell},
+    shm::{BufferRing, blit_pixels_xrgb8888, cells_for_pixels, clear_cells, pixel_to_cell},
 };
 use std::{collections::BTreeMap, io};
 use wros_graphics::{Pixels, TextSize};
@@ -22,6 +22,9 @@ pub struct SurfaceSlot {
     pub scale: u32,
     pub raster: Pixels,
     pub images: Vec<crate::image::Placement>,
+    /// Cells nothing is drawn on, where what is under the surface shows through.
+    /// Only an overlay's buffer can be seen through.
+    pub holes: Vec<CellPos>,
     pub ring: BufferRing,
     pub focused: bool,
     pub pointer_cell: CellPos,
@@ -43,6 +46,7 @@ impl SurfaceSlot {
             scale: 1,
             raster,
             images: Vec::new(),
+            holes: Vec::new(),
             ring: BufferRing::new(),
             focused: false,
             pointer_cell: CellPos { column: 0, row: 0 },
@@ -62,6 +66,7 @@ impl SurfaceSlot {
         self.cell_size = cells_for_pixels(pixels_size);
         self.raster = TextSize::Writing.raster(self.cell_size.columns, self.cell_size.rows);
         self.images.clear();
+        self.holes.clear();
         true
     }
 
@@ -171,6 +176,7 @@ impl SurfaceTable {
             ));
         }
         crate::image::composite(&slot.images, slot.pixels_size, dst);
+        clear_cells(&slot.holes, slot.pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
         Ok(Some(buf_index))

@@ -746,6 +746,16 @@ fn is_pdf_delimiter(b: u8) -> bool {
     )
 }
 
+fn pdf_word_end(b: u8) -> bool {
+    b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b)
+}
+
+fn pdf_keyword(bytes: &[u8], at: usize, word: &[u8]) -> bool {
+    bytes[at..].starts_with(word)
+        && (at == 0 || pdf_word_end(bytes[at - 1]))
+        && bytes.get(at + word.len()).is_none_or(|&b| pdf_word_end(b))
+}
+
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -928,11 +938,7 @@ fn find_indirect_object_end(buf: &[u8]) -> Option<usize> {
         if idx >= buf.len() {
             return None;
         }
-        if buf[idx..].starts_with(b"endobj")
-            && buf
-                .get(idx + b"endobj".len())
-                .is_none_or(|&b| b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b))
-        {
+        if pdf_keyword(buf, idx, b"endobj") {
             return Some(idx + b"endobj".len());
         }
         let next = skip_pdf_value(buf, idx);
@@ -1228,7 +1234,7 @@ fn read_active_catalog_xmp(
         let data_end = find_bytes(rest, b"endstream").unwrap_or(rest.len());
         &rest[..data_end.min(max_packet)]
     };
-    if let Some(packet) = extract_xmp_packet(stream_bytes, max_packet) {
+    if let Some((_, packet)) = extract_xmp_packet(stream_bytes, max_packet) {
         Some(parse_xmp(packet))
     } else {
         Some((XmpMetadata::default(), ShortenedMetadata::default()))
@@ -1244,41 +1250,193 @@ fn read_xmp(source: Source<'_>) -> (XmpMetadata, ShortenedMetadata) {
     let ranges: Vec<(u64, usize)> = if source.len <= WINDOW * 2 {
         vec![(0, source.len as usize)]
     } else {
-        vec![(source.len - WINDOW, WINDOW as usize), (0, WINDOW as usize)]
+        vec![(0, WINDOW as usize), (source.len - WINDOW, WINDOW as usize)]
     };
+    let mut windows = Vec::new();
     for (offset, size) in ranges {
-        let Some(buf) = read_slice_at(source, offset, size) else {
-            continue;
+        let Some(bytes) = read_slice_at(source, offset, size) else {
+            return Default::default();
         };
-        if let Some(packet) = extract_xmp_packet(&buf, MAX_PACKET) {
-            return parse_xmp(packet);
-        }
+        windows.push((offset, bytes));
     }
-    (XmpMetadata::default(), ShortenedMetadata::default())
+    document_xmp_packet(&windows, MAX_PACKET).map_or_else(Default::default, parse_xmp)
 }
 
-fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<&str> {
-    let start_markers: &[&[u8]] = &[b"<x:xmpmeta", b"<rdf:RDF"];
-    let end_markers: &[&[u8]] = &[b"</x:xmpmeta>", b"</rdf:RDF>"];
-    for (start_tag, end_tag) in start_markers.iter().zip(end_markers.iter()) {
-        if let Some(start) = find_bytes(haystack, start_tag) {
-            let tail = &haystack[start..haystack.len().min(start + max_len)];
-            if let Some(rel_end) = find_bytes(tail, end_tag) {
-                let slice = &tail[..rel_end + end_tag.len()];
-                if let Ok(text) = std::str::from_utf8(slice) {
-                    return Some(text);
+/// Without an object list, accept only packets that agree after rewrites.
+/// Each window starts a new scan. Only object identities cross a gap.
+fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&str> {
+    let mut candidates = std::collections::HashMap::new();
+    let mut unnamed = None;
+    for (_, buf) in windows {
+        let mut pos = 0;
+        let mut header = None;
+        let mut in_stream = false;
+        let mut scan = XmpScan::default();
+        while pos < buf.len() {
+            if buf[pos] == b'<'
+                && let Some(packet) = scan.at(buf, pos, max_len)
+            {
+                if let Some(id) = header {
+                    candidates.insert(id, Some(packet));
+                } else {
+                    if unnamed.is_some_and(|old| old != packet) {
+                        return None;
+                    }
+                    unnamed = Some(packet);
                 }
+                pos += packet.len();
+                continue;
+            }
+            if in_stream {
+                if buf[pos] == b'e' && pdf_keyword(buf, pos, b"endstream") {
+                    in_stream = false;
+                    pos += b"endstream".len();
+                } else {
+                    pos += 1;
+                }
+                continue;
+            }
+            match buf[pos] {
+                b'(' => pos = skip_pdf_literal_string(buf, pos),
+                b'%' => pos = skip_pdf_ws_and_comments(buf, pos),
+                b'/' => {
+                    pos += 1;
+                    pos += buf[pos..].iter().take_while(|&&b| !pdf_word_end(b)).count();
+                }
+                b'e' if pdf_keyword(buf, pos, b"endobj") => {
+                    header = None;
+                    pos += b"endobj".len();
+                }
+                b's' if pdf_keyword(buf, pos, b"stream") => {
+                    in_stream = true;
+                    pos += b"stream".len();
+                }
+                b'o' if pdf_keyword(buf, pos, b"obj") => {
+                    if let Some(id) = object_header(buf, pos) {
+                        if let Some(old) = candidates.get_mut(&id) {
+                            *old = None;
+                        }
+                        header = Some(id);
+                    }
+                    pos += b"obj".len();
+                }
+                _ => pos += 1,
             }
         }
     }
+    let mut agreed = unnamed;
+    for latest in candidates.into_values() {
+        let packet = latest?;
+        if agreed.is_some_and(|old| old != packet) {
+            return None;
+        }
+        agreed = Some(packet);
+    }
+    agreed
+}
+
+/// Read the number and generation immediately before an obj token.
+fn object_header(buf: &[u8], pos: usize) -> Option<(u32, u16)> {
+    let space = |b: u8| matches!(b, b' ' | b'\t' | b'\r' | b'\n' | 0 | 12);
+    let mut end = pos;
+    let mut previous = || {
+        let old = end;
+        while end > 0 && space(buf[end - 1]) {
+            end -= 1;
+        }
+        if old == end {
+            return None;
+        }
+        let stop = end;
+        while end > 0 && buf[end - 1].is_ascii_digit() {
+            end -= 1;
+        }
+        std::str::from_utf8(&buf[end..stop]).ok()
+    };
+    let generation = previous()?.parse().ok()?;
+    let number = previous()?.parse().ok()?;
+    if end > 0 && !space(buf[end - 1]) && !is_pdf_delimiter(buf[end - 1]) {
+        return None;
+    }
+    Some((number, generation))
+}
+
+/// The first packet and where it starts.
+fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<(usize, &str)> {
+    let mut scan = XmpScan::default();
+    for (start, &byte) in haystack.iter().enumerate() {
+        if byte == b'<'
+            && let Some(packet) = scan.at(haystack, start, max_len)
+        {
+            return Some((start, packet));
+        }
+    }
     None
+}
+
+/// Closing tags and invalid bytes already seen in this read window.
+#[derive(Default)]
+struct XmpScan {
+    scanned: [usize; 2],
+    invalid_until: [usize; 2],
+}
+
+impl XmpScan {
+    fn at<'a>(&mut self, bytes: &'a [u8], start: usize, max_len: usize) -> Option<&'a str> {
+        const TAGS: [(&[u8], &[u8]); 2] = [
+            (b"<x:xmpmeta", b"</x:xmpmeta>"),
+            (b"<rdf:RDF", b"</rdf:RDF>"),
+        ];
+        for (i, (open, close)) in TAGS.into_iter().enumerate() {
+            if start < self.invalid_until[i] || !bytes[start..].starts_with(open) {
+                continue;
+            }
+            let stop = bytes.len().min(start.saturating_add(max_len));
+            let from = start.max(self.scanned[i]);
+            if let Some(n) = find_bytes(&bytes[from..stop], close) {
+                self.scanned[i] = from + n;
+                let end = from + n + close.len();
+                match std::str::from_utf8(&bytes[start..end]) {
+                    Ok(packet) => return Some(packet),
+                    // Every opening before this bad byte has the same bad prefix.
+                    Err(error) => self.invalid_until[i] = start + error.valid_up_to() + 1,
+                }
+            } else {
+                // A later packet may end just beyond this one's limit.
+                self.scanned[i] = stop.saturating_sub(close.len() - 1);
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static XMP_SCAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn r3_app_invalid_xmp() {
+    let mut data = b"<rdf:RDF>".repeat(1000);
+    data.push(255);
+    data.extend_from_slice(b"</rdf:RDF><rdf:RDF>Hill</rdf:RDF>");
+    XMP_SCAN.set(0);
+    let (_, packet) = extract_xmp_packet(&data, data.len()).unwrap();
+    assert_eq!(packet, "<rdf:RDF>Hill</rdf:RDF>");
+    assert!(XMP_SCAN.get() < 4 * data.len());
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     if needle.is_empty() || needle.len() > haystack.len() {
         return None;
     }
-    haystack.windows(needle.len()).position(|w| w == needle)
+    let mut windows = haystack.windows(needle.len());
+    #[cfg(test)]
+    let count = windows.len();
+    let found = windows.position(|w| w == needle);
+    #[cfg(test)]
+    XMP_SCAN.set(XMP_SCAN.get() + found.map_or(count, |i| i + 1));
+    found
 }
 
 fn parse_xmp(xml: &str) -> (XmpMetadata, ShortenedMetadata) {
@@ -2034,6 +2192,178 @@ mod tests {
         );
     }
 
+    #[test]
+    fn r4_app_pdf_names_and_tokens_do_not_end_a_metadata_object() {
+        let packet = "<rdf:RDF>Rain</rdf:RDF>";
+        for value in ["/endobject", "endobject", "/endobj"] {
+            let pdf = format!(
+                "2 0 obj\n<<>>\nstream\n{packet}\nendstream\nendobj\n\
+                 2 0 obj\n<< /Note {value} >>\nstream\n{packet}\nendstream\nendobj"
+            );
+            assert_eq!(
+                document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+                Some(packet),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn r4_app_pdf_comments_and_strings_are_not_metadata() {
+        let packet = "<rdf:RDF>Rain</rdf:RDF>";
+        let other = "<rdf:RDF>Hail</rdf:RDF>";
+        for extra in [
+            format!("% {other}\n"),
+            format!("3 0 obj\n<< /Note (({other})) >>\nendobj"),
+        ] {
+            let pdf = format!("2 0 obj\n<<>>\nstream\n{packet}\nendstream\nendobj\n{extra}");
+            assert_eq!(
+                document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+                Some(packet)
+            );
+        }
+    }
+
+    #[test]
+    fn r4_app_pdf_remembers_the_work_done_between_packets() {
+        let packet = "<rdf:RDF>Rain</rdf:RDF>";
+        let pdf = format!("<x:xmpmeta>{packet}\n").repeat(300);
+        let len = pdf.len();
+        XMP_SCAN.set(0);
+        assert_eq!(
+            document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+            Some(packet)
+        );
+        assert!(XMP_SCAN.get() < len * 16, "{}", XMP_SCAN.get());
+    }
+
+    #[test]
+    fn r2_app_long_dictionary() {
+        let packet = "<x:xmpmeta><rdf:RDF></rdf:RDF></x:xmpmeta>";
+        let pdf = format!(
+            "2 0 obj\n<<>>\nstream\n{packet}\nendstream\nendobj\n2 0 obj\n<< /Note ({}) >>\nstream\n{packet}\nendstream\nendobj",
+            "a".repeat(5000)
+        );
+        assert_eq!(
+            document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+            Some(packet)
+        );
+    }
+    #[test]
+    fn r2_app_object_number_in_a_string() {
+        let packet = "<x:xmpmeta><rdf:RDF></rdf:RDF></x:xmpmeta>";
+        let pdf = format!(
+            "2 0 obj\n<<>>\nstream\n{packet}\nendstream\nendobj\n3 0 obj\n<< /Note (2 0 obj) >>\nendobj"
+        );
+        assert_eq!(
+            document_xmp_packet(&[(0, pdf.into_bytes())], 8192),
+            Some(packet)
+        );
+    }
+    /// The DOI read from a PDF that lists its objects in a compressed stream, which the reader
+    /// can't follow. `objects` are the metadata objects in file order; `None` is a compressed one.
+    fn doi_without_a_plain_object_list(objects: &[(u32, Option<&str>)]) -> Option<String> {
+        let mut pdf = b"%PDF-1.5\n1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n".to_vec();
+        for (number, doi) in objects {
+            let (filter, data) = match doi {
+                Some(doi) => (
+                    "",
+                    format!(
+                        "<x:xmpmeta><rdf:RDF><prism:doi>{doi}</prism:doi></rdf:RDF></x:xmpmeta>"
+                    ),
+                ),
+                None => (" /Filter /FlateDecode", "squeezed".to_owned()),
+            };
+            pdf.extend_from_slice(
+                format!(
+                    "{number} 0 obj\n<< /Type /Metadata /Subtype /XML{filter} /Length {} >>\nstream\n{data}\nendstream\nendobj\n",
+                    data.len()
+                )
+                .as_bytes(),
+            );
+        }
+        let xref = pdf.len();
+        pdf.extend_from_slice(
+            format!(
+                "90 0 obj\n<< /Type /XRef /Size 91 /Root 1 0 R /Length 4 >>\nstream\n\0\0\0\0\nendstream\nendobj\nstartxref\n{xref}\n%%EOF\n"
+            )
+            .as_bytes(),
+        );
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, &pdf).unwrap();
+        let source = Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        };
+        read_xmp(source).0.doi
+    }
+
+    #[test]
+    fn an_edited_pdf_gives_its_newest_details() {
+        let (old, new) = (Some("10.1000/old"), Some("10.1000/new"));
+        let read = doi_without_a_plain_object_list;
+        assert_eq!(read(&[(2, old)]).as_deref(), old);
+        assert_eq!(read(&[(2, old), (2, new)]).as_deref(), new);
+        assert_eq!(read(&[(12, old), (2, old)]).as_deref(), old, "they agree");
+    }
+
+    #[test]
+    fn details_that_may_not_be_the_document_s_are_left_out() {
+        let (one, other) = (Some("10.1000/one"), Some("10.1000/other"));
+        let read = doi_without_a_plain_object_list;
+        assert_eq!(
+            read(&[(2, one), (12, other)]),
+            None,
+            "a picture has details too"
+        );
+        assert_eq!(
+            read(&[(2, one), (2, None)]),
+            None,
+            "the newest can't be read"
+        );
+    }
+
+    #[test]
+    fn desk_fix_all_agreeing_objects() {
+        let one = Some("10.1000/one");
+        assert_eq!(
+            doi_without_a_plain_object_list(&[(2, one), (12, one), (2, None)]),
+            None
+        );
+    }
+
+    fn read_raw_doi(pdf: &[u8]) -> Option<String> {
+        let mut file = tempfile::tempfile().unwrap();
+        std::io::Write::write_all(&mut file, pdf).unwrap();
+        read_xmp(Source {
+            file: &file,
+            len: pdf.len() as u64,
+            position: 0,
+        })
+        .0
+        .doi
+    }
+    const RDF: &str = "<rdf:RDF><prism:doi>10.1000/one</prism:doi></rdf:RDF>";
+    #[test]
+    fn desk_fix_object_whitespace() {
+        let pdf = format!("%PDF-1.5\n2 0 obj\n{RDF}\nendobj\n2\t0 obj\nsqueezed\nendobj");
+        assert_eq!(read_raw_doi(pdf.as_bytes()), None);
+    }
+    #[test]
+    fn desk_fix_disjoint_windows() {
+        let n = 2 * 1024 * 1024;
+        let mut pdf = vec![b' '; 3 * n];
+        let (a, b) = RDF.split_at(9);
+        pdf[n - a.len()..n].copy_from_slice(a.as_bytes());
+        pdf[2 * n..2 * n + b.len()].copy_from_slice(b.as_bytes());
+        assert_eq!(read_raw_doi(&pdf), None);
+    }
+    #[test]
+    fn desk_fix_forward_rdf_scan() {
+        let pdf = format!("<rdf:RDF>{}{}", " ".repeat(270_000), RDF.repeat(2000));
+        assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+    }
     #[test]
     fn find_pdf_dict_start_skips_comments() {
         let raw = b"1 0 obj\n% << fake >>\n<< /Type /Catalog /Metadata 2 0 R";

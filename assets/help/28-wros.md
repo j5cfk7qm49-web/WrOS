@@ -44,7 +44,7 @@ Workspaces save both documents, each cursor/selection/scroll position, the activ
 
 ## Toggle editable secondary pane
 
-Press `F11` to show or hide the independent editor. The first press opens Choose secondary document: type a scene, character, note or research title and press Enter. To replace its document safely, use Ctrl-K or *View › Choose second document…*. Both panes are fully editable, each with its own undo/redo, cursor, selection and scroll. Clipboard, find/replace and spelling commands target the focused buffer; the clipboard and dictionary are shared. Tab or a click changes the focused editor; commands act on that buffer. Hiding never discards it. At 80×24 the two editors stack; wider writing areas put them side by side.
+Press `F11` to show or hide the independent editor. On the graphical desk it gets a view of its own (see *The graphical desk*). The first press opens Choose secondary document: type a scene, character, note or research title and press Enter. To replace its document safely, use Ctrl-K or *View › Writing view › Choose second document…*. Both panes are fully editable, each with its own undo/redo, cursor, selection and scroll. Clipboard, find/replace and spelling commands target the focused buffer; the clipboard and dictionary are shared. Tab or a click changes the focused editor; commands act on that buffer. Hiding never discards it. At 80×24 the two editors stack; wider writing areas put them side by side.
 
 Only one authoritative editor may own a canonical file. Choosing a document already open focuses its existing pane, including symlink/hard-link aliases on Linux. Both buffers use the existing autosave/history/conflict/recovery path and raw YAML frontmatter. Strict focus hides the secondary; leave with Ctrl-D before using F11. A secondary and an old read-only reference are retained but not drawn simultaneously. No file is copied merely to open another view. To show a different desk view alongside Write, see *The graphical desk*.
 
@@ -59,14 +59,15 @@ to scenes. Session handoff shows the intention you wrote for the next session.
 
 ## Unified WrOS settings
 
-Open Settings from the menu bar. Its five groups are Writing, Look and keyboard,
-System, Backups and accounts, and Updates and recovery. Settings opens over the
+Open Settings from the menu bar. Its six groups are Writing, Look and keyboard,
+System, Backups and accounts, Updates and recovery, and Music. Settings opens over the
 writing page and uses arrow keys, Enter and Esc. System contains Wi-Fi and
 networking, Display, Battery and power, Sound and volume, Date and time, and
 Storage. Backups, Google Drive, updates and recovery have working controls.
 Unsupported services report unavailable. In Display, Night light offers
-separate day and night temperatures in the Wayland writing session. Other
-sessions offer Warm screen. Both use a 15-second Keep/Cancel preview. Experimental
+separate day and night temperatures in the Wayland writing session. It also
+starts if the system journal is unavailable. Other sessions offer Warm screen.
+Both use a 15-second Keep/Cancel preview. Experimental
 automatic brightness and its separate webcam switch start off. See *Settings*.
 Battery and power offers Lock and suspend when available.
 
@@ -82,21 +83,31 @@ second.
 
 Open Settings › System › Wi-Fi and networking › Scan Wi-Fi networks.
 It shows a native list with signal/security and the active network.
-Saved Wi-Fi profiles shows the profiles visible to this session;
-UUIDs distinguish identical names. Refresh clears old results before retrying,
+Saved Wi-Fi profiles shows the networks this laptop knows;
+the UUIDs tell identical names apart. Refresh clears old results before retrying,
 so an unavailable service cannot leave a stale list looking current. These are
-interactive lists: select a scanned network to connect or enter credentials, or
-select a saved profile to connect, reconnect or forget it.
+interactive lists: select a scanned network to connect or type its password, or
+select a saved one to connect again or to choose **Forget saved profile**.
+**Disconnect active Wi-Fi** leaves the network you're on, and **Disable Wi-Fi radio**
+turns Wi-Fi off until you choose **Enable Wi-Fi radio**.
 
-Accounts → Local accounts lists supported local login accounts and identifies
-this session. Google, Drive, synchronization and backups state their actual
+WrOS joins open networks and ones with a password (WPA). It can't sign in to
+the kind many schools and offices have, which asks for a user name as well. WrOS says
+so when you choose one. Use another network there, such as your phone's. You can write
+without any.
+
+*Settings › Backups and accounts › Local accounts* lists the accounts of this laptop and
+says which one is yours. **Change your password** is there too. It changes the password you
+sign in and unlock with. The disk password at start-up stays the same. Google, Drive, synchronization and backups state their actual
 availability. Opening those screens does not enroll an account, fetch documents
 or create a verified backup. Local manuscript history is not a separate backup.
 
 Open Settings › System › Storage › Mounted filesystems. It shows mount paths
 and capacity. Open Settings › Updates and recovery › Updates.
+WrOS waits for your editing activity to be saved before it installs an update. If saving fails, you see why. If the update is already installed, the writing app stays open until you can restart it.
 Choose **Check for WrOS updates** for signed WrOS updates, or **Review a signed
-update bundle by path** for an offline NixOS update bundle. Settings shows how
+update bundle by path** for an offline NixOS update bundle. **Find update media** looks for a
+disc or drive named WROS-UPDATE by itself. Settings shows how
 much has downloaded and when WrOS is checking the files. WrOS retries temporary
 connection problems during a download. If the download still stops partway,
 choose **Check for WrOS updates** again to carry on where it stopped.
@@ -104,14 +115,21 @@ WrOS clears downloads by itself. Once a new version has started properly, its
 download goes. An older one you haven't installed goes when a newer one has finished
 downloading, or before that if there isn't room for both. An update that's already
 staged for a restart isn't affected.
-To update an offline WrOS rc32 laptop to rc33, use the full update bundle on a USB stick.
+
+First you see who signed the update and what it changes. Nothing is installed yet. Then
+there are three ways on. **Stage this update** gets it ready for the next restart. It wants a
+backup of this project from the last 24 hours, if you have backups set up. **Back up, then stage** makes
+that backup first. **Back up, stage and restart** does all of it now. Once an update is staged, WrOS
+offers **Restart now to install the staged update** and **Cancel staged update**. If only the writing app changes,
+**Install now** puts it in without restarting the laptop. **Go back to** asks first as well, and
+**Stay on this version** leaves everything as it is.
+
 A confirmed update is staged for a restart. WrOS checks which firmware this
 laptop's devices need while preparing the update. Settings shows when WrOS is
 unpacking the update or preparing firmware. Any checks or unpacking left after
 you restart appear on the start screen, followed by **Setting up the boot
 entry**. These steps name the work in progress without guessing how long it
-will take. WrOS rc36 brings newer firmware for supported devices. The HP Stream
-uses its built-in
+will take. The HP Stream uses its built-in
 Gemini Lake graphics firmware. Other laptops using the same driver may need the
 full Intel graphics firmware. An online update can download
 extra firmware then. If staging stops because that download was interrupted,
@@ -127,9 +145,14 @@ the previous version with the firmware it had before. If WrOS can't rebuild an
 older version's startup firmware, the boot menu can still use the copy it already
 has. If that copy is missing or the new default's firmware can't be built, WrOS
 keeps the existing boot menu. The repair controls under **Recovery status,
-repair and staged update** lead to **Repair now from retained verified packages**.
-On NixOS, this re-activates the current generation. The cached APT package-plan
-preview is not available on NixOS.
+repair and staged update** (**Repair interrupted update or packages**, or **Run repair check** when
+nothing looks broken) lead to **Repair now from retained verified packages**.
+On NixOS, this re-activates the current generation. **Preview cached package plan** is left
+from WrOS on Debian and has nothing to show on NixOS.
+
+If you can't get to sign-in, press Esc in the first two seconds after you turn the laptop
+on and choose **WrOS recovery**. If it won't start from its disk, start it from the WrOS
+USB stick and choose **WrOS rescue**.
 
 If a new device needs firmware, plug it in. Open **Settings › Updates and recovery
 › Updates** and choose **Firmware for a new device**. WrOS checks what your laptop
@@ -145,7 +168,9 @@ before adding firmware.
 
 Keyboard layout selects QWERTY, Colemak or Colemak-DH ANSI/ISO. WrOS normally uses your saved layout at disk unlock, sign-in and on the maintenance console. If WrOS warns that disk unlock may still use your previous layout or QWERTY, your choice is saved for sign-in and the maintenance console. At sign-in press Escape to leave the warning. Try saving the layout again before restarting. A root-owned helper previews for 15 seconds with an independent systemd rollback timer. Type in the preview field; Enter keeps it, Escape reverts. The test field never changes a manuscript. Desktop and SSH sessions must use their own OS layout configuration.
 
-Low-power mode reduces redraws and disables the visualizer; requesting an OS power profile can fail independently.
+**Low-power interface and OS request**, in *Settings › System › Battery and power*, redraws less and stops the visualizer. It also asks the laptop for its low-power profile, which not every laptop has. **Shutdown** and **Restart** are on the same page, and ask first.
+
+*Settings › System › Sound and volume* changes the volume in steps of ten, and has **Mute sound output**.
 
 Open Settings › System › Date and time. Choose timezone loads the installed local
 timezone list. Type a city or region, select a result and press Enter. Try Enter
@@ -186,10 +211,21 @@ In the graphical session, five minutes away turns the display off. After ten
 minutes WrOS locks it too. Press a key to wake the display. You can lock while
 a system task is running. WrOS gives the task a moment to finish first.
 
+**When the lid closes**, in *Settings › System › Battery and power*, is one of three:
+*lock and sleep*, *lock, stay awake*, or *do nothing*. `Enter` goes from one to the next.
+WrOS saves before it locks or sleeps.
+
+On battery, WrOS warns you at 20% and at 10%. At 8% it saves, then locks and
+sleeps after 30 seconds, so there's time to plug the laptop in.
+
 If the lid is set to lock and sleep, closing it on a locked laptop puts it to
 sleep too. If something else wakes it while the lid is closed, it goes back to
 sleep after a minute. At another screen with the lid closed, you can lock and
 unlock it as usual and it stays awake. A nearly empty battery puts a locked laptop to sleep as well.
+
+If the laptop doesn't sleep when it should, it stays on and locked, and WrOS says
+so after you unlock it. While the lid is shut or the battery is nearly empty,
+WrOS asks for sleep again every half minute.
 None of this goes for the plain-text console. Locked, it stays awake until you
 unlock it.
 
@@ -198,6 +234,8 @@ unlock it.
 Choose **Help › Interactive tutorial…** to see all 50 lessons. Press `d` to open the safe demo project: the first time it is made beside your project (Tutorial-1), and after that the same one opens again. Its name shows at the top of the tutorial page, and lessons you have already done carry into it. Your project saves first and is not overwritten. To remove a demo project you no longer want, use Open another project… and press `x` on it. Enter opens a lesson, then launches the actual feature. Progress is verified by application events; a Next button cannot fake completion. Writing exercises only complete in the demo project. `s` skips a lesson; any implemented lesson can be replayed. Help is searchable offline with F1.
 
 ## Safety and maintenance
+
+If the project folder is missing, reconnect it and let WrOS save your changes before installing an update.
 
 The writing application runs as the writer. Ctrl+Alt+F2 opens the authenticated maintenance console. The installer applies your chosen keyboard layout before asking for passwords. If it cannot switch, it stops before erasing the disk. Choose a login name other than the reserved `wros-keys`. The NixOS installer creates an encrypted installation and a writer account; root stays locked. Screen locking, guarded suspend, signed generation updates, rollback and phone linking are implemented. VM tests establish their tested behavior, not physical suspend/resume or general hardware qualification.
 
@@ -215,7 +253,7 @@ or press Super+1 through Super+4. From the menus, Left from File reaches the
 tiles. On the plain-text console, Super doesn't reach WrOS, so use Find anything
 (Ctrl-K) or the menu bar tiles instead. Power at the right (⏻ on the graphical screen) holds Lock, Sleep,
 Restart… (Restart the computer in Ctrl-K) and Shut down…. Esc then W opens it.
-Lock saves and locks right away. If WrOS is in the middle of a system request, it
+Lock saves and locks right away. On the graphical desk the idle lock can start even if the system log is unavailable. If WrOS is in the middle of a system request, it
 waits up to three seconds first. On the graphical desk, WrOS drops stray keys
 typed while the lock screen is opening. After you unlock, keep typing where
 you left off. Once the desk is back, switching to the other side of a pair
@@ -227,7 +265,7 @@ few seconds and sleeps when it's done. Unlock before that and it stays awake.
 The plain-text console waits unlocked instead, and gives up after ten minutes.
 If you lock it meanwhile, WrOS only looks again once you unlock, and the ten
 minutes go on counting. It can still go to sleep after that. `Esc` cancels it.
-If sleep can't happen, you stay in Settings, which says why. If the laptop won't sleep once it's locked, it stays locked.
+If sleep can't happen, you stay in Settings, which says why. If the laptop won't sleep once it's locked, it stays locked, and WrOS says so after you unlock it.
 On a live USB, Power also offers Install WrOS to disk….
 About WrOS is the last item in Help. Open
 File › Back up now to back up the open project to its configured destinations.
