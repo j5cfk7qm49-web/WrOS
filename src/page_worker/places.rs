@@ -338,6 +338,14 @@ mod tests {
     }
 
     #[test]
+    fn r6_click_at_the_end_of_a_wrap_stays_on_that_row() {
+        let places = laid(&["Thelampwentout"]);
+        assert_eq!(places.at(0, 49.0, 15.0), Some(at(0, 4)));
+        let one = laid(&["Then"]);
+        assert_eq!(one.at(0, 49.0, 15.0), Some(at(0, 4)));
+    }
+
+    #[test]
     fn r5_end_stays_after_the_word_at_a_real_typst_line_wrap() {
         let text = "Then she";
         let prefix = "#set page(width: 36pt, height: 100pt, margin: 2pt)\n\

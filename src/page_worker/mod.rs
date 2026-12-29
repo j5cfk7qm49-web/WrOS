@@ -606,6 +606,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r6_typing_preview_has_an_ordinary_space_in_each_style() {
+        let mut printer = Printer {
+            helper: None,
+            typst: String::new(),
+            pictures: Vec::new(),
+            given: HashSet::new(),
+            weight: 0,
+            fresh: false,
+            paper: ([255; 3], [0; 3]),
+        };
+        let letters = printer.letters("Liberation Mono", 1.0).unwrap();
+        for look in [[false, false], [false, true], [true, false], [true, true]] {
+            assert!(letters.drawn.get(&(' ', look)).is_some_and(|ink| ink.width > 1));
+        }
+    }
+
+    #[test]
     fn r5_a_waiting_draw_does_not_drop_the_next_layout() {
         let (send, inbox) = mpsc::channel();
         let (outbox, answers) = mpsc::channel();

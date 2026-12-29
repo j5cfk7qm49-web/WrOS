@@ -104,6 +104,54 @@ fn lamp_later() -> Files {
 }
 
 #[test]
+fn r6_bad_sequence_names_do_not_advance_the_copy_counter() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    shelf.files.borrow_mut().insert(
+        "projects/the-lamp/red/copy-18446744073709551615-0000000000000000.json".into(),
+        vec![b"damaged list".to_vec()],
+    );
+    assert_eq!(copy(&shelf, &lamp_later(), "red", 2).number, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp(), "red", 3);
+    out.last = u64::MAX;
+    assert!(matches!(send(&shelf, &out, &mut Marks::default(), &mut || true),
+                     Err(Trouble::Here(_))));
+}
+
+#[test]
+fn r6_copy_checks_unhashed_files_before_reuse_or_retention() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    copy(&shelf, &lamp_later(), "red", 2);
+    let at = format!("projects/the-lamp/files/{}", Mark::of_bytes(b"a better map").sha256);
+    shelf.files.borrow_mut().insert(at.clone(), vec![b"a broken map".to_vec()]);
+    copy(&shelf, &files(&[(BOOK, "Dawn.")]), "red", 3);
+    assert_eq!(look(&shelf).unwrap().found[1].manifest.number, 1);
+
+    shelf.files.borrow_mut().insert(at.clone(), vec![b"a broken map".to_vec()]);
+    assert_eq!(copy(&shelf, &lamp_later(), "red", 4).waiting.len(), 0);
+    assert_eq!(shelf.files.borrow()[&at], [b"a better map".to_vec()]);
+}
+
+#[test]
+fn r6_copy_reuses_a_verified_duplicate_without_trying_to_replace_it() {
+    for sums in [true, false] {
+        let shelf = StandIn::default();
+        shelf.sums.set(sums);
+        copy(&shelf, &lamp(), "red", 1);
+        let at = format!("projects/the-lamp/files/{}", Mark::of_bytes(b"a map").sha256);
+        let copies = vec![b"a mat".to_vec(), b"a map".to_vec()];
+        shelf.files.borrow_mut().insert(at.clone(), copies.clone());
+        let sent = copy(&shelf, &lamp(), "red", 2);
+        assert!(sent.waiting.is_empty());
+        assert_eq!(sent.uploaded, 0);
+        assert_eq!(shelf.files.borrow()[&at], copies);
+        assert_eq!(newest(&shelf, "red").unwrap(), lamp());
+    }
+}
+
+#[test]
 fn a_copy_comes_back_whole() {
     let shelf = StandIn::default();
     let sent = copy(&shelf, &lamp(), "red", 1);

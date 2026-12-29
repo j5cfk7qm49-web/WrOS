@@ -379,6 +379,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r6_project_pack_names_changed_members_without_reading_links() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let stage = dir.path().join("stage");
+        let outside = dir.path().join("outside");
+        for path in [&root, &stage, &outside] {
+            fs::create_dir(path).unwrap();
+        }
+        fs::write(root.join("project.toml"), "title = \"The Lamp\"\n").unwrap();
+        let store = Store::create(&root).unwrap();
+        let hidden = root.join(".grimoire");
+        fs::create_dir_all(hidden.join("nested")).unwrap();
+        for at in ["grow.txt", "gone.txt", "link.txt", "nested/end.txt", "keep.txt"] {
+            fs::write(hidden.join(at), "Words.").unwrap();
+        }
+        let listed = project(&store, &stage, "2026-12-25").unwrap();
+        let pack = listed.files.iter().find(|f| f.name == "hidden.zip").unwrap();
+        File::options()
+            .write(true)
+            .open(hidden.join("grow.txt"))
+            .unwrap()
+            .set_len(SMALL + 1)
+            .unwrap();
+        fs::remove_file(hidden.join("gone.txt")).unwrap();
+        fs::remove_file(hidden.join("link.txt")).unwrap();
+        fs::remove_dir_all(hidden.join("nested")).unwrap();
+        fs::write(outside.join("end.txt"), "Private words.").unwrap();
+        symlink(outside.join("end.txt"), hidden.join("link.txt")).unwrap();
+        symlink(&outside, hidden.join("nested")).unwrap();
+
+        let made = pack.ready(&stage).unwrap();
+        let mut lost: Vec<_> = made.lost.iter().map(|f| f.name.as_str()).collect();
+        lost.sort_unstable();
+        assert_eq!(
+            lost,
+            [
+                ".grimoire/gone.txt",
+                ".grimoire/grow.txt",
+                ".grimoire/link.txt",
+                ".grimoire/nested/end.txt",
+            ]
+        );
+        let zip = zip::ZipArchive::new(File::open(made.path).unwrap()).unwrap();
+        assert!(zip.file_names().any(|name| name == ".grimoire/keep.txt"));
+        assert!(!zip.file_names().any(|name| lost.contains(&name)));
+    }
+
+    #[test]
     fn a_folder_that_cant_be_read_to_its_end_is_named() {
         // The kernel opens this folder of a program that ended, and then can't
         // list it.

@@ -2346,6 +2346,36 @@ class Copies(unittest.TestCase):
         module.copies(self.service, dict(op='copy-list', name='projects/a', forget='red'))
         self.assertFalse(part.exists())
 
+    def test_r6_only_our_partial_upload_names_are_erased(self):
+        old = '.part-1-0123456789abcdef'
+        fresh = '.part-9999999999-0123456789abcdef'
+        others = ['.part-1-notes.txt', '.part-1-', '.part-1-ABCDEF0123456789']
+        rows = [dict(Path=f'red/{leaf}', Size=1) for leaf in [old, fresh, *others]]
+        answer = mock.Mock(stdout=json.dumps(rows).encode())
+        for forget, removed in [(None, [old]), ('red', [old, fresh])]:
+            with mock.patch.object(self.service, 'copy_rclone', return_value=answer), \
+                 mock.patch.object(self.service, 'copy_erase') as erase:
+                self.service.copy_list('projects/a', forget)
+            self.assertEqual([c.args[0].rsplit('/', 1)[-1] for c in erase.call_args_list], removed)
+
+    def test_r6_a_download_checks_the_checksum_of_empty_files(self):
+        name = 'projects/a/red/empty.txt'
+        path = self.base / 'restored'
+        empty = hashlib.sha256(b'').hexdigest()
+
+        def download(*args, **kwargs):
+            Path(args[2]).write_bytes(data)
+            return True
+
+        with mock.patch.object(self.service, 'copy_rclone', download):
+            data = b'damaged'
+            with self.assertRaises(module.CopyTrouble):
+                self.service.copy_get(name, str(path), 0, empty)
+            self.assertFalse(path.exists())
+            data = b''
+            self.service.copy_get(name, str(path), 0, empty)
+        self.assertEqual(path.read_bytes(), b'')
+
     def test_r4_a_download_keeps_a_new_file(self):
         to = self.base / 'new'
 
