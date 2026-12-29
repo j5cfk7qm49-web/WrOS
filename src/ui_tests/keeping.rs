@@ -548,8 +548,8 @@ fn emptying_the_trash_of_a_book_thats_away_deletes_nothing() {
     let named = project::trash(&root, &first_scene(&root)).unwrap();
     let mut d = Desk::open(root.clone(), 120, 35);
     d.app.start_empty_trash();
-    let away = root.with_file_name("away");
-    let _ = fs::remove_dir_all(&away);
+    let aside = tempfile::tempdir().unwrap();
+    let away = aside.path().join("project");
     fs::rename(&root, &away).unwrap();
     d.key(KeyCode::Char('y'));
     fs::rename(&away, &root).unwrap();

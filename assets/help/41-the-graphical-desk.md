@@ -99,6 +99,8 @@ can cover both, with four views in all. Moving a tab to its own tile counts towa
 Unplug the screen and WrOS brings back the arrangement it had without it. A view
 that was only on the other screen is closed then, and nothing you wrote is lost:
 open it again, or plug the screen back in and it returns.
+If checking the screens fails, WrOS tells you and tries again. Your saved
+arrangement stays as it was while WrOS checks.
 
 ## Move around and arrange views
 

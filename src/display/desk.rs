@@ -19,6 +19,7 @@ use super::sway::{self, Arrange, Tiles};
 use super::{InputEvent, Terminal, frame_pictures};
 
 const BOOK_RETRY_DELAY: Duration = Duration::from_secs(1);
+const OUTPUT_CHECK_FAILED: &str = "Could not check the connected screens.";
 
 #[derive(Default)]
 pub struct Desk {
@@ -44,9 +45,11 @@ pub struct Desk {
     on: String,
     /// Was the last request for a view over the whole screen, bars and all?
     asked_full: Option<bool>,
+    retried_room: bool,
     /// Sway has done one that leaves room for the bars.
     between_bars: bool,
     screens_changed: bool,
+    output_retry: Option<(PathBuf, u8, Instant)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -84,6 +87,7 @@ impl Discovery {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiscoveryPurpose {
     Project,
+    Outputs(u8),
     Edit,
     Restore,
     Book,
@@ -109,6 +113,10 @@ impl PendingSetup {
             retry_at: None,
         }
     }
+}
+
+fn screen_retry_at(failures: u8) -> Instant {
+    Instant::now() + Duration::from_millis(250 * u64::from(failures))
 }
 
 struct Flight {
@@ -303,13 +311,13 @@ impl Desk {
                     .map(str::to_owned),
             },
         };
-        self.asked_full = Some(fullscreen);
         let (send, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("desk-sway".into())
             .spawn(move || {
                 let _ = send.send(sway::arrange(&socket, request));
             })?;
+        self.asked_full = Some(fullscreen);
         self.flight = Some(Flight {
             layout,
             mode,
@@ -529,7 +537,22 @@ impl Desk {
                 match result {
                     Err(_) => {
                         app.pair.clear_confirmed_rects();
-                        if flight.mode == Mode::Solo && self.asked_full == Some(false) {
+                        if flight.mode == Mode::Solo
+                            && app.pair.mode == Mode::Solo
+                            && self.asked_full == Some(false)
+                        {
+                            if !std::mem::replace(&mut self.retried_room, true)
+                                && self
+                                    .submit(
+                                        app,
+                                        flight.layout.clone(),
+                                        false,
+                                        flight.solo_rollback.clone(),
+                                    )
+                                    .is_ok()
+                            {
+                                return None;
+                            }
                             // The view can't make room for the bars, so it draws its own.
                             // The next request puts it over the whole screen again.
                             self.bars.fail();
@@ -570,6 +593,7 @@ impl Desk {
                         return None;
                     }
                     Ok(tiles) => {
+                        self.retried_room = false;
                         let observed_setup = tiles
                             .as_ref()
                             .filter(|t| !t.outputs.is_empty())
@@ -654,15 +678,14 @@ impl Desk {
                         }
                     }
                 }
+            } else if result.is_err() {
+                self.asked_full = None;
+                self.retried_room = false;
             }
         }
 
-        if self.pending_setup.is_none()
-            && self.discovery.is_none()
-            && std::mem::take(&mut self.screens_changed)
-            && !self.start_discovery(app, DiscoveryPurpose::Project)
-        {
-            app.msg = "Could not check the connected screens.".into();
+        if self.pending_setup.is_none() && self.discovery.is_none() && self.check_outputs(app) {
+            return None;
         }
         if self.pending_setup.is_none()
             && !app.pair.edits_waiting_for_screens.is_empty()
@@ -681,6 +704,7 @@ impl Desk {
                 .is_none_or(|deadline| Instant::now() >= deadline);
         if self.socket.is_some()
             && self.pending_setup.is_none()
+            && self.discovery.is_none()
             && book_check_due
             && self.applied_placement_matches(app)
         {
@@ -783,6 +807,46 @@ impl Desk {
         self.discovery.is_some()
     }
 
+    fn check_outputs(&mut self, app: &mut App) -> bool {
+        let failures = if std::mem::take(&mut self.screens_changed) {
+            0
+        } else if let Some((project, failures, retry_at)) = &self.output_retry {
+            if project != &app.project.root {
+                self.output_retry = None;
+                return false;
+            }
+            if Instant::now() < *retry_at {
+                return false;
+            }
+            *failures
+        } else {
+            return false;
+        };
+        self.output_retry = None;
+        if self.start_discovery(app, DiscoveryPurpose::Outputs(failures)) {
+            return true;
+        }
+        self.output_check_failed(app, failures);
+        false
+    }
+
+    fn output_check_failed(&mut self, app: &mut App, failures: u8) {
+        app.msg = OUTPUT_CHECK_FAILED.into();
+        let failures = failures + 1;
+        if failures < PendingSetup::MAX_ATTEMPTS {
+            self.output_retry = Some((
+                app.project.root.clone(),
+                failures,
+                screen_retry_at(failures),
+            ));
+        }
+    }
+
+    fn found_on(&mut self, app: &mut App, on: &str, setup: &str) {
+        app.pair.found_on(on, setup);
+        self.on.clone_from(&app.pair.on);
+    }
+
     fn poll_discovery(&mut self, app: &mut App) -> bool {
         if let Some(discovery) = self.discovery.take() {
             let Some(result) = discovery.poll() else {
@@ -795,10 +859,15 @@ impl Desk {
                     || !app.pair.project_is(&app.project.root))
             {
                 if let Ok(Found { setup, on }) = result {
-                    app.pair.found_on(&on, &setup);
+                    self.found_on(app, &on, &setup);
                     let same_setup = app.pair.project_setup_is(&app.project.root, &setup);
                     match self.load_project(app, setup) {
                         Ok(true) => {
+                            if matches!(discovery.purpose, DiscoveryPurpose::Outputs(_))
+                                && app.msg == OUTPUT_CHECK_FAILED
+                            {
+                                app.msg.clear();
+                            }
                             if same_setup
                                 && discovery.purpose == DiscoveryPurpose::Book
                                 && self.applied_placement_matches(app)
@@ -826,6 +895,8 @@ impl Desk {
                     } else if discovery.purpose == DiscoveryPurpose::Edit {
                         app.pair.edits_waiting_for_screens.clear();
                         app.msg = "Could not check the connected screens. Try again.".into();
+                    } else if let DiscoveryPurpose::Outputs(failures) = discovery.purpose {
+                        self.output_check_failed(app, failures);
                     }
                 }
             }
@@ -919,7 +990,7 @@ impl Desk {
             self.discovery = None;
             match result {
                 Ok(Found { setup, on }) => {
-                    app.pair.found_on(&on, &setup);
+                    self.found_on(app, &on, &setup);
                     self.finish_setup_restore(app, setup);
                 }
                 Err(_) => return self.retry_setup_restore(app),
@@ -968,8 +1039,7 @@ impl Desk {
                 "Could not check the connected screens. Open or close a view to try again.".into();
             true
         } else {
-            pending.retry_at =
-                Some(Instant::now() + Duration::from_millis(250 * u64::from(pending.failures)));
+            pending.retry_at = Some(screen_retry_at(pending.failures));
             false
         }
     }
@@ -1057,13 +1127,14 @@ impl Desk {
             app.save_paired_epub_place()?;
         }
         app.pair.use_project(&app.project.root, setup);
+        self.retried_room = false;
         let was_multi = self.close_all();
         if let Some(layout) = app.pair.saved.clone() {
             restore_saved_layout(app, &layout);
         } else if switching_setup {
             app.restore_paired_epub(None);
         }
-        if was_multi && app.pair.mode == Mode::Solo {
+        if (was_multi || switching_setup) && app.pair.mode == Mode::Solo {
             app.pair.pending = true;
         }
         Ok(true)
