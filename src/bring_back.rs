@@ -447,6 +447,13 @@ fn hidden(parent: &Path) -> Result<TempDir, String> {
 /// Is there room for this much?
 fn room(parent: &Path, bytes: u64) -> Result<(), String> {
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    #[cfg(test)]
+    let free = TEST_FREE
+        .get()
+        .map(Ok)
+        .unwrap_or_else(|| crate::library::available_bytes(parent))
+        .map_err(|e| format!("{e:#}"))?;
+    #[cfg(not(test))]
     let free = crate::library::available_bytes(parent).map_err(|e| format!("{e:#}"))?;
     let need = bytes.saturating_add(RESERVE);
     if free < need {
@@ -458,6 +465,9 @@ fn room(parent: &Path, bytes: u64) -> Result<(), String> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+thread_local! { static TEST_FREE: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) }; }
 
 pub(crate) fn size(bytes: u64) -> String {
     const MB: f64 = 1_000_000.0;
@@ -1104,6 +1114,36 @@ mod tests {
         assert_eq!(size(12), "1 kB");
         assert_eq!(size(3_400_000), "3 MB");
         assert_eq!(size(2_350_000_000), "2.4 GB");
+    }
+
+    #[test]
+    fn r4_app_notes_only_need_room_for_the_first_download() {
+        let mut red = laptop(Laptop::commonplace);
+        let mut copy = red.look().found.remove(0).manifest;
+        let library = red.library();
+        let (script, env) = red.drive();
+        let stop = Arc::new(AtomicBool::new(false));
+        let shelf = DriveShelf::new(script, env, stop);
+        let audio = copy
+            .files
+            .iter_mut()
+            .find(|f| f.name.starts_with(MEDIA))
+            .unwrap();
+        audio.size = 1_000_000_000;
+        let notes_size: u64 = copy
+            .files
+            .iter()
+            .filter(|f| !f.name.starts_with(MEDIA))
+            .map(|f| f.size)
+            .sum();
+        let say = Shared::default();
+        TEST_FREE.set(Some(RESERVE + notes_size * 2 - 1));
+        let no_room = notes(&shelf, &red.back.state, copy.clone(), &library, &say);
+        TEST_FREE.set(Some(RESERVE + notes_size * 2));
+        let fits = notes(&shelf, &red.back.state, copy, &library, &say);
+        TEST_FREE.set(None);
+        assert!(no_room.unwrap_err().contains("isn't enough room"));
+        assert!(matches!(fits, Ok(Got::Notes(_))), "{fits:?}");
     }
 
     #[test]

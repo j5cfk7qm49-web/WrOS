@@ -84,9 +84,16 @@ fn push(
 /// Where the `[[link]]` that begins at `i` ends.
 fn link_end(chars: &[char], i: usize) -> Option<usize> {
     let inside = chars[i..].strip_prefix(&['[', '['])?;
-    let len = inside.windows(2).position(|w| w == [']', ']'])?;
+    let len = inside.windows(2).position(|w| {
+        #[cfg(test)]
+        LINK_STEPS.set(LINK_STEPS.get() + 1);
+        w == [']', ']']
+    })?;
     Some(i + 2 + len + 2)
 }
+
+#[cfg(test)]
+thread_local! { static LINK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 /// Where the sentence from `start` ends, when the sign at `i` ends it: after
 /// all its signs, and the quotes and brackets that close with it.
@@ -852,6 +859,35 @@ mod tests {
             .into_iter()
             .map(|s| s.text)
             .collect()
+    }
+
+    #[test]
+    fn r4_app_unfinished_links_are_read_without_repeated_scans() {
+        let line = "[[draft ".repeat(1000) + "here. Two.";
+        LINK_STEPS.set(0);
+        assert_eq!(
+            said(&[&line, "[[Tide|Rain]]."]),
+            [&line[..line.len() - 5], "Two.", "Rain."]
+        );
+        assert!(LINK_STEPS.get() <= line.len() * 2, "{}", LINK_STEPS.get());
+    }
+
+    #[test]
+    fn r4_app_fullwidth_decimals_stay_in_the_sentence() {
+        assert_eq!(
+            said(&["価格は３．１４円。次はどうする？"]),
+            ["価格は３．１４円。", "次はどうする？"]
+        );
+    }
+
+    #[test]
+    fn r4_app_formatted_numbers_stay_with_their_abbreviation() {
+        for mark in ["*", "**", "_", "__"] {
+            assert_eq!(
+                said(&[&format!("Room No. {mark}7{mark}. No. Never.")]),
+                ["Room No. 7.", "No.", "Never."]
+            );
+        }
     }
 
     #[test]

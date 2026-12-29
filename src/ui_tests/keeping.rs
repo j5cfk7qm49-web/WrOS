@@ -116,6 +116,40 @@ fn looks(d: &mut Desk) {
     }
 }
 
+#[test]
+fn r4_app_rename_waits_for_its_own_project() {
+    if !shelf_home("ui_tests::keeping::r4_app_rename_waits_for_its_own_project") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Draft");
+    project::scaffold(&root).unwrap();
+    let path = first_scene(&root);
+    let old = dir.path().join("Unplugged");
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.app.focus = Focus::Tree;
+    d.app.sel = d
+        .app
+        .visible
+        .iter()
+        .position(|&i| d.app.project.nodes[i].path == path)
+        .unwrap();
+    d.app.start_rename();
+    d.typed("Towpath");
+    fs::rename(&root, &old).unwrap();
+    looks(&mut d);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(root.join("novel.toml"), "title = 'A different draft'").unwrap();
+    fs::write(&path, "The other project's words.\n").unwrap();
+    d.key(KeyCode::Enter);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "The other project's words.\n"
+    );
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    assert!(d.app.msg.contains("folder isn't there"), "{}", d.app.msg);
+}
+
 /// A USB stick pulled out, a network drive that drops, a folder moved in the
 /// file manager: the project isn't there, but none of it was deleted.
 #[test]
