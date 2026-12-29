@@ -552,8 +552,11 @@ fn emptying_the_trash_of_a_book_thats_away_deletes_nothing() {
     let _ = fs::remove_dir_all(&away);
     fs::rename(&root, &away).unwrap();
     d.key(KeyCode::Char('y'));
-    assert!(d.app.msg.starts_with("couldn't delete it"), "{}", d.app.msg);
     fs::rename(&away, &root).unwrap();
+    assert_eq!(
+        d.app.msg,
+        "The project's folder isn't there. Try again when it is back."
+    );
     assert!(named.exists());
 }
 
