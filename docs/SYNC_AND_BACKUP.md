@@ -68,8 +68,10 @@ can interrupt the final sync.
   even when the timeline is available.
 - **Conflicts.** A file changed on both sides keeps the WrOS version in place and
   parks Drive's as `<name> (from Drive, <date> <time>).md` beside it; that file pauses
-  until merged. Edits to different paragraphs merge by themselves; where both sides
-  changed the same paragraph the writer picks theirs, Drive's or both, clash by clash.
+  until settled. With a shared version to compare, edits to different paragraphs
+  merge by themselves once the open project is saved and up to date. If the edits
+  clash, the writer picks their words, Drive's or both, clash by clash. If there
+  is no shared version, the copy stays for review.
 - **Delete guard.** A sync that would delete more than 5 files, or empty either side,
   stops and asks (**Sync and delete N files**).
 - **Safe writes.** A local file is replaced only if it still matches what the sync read;

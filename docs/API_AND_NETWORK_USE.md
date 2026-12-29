@@ -15,8 +15,8 @@ missing or unsupported linked metadata before assigning replacement identities.
 Writing checks use local Spellbook/optional Harper, Proselint and Nabokov/spaCy.
 Dictionary and thesaurus lookups use local WordNet. Word/EPUB generation is local;
 PDFs are made on the laptop by Typst, which fetches nothing. Headless
-LibreOffice can make manuscript PDFs when Typst is unavailable. Paperback
-PDFs need Typst, and MLA PDFs need Typst and Liberation Serif. Export preserves
+LibreOffice can make manuscript and paperback PDFs when Typst is unavailable.
+MLA PDFs need Typst and Liberation Serif. Export preserves
 URL text without fetching the linked resource. These features do not call a
 hosted AI, online grammar or cloud document service.
 

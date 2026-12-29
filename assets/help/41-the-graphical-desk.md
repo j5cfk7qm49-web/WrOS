@@ -123,6 +123,8 @@ screen setup. When you return to a project, its layout opens with the last
 focused view ready for the keyboard. Earlier two-view pairs migrate
 automatically on first open.
 
+If RC36 saves the layout again, it forgets the tabs, extra desks and which view was on which screen. They won't come back when you return to RC37.
+
 If a view becomes narrower than 34 columns or shorter than 10 rows, it shows
 *Too narrow: widen this view or press Ctrl-D* instead of breaking the layout.
 

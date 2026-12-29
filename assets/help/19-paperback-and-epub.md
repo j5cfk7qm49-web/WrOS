@@ -13,6 +13,8 @@ Tick **Paperback** in the export box; `←` `→` on its row choose the page siz
 
 You get a Word file and a print-ready PDF. If the font you chose isn't on this laptop, WrOS chooses a substitute for the PDF. The export box tells you which font it used. The Word file still asks for yours.
 
+WrOS includes Typst. On other installations, LibreOffice can make the paperback PDF if Typst is missing.
+
 *Paperback look…* (in the export box, in *Settings › Writing › Manuscript* and in `Ctrl-K`) sets the page size, the font, the size of the text, what stands between scenes, and whether a chapter opens with small capitals or one big first letter. `Esc` saves. If saving fails, press `Esc` again to discard the changes. Export keeps the size you picked there.
 
 ## EPUB

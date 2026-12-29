@@ -135,8 +135,10 @@ read those copies. While on, the Backups screen shows the last result ("Synced 1
 the Drive copies in place.
 
 Drive keeps earlier versions when WrOS updates a file. Look under **Manage versions** in Drive.
-If you change a file in both places, WrOS keeps your file here and puts the Drive copy beside
-it. You can compare the two before you choose which words to keep.
+If you change a scene here and on Drive, WrOS puts the Drive copy beside yours. If it has a
+shared version to compare and the edits are in different paragraphs, WrOS merges them
+automatically and moves the extra copy to the Trash. It waits if the open project has unsaved
+edits. If the changes clash or WrOS has no shared version, the copy stays beside yours for review.
 WrOS asks before deleting more than five files or deleting files when one side is empty.
 Choose **Sync and delete … files** only if you meant to delete them.
 

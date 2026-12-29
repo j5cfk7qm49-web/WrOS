@@ -116,8 +116,9 @@ window. (The RC36 design also had Ctrl-Alt-P for Music. The owner hasn't approve
 - Confirmations can't be passed by clicking elsewhere.
 - The lock's checks of sway's sockets don't change. No slice touches `WROS_SWAY_SESSION` or sway's config beyond the fullscreen
   rule.
-- RC36 reads the saved layouts of RC37 or leaves them alone: new fields are left out when they aren't used, and a record with
-  views RC36 doesn't know can't be read there, so RC36 starts with Write alone and leaves the file.
+- RC36 can read compatible layouts. If RC36 saves a layout again, it drops the tabs, extra desks and which view was on which
+  screen. RC37 can't restore that information from the rewritten file. If a part RC36 reads names a
+  view it doesn't know, RC36 starts with Write alone and leaves the file.
 
 ## Tests
 

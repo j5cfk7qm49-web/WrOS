@@ -213,6 +213,8 @@ While there are any, the status bar says `⚠ 1 conflict`.
 
 ## Settling a conflict
 
+WrOS merges Drive edits in different paragraphs automatically when it has a shared version to compare. It waits while the open project has unsaved edits. If the changes clash or there's no shared version, the Drive copy stays beside the scene for review.
+
 If a missing scene comes back while you compare a copy, WrOS keeps both. Compare them again before choosing.
 
 *Settle conflicts…* (menu or `Ctrl-K`) lists every copy. Choose one and it opens beside its scene, with how much longer or shorter it is. Then:
@@ -221,7 +223,7 @@ If a missing scene comes back while you compare a copy, WrOS keeps both. Compare
 - `2` **keep the scene**: the copy goes to the Trash;
 - `3` **keep both**: the copy becomes a scene of its own, right after the original.
 
-A copy from Google Drive also offers `4` **merge paragraph by paragraph**. A paragraph or spacing change made on only one side is kept as it is, including stanza breaks and blank lines inside fenced blocks. Where both sides changed the same paragraph, you see both versions with the words that differ marked. When both sides changed the same blank-line separator, the Merge box shows whitespace labels (such as line breaks, spaces or tabs) instead of marked words, and the same `1`, `2` and `3` keys apply. Press `1` for yours, `2` for Drive's or `3` for both. `Tab` picks which version the arrow keys scroll; the mouse wheel scrolls the one under the pointer.
+With a shared version to compare, a copy from Google Drive also offers `4` **merge paragraph by paragraph**. A paragraph or spacing change made on only one side is kept as it is, including stanza breaks and blank lines inside fenced blocks. Where both sides changed the same paragraph, you see both versions with the words that differ marked. When both sides changed the same blank-line separator, the Merge box shows whitespace labels (such as line breaks, spaces or tabs) instead of marked words, and the same `1`, `2` and `3` keys apply. Press `1` for yours, `2` for Drive's or `3` for both. `Tab` picks which version the arrow keys scroll; the mouse wheel scrolls the one under the pointer.
 
 Merging writes the result straight to the scene and moves the untouched Drive copy to the Trash. If either file changed on disk or saving fails, both files stay as they were. If moving the Drive copy to Trash fails, WrOS tries to restore the scene to its earlier text without overwriting a newer outside edit, and keeps the merged text in a copy beside the scene. It then leaves that merge alone until the scene or the Drive copy changes, or you settle it in Conflicts, so copies don't pile up. If rollback cannot run, the scene may keep the merge. If another change arrives at the same moment, WrOS keeps that edit beside the scene and tells you where to find it. Always check the reported message instead of assuming both files stayed unchanged.
 

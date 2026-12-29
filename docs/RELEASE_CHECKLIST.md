@@ -33,15 +33,19 @@ rc13 was the last Debian release. Git history preserves its release procedure.
 
 ## Check Brain Go back before format activation
 
-Do this for any release that activates a new Brain format. Activation waits for a
-recorded pass. The normal test run skips this test because it needs the shipped
-binary.
+Do this for each newly activated format in Brain. Activation waits for a
+recorded pass. The normal test run skips the Go back test because it needs the
+shipped binary.
 
 1. Get the exact shipped `grimoire` binary of the release people go back to
-   from its artifacts. Record its SHA-256. The test was written for RC36, so
-   its name says RC35. Give it a later release's binary once RC35 is no longer
-   the one before.
-2. On the candidate commit, run both storage passes of the Go back test:
+   from its artifacts. Record its SHA-256.
+2. On the candidate commit, run a rollback test for each operation that writes
+   the new format. Write with the candidate, open and edit with the shipped
+   binary, then reopen with the candidate and verify that the notes, edits and
+   results of the new operations survived.
+   The RC36 fixture below covers its placement operations in both storage
+   modes. Giving it a newer shipped binary still checks only those operations.
+   Add cases for any new operation before activating its format.
 
    ```sh
    WROS_BRAIN_GO_BACK_BINARY=/path/to/shipped/grimoire \
@@ -49,11 +53,11 @@ binary.
      graph_publication::shipped_rc35_round_trips_journal_only_and_checkpoint_stores -- --ignored --exact
    ```
 
-   The one test covers the journal-only and the checkpoint store. It must
+   The RC36 test covers the journal-only and the checkpoint store. It must
    report `1 passed`, not `0 passed` or `ignored`.
-3. Keep the output, the binary's SHA-256 and the candidate commit with the
-   qualification artifacts, and name the pass in the release notes.
-4. If it fails, do not activate the format. Take the output to the
+3. Keep the test output, the binary's SHA-256 and the candidate commit with the
+   qualification artifacts. Record each pass in the release notes.
+4. If any test fails, do not activate the format. Take the output to the
    coordinator, as the Brain outliner design says.
 
 ## Check firmware and Pages size
