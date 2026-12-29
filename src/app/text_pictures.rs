@@ -271,3 +271,42 @@ impl TextPictures {
         tell.send(Told::Gone("stopped".into())).unwrap();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r5_a_picture_stays_eligible_after_the_helper_exits() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = "orchard.png";
+        let at = dir.path().join(file);
+        let held = Held {
+            name: file.into(),
+            facts: pictures::Facts {
+                kind: pictures::Kind::Png,
+                width: 1,
+                height: 1,
+                turn: 0,
+            },
+        };
+        for sends_notice in [true, false] {
+            let mut pictures = TextPictures::default();
+            let (asks, asked) = std::sync::mpsc::channel();
+            let (tell, told) = std::sync::mpsc::channel();
+            pictures.press = Some(Press::with(asks, told));
+            pictures
+                .found
+                .insert(file.into(), Some((held.clone(), at.clone())));
+            pictures.ask_for((file.into(), 1, 1), at.clone());
+            assert!(matches!(asked.try_recv(), Ok(Ask::LayOut { .. })));
+            if sends_notice {
+                tell.send(Told::Gone("stopped".into())).unwrap();
+            }
+            drop(tell);
+            pictures.begin();
+            assert!(!pictures.busy());
+            assert!(pictures.find(dir.path(), file).is_some());
+        }
+    }
+}

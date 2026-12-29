@@ -167,6 +167,44 @@ fn what_the_page_cannot_change_opens_in_source() {
 }
 
 #[test]
+fn r5_page_selection_cannot_change_locked_source() {
+    if !shelf_home("page_view_ui_tests::r5_page_selection_cannot_change_locked_source") {
+        return;
+    }
+    let mut l = Leaf::open("r5-page-selection", 120, 40);
+    l.d.app.run_action(palette::Action::Page);
+    l.settle();
+    let edits: [fn(&mut Desk); 7] = [
+        |d: &mut Desk| d.app.on_editor_key(Key::Backspace),
+        |d: &mut Desk| d.app.on_editor_key(Key::Char('x')),
+        |d: &mut Desk| d.app.on_editor_key(Key::Enter),
+        |d: &mut Desk| d.app.delete_word(false),
+        |d: &mut Desk| d.app.cut(),
+        |d: &mut Desk| d.app.paste("Another line"),
+        |d: &mut Desk| {
+            d.app
+                .run_action(palette::Action::Format(crate::app::page::Format::NewLine))
+        },
+    ];
+    for edit in edits {
+        l.d.app.editor.select((2, 2), (8, 3));
+        let selected = l.d.app.editor.selection();
+        edit(&mut l.d);
+        assert_eq!(l.d.app.editor.text(), BODY);
+        assert_eq!(l.d.app.editor.selection(), selected);
+        assert!(l.d.app.msg.contains("Enter opens it in Source"));
+    }
+    // Removing the line break beside the block would change its fence.
+    l.d.app.editor.clear_selection();
+    l.d.app.editor.place(3, 0);
+    l.d.app.on_editor_key(Key::Delete);
+    assert_eq!(l.d.app.editor.text(), BODY);
+    l.d.app.editor.place(7, 0);
+    l.d.app.on_editor_key(Key::Backspace);
+    assert_eq!(l.d.app.editor.text(), BODY);
+}
+
+#[test]
 fn without_a_helper_the_words_stay_on_the_screen() {
     let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
     let mut l = Leaf::open("page-view-gone", 120, 40);

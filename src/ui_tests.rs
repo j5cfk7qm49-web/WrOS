@@ -18799,6 +18799,100 @@ fn review_desk() -> Desk {
     d.app.focus = Focus::Editor;
     d
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_a_queued_close_closes_the_tab_that_requested_it() {
+    if !shelf_home("r5_a_queued_close_closes_the_tab_that_requested_it") {
+        return;
+    }
+    use crate::app::outline::DeskView::{Read, Write};
+    use crate::app::pair::Command;
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    d.app.pair.command(Command::OpenBeside(Read), Write);
+    d.app.switch_desk_view(Read);
+    d.app.pair.command(Command::NextShow, Read);
+    d.app.pair.check_screens_before_edit = true;
+    d.app.pair_command(Command::Close);
+    let edit = d.app.pair.edits_waiting_for_screens.pop().unwrap();
+    d.app.switch_desk_view(Write);
+    assert!(d.app.pair.holds(Read));
+    d.app
+        .apply_screen_edit(edit.command, edit.view, &edit.setup);
+    assert!(!d.app.pair.holds(Read));
+    assert!(d.app.pair.holds(Write));
+    assert_eq!(d.app.desk_view, Write);
+}
+
+#[test]
+fn r5_quit_with_the_project_away_still_saves_an_outline_draft() {
+    if !shelf_home("r5_quit_with_the_project_away_still_saves_an_outline_draft") {
+        return;
+    }
+    use crate::app::outline::DeskView::Outline;
+    let mut d = review_desk();
+    d.app.switch_desk_view(Outline);
+    d.key(KeyCode::Char('n'));
+    d.typed("The cistern has a second gate.");
+    assert!(d.app.has_active_outline_draft());
+    let away = d.root.with_extension("away");
+    fs::rename(&d.root, &away).unwrap();
+    let can_quit = d.app.try_quit();
+    fs::rename(&away, &d.root).unwrap();
+    assert!(can_quit, "{}", d.app.msg);
+    assert!(
+        !d.app.has_active_outline_draft(),
+        "quit left the draft unsaved"
+    );
+    d.draw();
+    assert!(d.shows("The cistern has a second gate."));
+}
+
+#[test]
+fn r5_first_copy_notice_accounts_for_low_battery() {
+    if !shelf_home("r5_first_copy_notice_accounts_for_low_battery") {
+        return;
+    }
+    let mut d = review_desk();
+    d.app.deck.gauges.battery = Some(20);
+    d.app.agree_to_copies(true);
+    let backup = &d.app.deck.shell.backup;
+    assert!(backup.copies.agreed());
+    assert!(backup.notice.contains("when it can"), "{}", backup.notice);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_copies_include_the_open_new_format_project_without_a_book_worker() {
+    if !shelf_home("r5_copies_include_the_open_new_format_project_without_a_book_worker") {
+        return;
+    }
+    let mut d = review_desk();
+    // The project can already have its book file even if the app couldn't
+    // start its book-file worker. There is no recent entry for this root.
+    crate::book_file::give(&d.root).unwrap();
+    assert!(d.app.book_file.is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let (script, env) = crate::drive_shelf::tests::drive(&dir.path().join("drive"));
+    let backup = &mut d.app.deck.shell.backup;
+    backup.sync.script = Some(script);
+    backup.sync.env = env;
+    d.app.agree_to_copies(true);
+    let started = std::time::Instant::now();
+    while d.app.deck.shell.backup.copies.is_running() {
+        d.app.tick_copies();
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let kept = &d.app.deck.shell.backup.copies.kept.things;
+    assert!(
+        kept.get(&d.root.canonicalize().unwrap())
+            .is_some_and(|copy| copy.made.is_some()),
+        "{kept:?}"
+    );
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn desk_fix_details() {

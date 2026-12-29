@@ -94,6 +94,36 @@ fn one_view_alone_can_change_screens() {
     assert_eq!((desk.mode, desk.pending), (Mode::Solo, true));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_transferring_a_view_uses_its_new_screen_for_directional_focus() {
+    let mut desk = State {
+        setup_key: "A:100x100+B:100x100+C:100x100".into(),
+        saved: Some(Layout {
+            screens: Screens {
+                here: "C".into(),
+                away: BTreeMap::from([("B".into(), Node::leaf(Read))]),
+            },
+            ..Layout::one(Write)
+        }),
+        ..state()
+    };
+    let rect = |x| super::super::ViewRect {
+        x,
+        y: 0,
+        width: 100,
+        height: 100,
+    };
+    desk.confirm_rects(
+        &layout(&desk).clone(),
+        vec![(Read, rect(100)), (Write, rect(200))],
+    );
+    assert_eq!(desk.command(Command::ToScreen, Write), None);
+    assert_eq!(layout(&desk).screen_of(Write), Some("A"));
+    desk.command(Command::FocusDirection(Direction::Right), Write);
+    assert_eq!(layout(&desk).focus, Read);
+}
+
 #[test]
 fn with_one_screen_there_is_nowhere_to_go() {
     let mut desk = State {
