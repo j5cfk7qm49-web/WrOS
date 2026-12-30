@@ -912,6 +912,30 @@ mod tests {
     }
 
     #[test]
+    fn forget_waits_for_copies_it_cannot_match_after_the_map_is_lost() {
+        let mut laptop = Laptop::new();
+        let root = laptop.project("The Lamp");
+        assert_eq!(laptop.run(), None);
+        let state = laptop.copier.state();
+        assert_eq!(laptop.titles(), ["The Lamp"]);
+        let map = state.join(KEPT);
+        let original = fs::read(&map).unwrap();
+        fs::remove_file(&map).unwrap();
+        let (script, env) = drive(&laptop.dir.path().join("drive"));
+        let shelf = DriveShelf::new(script, env, Arc::default());
+        assert!(forget_before(&state, &root, 0, &shelf).is_err());
+        assert_eq!(laptop.titles(), ["The Lamp"]);
+
+        // A later copy cannot silently turn the abandoned destination into
+        // somebody else's words, or into proof that all old copies are gone.
+        assert_eq!(laptop.run(), None);
+        assert!(forget_before(&state, &root, 0, &shelf).is_err());
+
+        fs::write(&map, original).unwrap();
+        forget_before(&state, &root, 0, &shelf).unwrap();
+    }
+
+    #[test]
     fn the_open_project_comes_from_the_thread_that_has_its_book_file() {
         let mut red = Laptop::new();
         let lamp = red.project("The Lamp");
