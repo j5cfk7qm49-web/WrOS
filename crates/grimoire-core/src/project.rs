@@ -2801,6 +2801,10 @@ pub(crate) fn own_dir(root: &Path, name: &str) -> Result<PathBuf> {
 /// gitignored, so the trash never reaches a commit — and with no undo in the
 /// editor yet, a delete key must not be the last word. Returns where it went.
 pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
+    trash_checked(root, path, || Ok(()))
+}
+
+fn trash_checked(root: &Path, path: &Path, check: impl FnOnce() -> Result<()>) -> Result<PathBuf> {
     let dir = own_dir(root, "trash")?;
     let name = path
         .file_name()
@@ -2840,6 +2844,7 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
     let waiting = crate::recovery::set_aside_folders(root)?;
     let renames = [(path.into(), target.clone())];
     let guard = crate::review_notes::MoveGuard::moving(&renames, || {
+        check()?;
         // Never over something that took the name meanwhile.
         Ok(atomic::publish_new(path, &target)?)
     })
@@ -2865,7 +2870,15 @@ pub struct TrashedTo {
 
 /// A late revision-note failure changes the message, but the path did move.
 pub fn trash_with_note(root: &Path, path: &Path) -> Result<(PathBuf, Option<String>)> {
-    match trash(root, path) {
+    trash_checked_with_note(root, path, || Ok(()))
+}
+
+fn trash_checked_with_note(
+    root: &Path,
+    path: &Path,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<(PathBuf, Option<String>)> {
+    match trash_checked(root, path, check) {
         Ok(to) => Ok((to, None)),
         Err(e) => match e.downcast_ref::<TrashedTo>() {
             Some(moved) => Ok((
@@ -3805,13 +3818,25 @@ pub struct Settled {
 pub fn settle(root: &Path, copy: &Path, how: Settle, seen: Option<Fingerprint>) -> Result<Settled> {
     // Callers without a comparison can take the scene as it is now.
     // In settle_compared, None means the writer saw no scene.
-    let seen = if how == Settle::TakeCopy && seen.is_none() {
+    let seen = seen.or_else(|| {
         sync::copy_of_path(copy)
             .and_then(|of| Fingerprint::read(&copy.with_file_name(format!("{}.md", of.original))))
-    } else {
-        seen
-    };
+    });
     settle_compared(root, copy, how, seen, Fingerprint::read(copy))
+}
+
+fn check_compared(path: &Path, seen: Option<Fingerprint>) -> Result<()> {
+    let now = match atomic::read_ordinary(path) {
+        Ok(bytes) => Some(Fingerprint::of_bytes(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("checking {}", path.display())),
+    };
+    anyhow::ensure!(
+        now == seen,
+        "{} changed. Compare them again",
+        path.display()
+    );
+    Ok(())
 }
 
 pub fn settle_compared(
@@ -3828,19 +3853,20 @@ pub fn settle_compared(
         .context("it's a scene of its own now, not a version of another one")?;
     let dir = copy.parent().context("it has no folder")?;
     let original = dir.join(format!("{}.md", of.original));
+    let check_both = || {
+        check_compared(&original, seen)?;
+        check_compared(copy, copy_seen)
+    };
+    check_both()?;
     let mut out = Settled::default();
     match how {
         Settle::KeepOriginal => {
-            let (to, warning) = trash_with_note(root, copy)?;
+            let (to, warning) = trash_checked_with_note(root, copy, check_both)?;
             out.moves.push((copy.to_path_buf(), to));
             out.warning = warning;
         }
         // The scene is gone: the copy takes its place, and its name.
         Settle::TakeCopy if seen.is_none() => {
-            anyhow::ensure!(
-                Fingerprint::read(copy) == copy_seen,
-                "the copy changed. Compare it again"
-            );
             crate::atomic::publish_new(copy, &original).with_context(|| {
                 if original.symlink_metadata().is_ok() {
                     "The scene is back. Compare the two again.".to_string()
@@ -3859,6 +3885,10 @@ pub fn settle_compared(
             );
             let ours = fs::read_to_string(&original)
                 .with_context(|| format!("reading {}", original.display()))?;
+            anyhow::ensure!(
+                Some(Fingerprint::of(&ours)) == seen,
+                "the scene changed. Compare it again"
+            );
             crate::history::snapshot(root, &original, &ours, None)?;
             match sync::save_guarded(&original, &theirs, seen)? {
                 SaveOutcome::Written => {}
@@ -3868,7 +3898,7 @@ pub fn settle_compared(
                 ),
             }
             out.texts.push((original.clone(), ours, theirs));
-            match trash_with_note(root, copy) {
+            match trash_checked_with_note(root, copy, || check_compared(copy, copy_seen)) {
                 Ok((to, warning)) => {
                     out.moves.push((copy.to_path_buf(), to));
                     if let Some(warning) = warning {
@@ -3912,9 +3942,15 @@ pub fn settle_compared(
             // Titled as what it is, so the tree tells the two apart.
             if let Ok(before) = fs::read_to_string(&to) {
                 let title = front_title(&before).unwrap_or_else(|| display_title(&original, None));
-                if let Some(after) = front::retitled(&before, &format!("{title} — {label}")) {
-                    write_atomic(&to, &after)?;
-                    out.texts.push((to.clone(), before, after));
+                if let Some(after) = front::retitled(&before, &format!("{title} — {label}"))
+                    && copy_seen == Some(Fingerprint::of(&before))
+                {
+                    match sync::save_guarded(&to, &after, copy_seen) {
+                        Ok(SaveOutcome::Written) => out.texts.push((to.clone(), before, after)),
+                        _ => {
+                            out.warning = Some("The copy was moved. Its title was left alone.".into());
+                        }
+                    }
                 }
             }
             out.kept = Some(to);
