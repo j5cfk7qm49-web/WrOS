@@ -31,7 +31,7 @@ Played on `claude/rc37-draft` at `74b45979`. The tests are on `duet/play-writer`
 ```text
 opens the Scene One of chapter two in the second pane
 opens the Scene One of chapter one
-moves it down into chapter two      <- each scene now has the other pane's old file name
+moves it down into chapter two      <- it gets the file name that the other scene had
 types a word
 ```
 
