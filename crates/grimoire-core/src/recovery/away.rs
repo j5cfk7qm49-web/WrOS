@@ -280,6 +280,50 @@ pub(crate) fn note_id(root: &Path) {
     note_id_change(root, None, false);
 }
 
+/// Keep both IDs usable before publishing the new ID. A stop on either
+/// side of publication then still finds the saved words.
+pub(crate) fn publish_id(
+    root: &Path,
+    previous: Option<&str>,
+    id: &str,
+    publish: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let (Some(previous), Some(here)) = (previous, directory(root)) else {
+        return publish();
+    };
+    let mine = mine();
+    let mut bases = BTreeSet::new();
+    for (file, copy) in mine.iter() {
+        if copy.identity.directory.as_ref() == Some(&here) && file.try_exists()? {
+            bases.insert(copy.base.clone());
+        }
+    }
+    if bases.is_empty() && !on_this_computer().try_exists()? {
+        return publish();
+    }
+    #[cfg(target_os = "linux")]
+    let _turn = reservation()?;
+    bases.extend(folders_in(&on_this_computer()).into_iter().filter(|base| {
+        Record::read(base).is_some_and(|r| {
+            r.directory.as_ref() == Some(&here) && r.has_id(previous)
+        })
+    }));
+    for base in bases {
+        let path = base.join(Record::FILE);
+        let read = || format!("reading the recovery record at {}", path.display());
+        let bytes = crate::atomic::read_ordinary(&path).with_context(read)?;
+        let raw = std::str::from_utf8(&bytes).with_context(read)?;
+        let mut r: Record = toml::from_str(raw).with_context(read)?;
+        if r.directory.as_ref() == Some(&here) && r.has_id(previous) {
+            r.id = Some(previous.into());
+            r.next_id = Some(id.into());
+            let text = toml::to_string(&r)?;
+            crate::atomic::write_private(&path, text.as_bytes())?;
+        }
+    }
+    publish()
+}
+
 pub(crate) fn note_assignment(root: &Path, previous: Option<&str>) {
     note_id_change(root, previous, true);
 }
@@ -324,8 +368,9 @@ fn note_id_change(root: &Path, previous: Option<&str>, assigned_here: bool) {
             let Some(mut r) = Record::read(&base) else {
                 continue;
             };
-            if r.directory == dir && (r.id.is_none() || r.id.as_deref() == previous) {
+            if r.directory == dir && (r.id.is_none() || previous.is_some_and(|was| r.has_id(was))) {
                 r.id = Some(id.clone());
+                r.next_id = None;
                 if let Ok(text) = toml::to_string(&r) {
                     let _ = crate::atomic::write_private(&base.join(Record::FILE), text.as_bytes());
                 }
@@ -406,6 +451,8 @@ struct Record {
     project: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    next_id: Option<String>,
     #[serde(default)]
     scenes: Looks,
     #[serde(default)]
@@ -416,18 +463,27 @@ impl Record {
     const FILE: &'static str = "project.toml";
 
     fn read(folder: &Path) -> Option<Record> {
-        toml::from_str(&fs::read_to_string(folder.join(Record::FILE)).ok()?).ok()
+        let bytes = crate::atomic::read_ordinary(&folder.join(Record::FILE)).ok()?;
+        toml::from_str(std::str::from_utf8(&bytes).ok()?).ok()
+    }
+
+    fn has_id(&self, id: &str) -> bool {
+        self.id.as_deref() == Some(id) || self.next_id.as_deref() == Some(id)
     }
 
     fn note(folder: &Path, p: &Project) -> Result<bool> {
         let record = Record {
             project: p.root.to_string_lossy().to_string(),
             id: p.recovery_identity.id(),
+            next_id: None,
             scenes: looks(p),
             directory: p.recovery_identity.directory.clone(),
         };
         let same = |r: Record| {
-            record.id == r.id
+            record
+                .id
+                .as_deref()
+                .map_or(r.id.is_none(), |id| r.has_id(id))
                 && r.scenes == record.scenes
                 && (r.id.is_some() || r.directory == record.directory)
         };
@@ -458,7 +514,7 @@ impl Record {
     fn is_of(&self, p: &Project) -> bool {
         let old = Path::new(&self.project);
         let id = crate::sessions::id_of(&p.root);
-        let same_id = self.id.is_some() && self.id == id;
+        let same_id = id.as_deref().is_some_and(|id| self.has_id(id));
         let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if names::same_path(&real(&p.root), &real(old)) {
             if self.id.is_some() && id.is_some() {
@@ -474,7 +530,7 @@ impl Record {
         // At another place, nothing of it is left at the old one, or `p` could
         // be a copy.
         let still_there = match crate::sessions::id_of(old) {
-            Some(there) if self.id.is_some() => self.id == Some(there),
+            Some(there) if self.id.is_some() => self.has_id(&there),
             _ => self.scenes.keys().any(|at| old.join(at).is_file()),
         };
         let no_ids = self.id.is_none() || id.is_none();

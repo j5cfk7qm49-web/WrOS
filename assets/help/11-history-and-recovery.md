@@ -49,7 +49,7 @@ If the scene some of those words belonged to has gone since (deleted, or renamed
 
 Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keystroke at launch can't lose anything.
 
-If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and tries to keep a recovery copy elsewhere on this laptop. If that fails too, WrOS tells you to copy your words somewhere safe.
+If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and tries to keep a recovery copy elsewhere on this laptop. If that fails too, WrOS tells you to copy your words somewhere safe. If a project needs a new ID, WrOS keeps its recovery copies linked before it changes the ID. If it can't update a known recovery record, it leaves the ID alone.
 
 If the power goes in the middle of a save, WrOS looks for what was left behind when you next open the project. It goes into that scene's history. If the scene is gone or WrOS can't tell which one it was, the words go into the Trash.
 

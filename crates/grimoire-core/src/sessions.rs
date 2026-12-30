@@ -183,8 +183,11 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
-    fs::write(&path, format!("{h:016x}\n"))
-        .with_context(|| format!("writing {}", path.display()))?;
+    let id = format!("{h:016x}");
+    crate::recovery::away::publish_id(root, previous.as_deref(), &id, || {
+        crate::atomic::write(&path, format!("{id}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
+    })?;
     #[cfg(test)]
     AFTER_ID_WRITE.with(|stop| assert!(!stop.replace(false), "interrupted after assigning ID"));
     crate::recovery::away::note_assignment(root, previous.as_deref());
