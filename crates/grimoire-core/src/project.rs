@@ -5525,6 +5525,19 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn r6_tree_checks_ignore_the_same_linked_trash_as_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let other = dir.path().join("elsewhere");
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        fs::create_dir_all(other.join("trash")).unwrap();
+        fs::write(other.join("trash/01.md"), "Other words.").unwrap();
+        std::os::unix::fs::symlink(&other, root.join(".grimoire")).unwrap();
+        assert!(!Project::load(&root).unwrap().tree_is_stale());
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn r4_a_reloaded_empty_scene_can_become_editable_again() {
         use std::os::unix::fs::PermissionsExt;
         let d = tempfile::tempdir().unwrap();

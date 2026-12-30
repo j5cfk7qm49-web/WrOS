@@ -631,6 +631,37 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn r6_png_chunks_have_to_match_their_checksums() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        let good = samples::png(1, 1);
+        fs::write(&path, &good).unwrap();
+        assert!(read(&path).is_ok());
+        for checksum in [29, good.len() - 13, good.len() - 1] {
+            let mut damaged = good.clone();
+            damaged[checksum] ^= 1;
+            fs::write(&path, damaged).unwrap();
+            assert!(read(&path).is_err(), "checksum at {checksum}");
+        }
+    }
+
+    #[test]
+    fn r6_indexed_png_needs_a_palette_before_pixels() {
+        // One black pixel, with and without its one-colour palette.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        let mut image = samples::png_from_rows(1, 1, 0, &[0, 0]);
+        image[25] = 3;
+        image[29..33].copy_from_slice(&0x28cb34bbu32.to_be_bytes());
+        fs::write(&path, &image).unwrap();
+        assert!(read(&path).is_err());
+        let palette = b"\0\0\0\x03PLTE\0\0\0\xa7\x7a\x3d\xda";
+        image.splice(33..33, palette.iter().copied());
+        fs::write(&path, &image).unwrap();
+        assert!(read(&path).is_ok());
+    }
+
+    #[test]
     fn r5_a_picture_path_accepts_current_directory_but_not_parent_paths() {
         let d = tempfile::tempdir().unwrap();
         let file = d.path().join("map.png");

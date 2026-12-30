@@ -82,6 +82,15 @@ mod tests {
     use crate::dice::{Dice, many};
 
     #[test]
+    fn r6_equal_length_comparisons_are_symmetric() {
+        let repeated = "a".repeat(100);
+        let distinct = "a".repeat(16) + &"b".repeat(84);
+        assert!(!same_scene(&repeated, &distinct));
+        assert!(!same_scene(&distinct, &repeated));
+        assert!(same_scene(&repeated, &repeated));
+    }
+
+    #[test]
     fn r5_indented_headings_do_not_match_two_unrelated_scenes() {
         for indent in ["", " ", "  ", "   "] {
             let template = format!(

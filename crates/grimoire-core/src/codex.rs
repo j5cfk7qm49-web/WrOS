@@ -351,6 +351,17 @@ mod tests {
     }
 
     #[test]
+    fn r6_link_name_keeps_literal_extensions_when_no_filename_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/01-References.md"), "The list.").unwrap();
+        let p = Project::load(root).unwrap();
+        assert_eq!(link_name(&p, "APPENDIX.md"), "APPENDIX.md");
+        assert_eq!(link_name(&p, "notes/01-References.md"), "References");
+    }
+
+    #[test]
     fn r5_a_link_matches_an_alias_with_a_filename_extension() {
         let notes = [
             entry("Reference", &["README.md"]),

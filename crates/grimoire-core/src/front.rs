@@ -447,6 +447,18 @@ fn put(front: &str, key: &str, lines: &[String]) -> String {
 
 #[cfg(test)]
 #[test]
+fn r6_hash_lines_inside_quoted_metadata_are_content() {
+    for quote in ['\'', '"'] {
+        let text = format!("title: {quote}Room\n  #3\n  under stairs{quote}\n  # Keep this.\n");
+        assert_eq!(get(&text, "title").as_deref(), Some("Room #3 under stairs"));
+        let new = set(Some(&text), "title", "Attic");
+        assert!(!new.contains("#3"));
+        assert!(new.contains("  # Keep this."));
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn r5_replacing_metadata_keeps_standalone_comments() {
     let before = "aliases:\r\n  - Reed\r\n# Keep this.\r\n  - Ash\r\n  # Keep this too.\r\n  - Snow\r\nstatus: draft\r\n";
     let after = set_list(Some(before), "aliases", &["Fog".into()]);

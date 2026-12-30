@@ -259,6 +259,17 @@ mod tests {
     }
 
     #[test]
+    fn r6_record_keeps_blank_lines_and_unreadable_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("manuscript")).unwrap();
+        std::fs::create_dir(root.join(".grimoire")).unwrap();
+        std::fs::write(path(root), b"\n2026-12-01 2 2\n\n\xff\n\n").unwrap();
+        record(root, day("2026-12-01", 3, 3)).unwrap();
+        assert_eq!(std::fs::read(path(root)).unwrap(), b"\n\n\xff\n\n2026-12-01 3 3\n");
+    }
+
+    #[test]
     fn a_day_is_replaced_not_repeated_and_read_back_in_order() {
         let root = std::env::temp_dir().join(format!("grimoire-days-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

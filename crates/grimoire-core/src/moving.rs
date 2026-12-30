@@ -708,6 +708,37 @@ mod tests {
 
     use super::*;
     use crate::dice::{Dice, many};
+
+    #[cfg(unix)]
+    #[test]
+    fn r6_moving_refuses_a_destination_folder_that_became_a_link() {
+        use std::os::unix::fs::symlink;
+        for late in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("project");
+            let from = root.join("manuscript/01-Mine/01-Scene.md");
+            let to = root.join("manuscript/02-Next");
+            fs::create_dir_all(from.parent().unwrap()).unwrap();
+            fs::create_dir_all(&to).unwrap();
+            fs::write(&from, "My draft.").unwrap();
+            fs::create_dir(root.join("other")).unwrap();
+            fs::write(root.join("other/01.md"), "Other draft.").unwrap();
+            let replace = |root: &Path| {
+                let to = root.join("manuscript/02-Next");
+                fs::remove_dir(&to).unwrap();
+                symlink(root.join("other"), to).unwrap();
+            };
+            if late {
+                BEFORE_MOVING.set(Some(replace));
+            } else {
+                replace(&root);
+            }
+            assert!(move_to(&root, &from, &Spot::First(to)).is_err());
+            assert_eq!(fs::read(&from).unwrap(), b"My draft.");
+            assert_eq!(fs::read(root.join("other/01.md")).unwrap(), b"Other draft.");
+            assert_eq!(fs::read_dir(root.join("other")).unwrap().count(), 1);
+        }
+    }
     use crate::project::{create, rename, restore, trash};
     use std::collections::BTreeMap;
     use std::fs;

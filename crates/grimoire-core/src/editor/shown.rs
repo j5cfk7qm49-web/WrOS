@@ -1293,6 +1293,56 @@ mod tests {
     }
 
     #[test]
+    fn r6_cutting_words_keeps_the_paragraph_sign_in_the_scene() {
+        for (sign, words) in [("# ", "One two"), ("- ", "One two"), ("> ", "One two"), ("1. ", "One two")] {
+            for end in [3, words.len()] {
+                let mut e = page(&format!("{sign}{words}"));
+                e.select((0, sign.len()), (0, sign.len() + end));
+                let copied = e.selected_text().unwrap();
+                assert_eq!(copied, &words[..end]);
+                assert!(e.delete_selection());
+                e.insert_str(&copied);
+                assert_eq!(e.text(), format!("{sign}{words}"));
+            }
+        }
+    }
+
+    #[test]
+    fn r6_cut_across_continued_lines_keeps_the_last_break() {
+        let text = "one\\\ntwo\\\nthree";
+        let mut e = page(text);
+        e.select((0, 2), (1, 3));
+        assert!(e.delete_selection());
+        assert_eq!(e.text(), "on\\\nthree");
+        assert!(e.face(0).goes_on);
+        assert!(e.undo());
+        assert_eq!(e.text(), text);
+    }
+
+    #[test]
+    fn r6_line_break_before_an_existing_break_stays_in_the_paragraph() {
+        let text = "one\\\ntwo";
+        let mut e = page(text);
+        e.place(0, 3);
+        e.line_break();
+        assert!(e.face(1).goes_on);
+        write(&mut e, "x");
+        assert_eq!(e.text(), "one\\\nx\\\ntwo");
+        assert!(!page("\\").face(0).goes_on);
+    }
+
+    #[test]
+    fn r6_cutting_a_list_start_with_a_fence_restarts_after_a_heading() {
+        let text = "# Title\n1. First\nA pause\n1. Another\n````\ncode\n````\n2. Last";
+        let mut e = page(text);
+        e.select((3, 0), (7, 0));
+        assert!(e.delete_selection());
+        assert_eq!(e.text(), "# Title\n1. First\nA pause\n1. Last");
+        assert!(e.undo());
+        assert_eq!(e.text(), text);
+    }
+
+    #[test]
     fn numbered_lists_resume_only_in_order() {
         let e = page(
             "24. December was cold\n3. Oktober 1990\n1. First\n24. December was cold\n1984. That was the year\n2. Second\nA pause\n> Wait\n![A map](map.png)\n3. Third\n# Stop\n4. Fourth\n1. Again\n***\n2. The next day",
