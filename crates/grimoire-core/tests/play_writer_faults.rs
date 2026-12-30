@@ -145,3 +145,18 @@ fn what_is_copied_stops_before_the_next_heading() {
         assert_eq!(shown(&e)[2..], [text("It rained."), text("It stopped.")]);
     }
 }
+
+/// `Enter` after an item makes the next one. With an empty line under it,
+/// `Backspace` on that line, or `Delete` on the item, makes it the word `2. `.
+#[test]
+fn an_empty_item_stays_one() {
+    let mut e = page("1. one\n2. \n");
+    go(&mut e, 2, 0);
+    e.backspace();
+    assert_eq!(shown(&e)[1], (Block::Number(2), String::new()));
+
+    let mut e = page("1. one\n2. \n");
+    go(&mut e, 1, 0);
+    e.delete();
+    assert_eq!(shown(&e)[1], (Block::Number(2), String::new()));
+}
