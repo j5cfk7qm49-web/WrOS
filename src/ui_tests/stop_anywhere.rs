@@ -1106,3 +1106,21 @@ fn a_scene_whose_save_stops_on_a_network_drive_keeps_its_words() {
         look["open"]["msg"]
     );
 }
+
+/// *Bring back* the notes from Google Drive, and the power goes right after the
+/// notes are in place. The books come later by themselves. The bookmarks and
+/// the places in them don't.
+#[test]
+fn notes_that_come_back_bring_the_places_in_the_books_whenever_the_power_goes() {
+    let l = Laptop::new("notes-back");
+    assert!(l.work(Some(("linkat reader/a.json", 1))));
+    let look = l.look();
+    let words = |name: &str| look["folders"][name]["notes"].to_string();
+    assert!(words("Documents/Commonplace").contains("note801"));
+    assert!(words("books").contains("pages about lamps805"));
+    assert!(
+        words("reader").contains("reading806"),
+        "{}",
+        words("reader")
+    );
+}
