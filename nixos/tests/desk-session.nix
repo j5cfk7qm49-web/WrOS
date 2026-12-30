@@ -204,6 +204,8 @@ pkgs.testers.runNixOSTest {
 
     def sign_in():
         wait_for_greeter(desk, settle=8)
+        # The last session's file can still be there, and would pass for this one's.
+        desk.succeed("rm -f /run/user/1000/wros-session-ready")
         desk.send_chars("writer\n")
         time.sleep(1)
         desk.send_chars(PASSWORD + "\n")
