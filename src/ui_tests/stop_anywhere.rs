@@ -7,6 +7,7 @@
 //! judges: the script does.
 
 use super::*;
+use crate::app::overlays::import::{How, ImportSource, ImportStage, Incoming};
 use crate::bring_back::{BringBack, Got, Library};
 use crate::copies::{Ask, Copier, Others};
 use grimoire_brain::bounded_store::PagedBrain;
@@ -26,6 +27,11 @@ fn mark(what: &str) {
 /// is done by then.
 fn begin() {
     let gate = PathBuf::from(std::env::var_os("WROS_STOP_GATE").expect("run by stop.py"));
+    // Where only a parent may watch a process, let the script do it too.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::prctl(libc::PR_SET_PTRACER, libc::PR_SET_PTRACER_ANY)
+    };
     fs::write(gate.join("ready"), std::process::id().to_string()).unwrap();
     let from = Instant::now();
     while !gate.join("go").exists() {
@@ -70,6 +76,20 @@ fn put(path: PathBuf, text: &str) {
 /// Every word in here ends in a number and is there once, so that each can be
 /// looked for.
 fn small_project(root: &Path) {
+    // Another project says other words: `wrenx101`.
+    let other = root.file_name().is_some_and(|n| n == "Another");
+    let put = |path: PathBuf, text: &str| {
+        let mut before = ' ';
+        let mut own = String::new();
+        for c in text.chars() {
+            if other && before.is_alphabetic() && c.is_ascii_digit() {
+                own.push('x');
+            }
+            own.push(c);
+            before = c;
+        }
+        put(path, &own);
+    };
     let scene = |title: &str, body: &str| format!("---\ntitle: {title}\n---\n\n{body}\n");
     for (at, title, words) in [
         (
@@ -231,10 +251,13 @@ fn small_commonplace() {
             .create_work(Place::default(), Edition::new(work, 1))
             .unwrap();
         let file = base().join(format!("{name}.pdf"));
-        fs::write(&file, format!("pages about {name}")).unwrap();
+        fs::write(&file, format!("pages about {name}805")).unwrap();
         store.attach_media(key, &file).unwrap();
     }
-    put(library().places[0].1.join("a.json"), "{\"page\":7}");
+    put(
+        library().places[0].1.join("a.json"),
+        "{\"page\":7,\"mark\":\"reading806\"}",
+    );
 }
 
 /// The stand-in for Google Drive. Made once: it isn't part of any work.
@@ -289,7 +312,10 @@ fn bring(d: &mut Desk, title: &str) {
     until(d, "looking at Drive", |app| {
         !app.deck.shell.backup.back.is_busy()
     });
-    let there = d.app.deck.shell.backup.back.there.clone().expect("a list");
+    let Some(there) = d.app.deck.shell.backup.back.there.clone() else {
+        mark(&format!("said/no list: {}", d.app.msg.replace('/', "_")));
+        return;
+    };
     let found = there.found.iter().find(|f| f.manifest.title == title);
     let copy = found.expect("the copy").manifest.clone();
     let back = &mut d.app.deck.shell.backup.back;
@@ -301,7 +327,7 @@ fn bring(d: &mut Desk, title: &str) {
     // The books that follow in the background.
     let from = Instant::now();
     while d.app.deck.shell.backup.back.still_there().is_some()
-        && from.elapsed() < Duration::from_secs(3)
+        && from.elapsed() < Duration::from_millis(1500)
     {
         tick(d);
         std::thread::sleep(Duration::from_millis(2));
@@ -378,6 +404,32 @@ fn setup(work: &str) {
             store
                 .create_note_with_text(Place::default(), "note922 written later")
                 .unwrap();
+        }
+        "import-project" | "import-replace" | "import-merge" => {
+            // The same project from another laptop, where somebody went on.
+            let from = home().join("Stick/The Lamp");
+            fs::create_dir_all(from.parent().unwrap()).unwrap();
+            if work == "import-project" {
+                fs::rename(lamp(), &from).unwrap();
+            } else {
+                grimoire_core::book_copy::copy_book(
+                    &lamp(),
+                    &from,
+                    &Default::default(),
+                    &mut |_| {},
+                )
+                .unwrap();
+                put(
+                    from.join("manuscript/01-Harbour/02-Lamp.md"),
+                    "---\ntitle: Lamp\n---\n\nlamp201 came on931 again932.\n",
+                );
+                put(
+                    from.join("manuscript/02-Storm/03-Calm.md"),
+                    "---\ntitle: Calm\n---\n\ncalm933 at last934.\n",
+                );
+            }
+            small_project(&documents().join("Another"));
+            crate::books::remember(&state_file, &documents().join("Another"));
         }
         "brain-restore" => {
             crate::wros_cli_bundle::export_bundle_from(&library().path, &base().join("bundle"))
@@ -549,6 +601,28 @@ fn work(work: &str) {
         }
         "project-back" => bring(&mut d, "The Lamp"),
         "notes-back" => bring(&mut d, "Commonplace"),
+        "import-project" | "import-replace" | "import-merge" => {
+            let path = home().join("Stick/The Lamp");
+            let incoming = Incoming {
+                source: ImportSource::Laptop,
+                name: "The Lamp".into(),
+                project_id: None,
+                path,
+            };
+            let how = match work {
+                "import-replace" if lamp().is_dir() => How::Replace(lamp()),
+                "import-merge" => How::Merge(lamp()),
+                _ => How::New,
+            };
+            d.app.start_import(incoming, how);
+            until(
+                &mut d,
+                "the import",
+                |app| !matches!(&app.overlay, Overlay::Import(state) if matches!(state.stage, ImportStage::Copying { .. })),
+            );
+            said(&d);
+            d.key(KeyCode::Esc);
+        }
         "import" => {
             d.app.import_draft(&base().join("Draft.md"));
             said(&d);
@@ -655,6 +729,31 @@ fn look(what: &str) {
             }
         }
     }
+    if what == "notes-back" {
+        // The books still come, and with them the places in them.
+        let mut back = BringBack::new(&state());
+        let (script, env) = drive();
+        let (mut from, mut left) = (Instant::now(), back.still_there());
+        while left.is_some() && from.elapsed() < Duration::from_millis(600) {
+            back.tick_media(script.clone(), env.clone());
+            let _ = back.tick();
+            if back.still_there() != left {
+                (from, left) = (Instant::now(), back.still_there());
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        for (name, dir) in [
+            ("books", library().path.join("files")),
+            ("reader", library().places[0].1.clone()),
+        ] {
+            let files = fs::read_dir(dir).into_iter().flatten().flatten();
+            let files = files.filter(|f| !f.file_name().to_string_lossy().starts_with('.'));
+            let all: Vec<String> = files
+                .map(|f| fs::read_to_string(f.path()).unwrap())
+                .collect();
+            projects.insert(name.into(), json!({ "notes": all }));
+        }
+    }
     out.insert("folders".into(), projects.into());
     if what == "drive" {
         // What is on Drive has to come back whole.
@@ -718,4 +817,131 @@ fn part() {
         "look" => look(&what),
         other => panic!("no part called {other}"),
     }
+}
+
+/// A small laptop of its own, for the stops that go wrong today. `stop.py`
+/// tries every stop. The tests here play the few that matter.
+struct Laptop {
+    dir: tempfile::TempDir,
+    work: &'static str,
+}
+
+impl Laptop {
+    fn new(work: &'static str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let new = Self { dir, work };
+        fs::create_dir_all(new.at("laptop/tmp")).unwrap();
+        assert!(
+            new.start("setup")
+                .wait_with_output()
+                .unwrap()
+                .status
+                .success()
+        );
+        new
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.dir.path().join(path)
+    }
+
+    fn start(&self, part: &str) -> std::process::Child {
+        let home = self.at("laptop/home");
+        let mut run = std::process::Command::new(std::env::current_exe().unwrap());
+        run.args([
+            "--exact",
+            "ui_tests::stop_anywhere::part",
+            "--ignored",
+            "--nocapture",
+        ]);
+        run.env_clear()
+            .envs(
+                ["PATH", "LD_LIBRARY_PATH"]
+                    .iter()
+                    .filter_map(|k| Some((k, std::env::var_os(k)?))),
+            )
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", home.join(".config"))
+            .env("XDG_DATA_HOME", home.join(".local/share"))
+            .env("XDG_CACHE_HOME", home.join(".cache"))
+            .env("TMPDIR", self.at("laptop/tmp"))
+            .env("GRIMOIRE_SHELF_TEST", "1")
+            .env("GRIMOIRE_TIMELINE_TEST_DIR", &home)
+            .env("WROS_STOP_DIR", self.at("laptop"))
+            .env("WROS_STOP_GATE", self.at("gate"))
+            .env("WROS_STOP_WORK", self.work)
+            .env("WROS_STOP_PART", part)
+            .current_dir("/")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        run.spawn().unwrap()
+    }
+
+    /// Do the work, and end it right before the nth call like this one, say
+    /// `("rename /state.toml", 1)`. Whether it came to that call.
+    fn work(&self, stop: Option<(&str, u32)>) -> bool {
+        let watch = self.at("watch");
+        if !watch.exists() {
+            let code = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stop-anywhere/watch.c");
+            let cc = std::process::Command::new("cc")
+                .arg("-o")
+                .arg(&watch)
+                .arg(code)
+                .status();
+            assert!(cc.expect("a C compiler").success());
+        }
+        let _ = fs::remove_dir_all(self.at("gate"));
+        fs::create_dir(self.at("gate")).unwrap();
+        let work = self.start("work");
+        while !self.at("gate/ready").exists() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let mut seen = std::process::Command::new(watch);
+        seen.arg(work.id().to_string())
+            .arg(self.at("log"))
+            .arg(self.at("laptop"));
+        if let Some((call, n)) = stop {
+            seen.args(["kill", &n.to_string()]).env("ONLY_CALLS", call);
+        }
+        let mut seen = seen.stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut ready = [0; 6];
+        std::io::Read::read_exact(seen.stdout.as_mut().unwrap(), &mut ready).unwrap();
+        fs::write(self.at("gate/go"), "").unwrap();
+        let done = work.wait_with_output().unwrap();
+        seen.wait().unwrap();
+        !done.status.success()
+    }
+
+    /// Start WrOS again. What a writer finds.
+    fn look(&self) -> Value {
+        let out = self.start("look").wait_with_output().unwrap();
+        let out = String::from_utf8_lossy(&out.stdout).into_owned();
+        let line = out
+            .lines()
+            .find_map(|l| l.split_once("LOOK {"))
+            .unwrap_or_else(|| panic!("{out}"));
+        serde_json::from_str(&format!("{{{}", line.1)).unwrap()
+    }
+}
+
+/// So that the tests below fail for the fault they are about, and for nothing
+/// else.
+#[test]
+fn a_save_that_stops_halfway_keeps_the_scene_and_the_word_that_was_saved() {
+    let l = Laptop::new("save");
+    // The second save of *Lamp*, right before its new words get its name.
+    assert!(l.work(Some(("rename 01-Harbour/02-Lamp.md", 2))));
+    let scenes = l.look()["folders"]["Documents/The Lamp"]["scenes"].clone();
+    let text = |s: &Value| s["text"].as_str().unwrap().to_owned();
+    let lamp = scenes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["title"] == "Lamp");
+    let lamp = text(lamp.expect("the scene"));
+    assert!(
+        lamp.contains("first921") && lamp.contains("lamp201"),
+        "{lamp}"
+    );
 }

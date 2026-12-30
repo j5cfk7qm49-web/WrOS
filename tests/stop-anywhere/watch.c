@@ -9,6 +9,13 @@
  *     watch PID LOG FOLDER full N     no room on the disk from call N on
  *     watch PID LOG FOLDER ERRNO N    call N alone fails with this number
  *
+ * DISK_LIKE says what the disk can't do. `exfat`: swap two files, or give a
+ * file a second name, as on many USB sticks. `nfs`: swap two files, or stop a
+ * rename at a taken name. `plain`: none of the three, as on some network drives.
+ *
+ * With ONLY_CALLS="rename /state.toml" only calls count whose name starts with
+ * the first word and that have the second one in a path.
+ *
  * Linux on x86-64. LOG gets a line for each call: thread, name, 1 if it needs
  * room, what was done to it, its paths. "ready" on stdout: go on. Programs that
  * it starts aren't followed.
@@ -109,6 +116,15 @@ int main(int argc, char **argv) {
     const char *how = argc == 6 ? argv[4] : "";
     long at = argc == 6 ? atol(argv[5]) : -1, n = 0;
     int on = 0;
+    const char *like = getenv("DISK_LIKE") ? getenv("DISK_LIKE") : "";
+    int exfat = !strcmp(like, "exfat"), nfs = !strcmp(like, "nfs"), plain = !strcmp(like, "plain");
+    char only[PATH_MAX] = "", *part = NULL;
+    if (getenv("ONLY_CALLS")) {
+        snprintf(only, sizeof only, "%s", getenv("ONLY_CALLS"));
+        part = strchr(only, ' ');
+        if (!part) return 2;
+        *part++ = 0;
+    }
     if (!log) return 2;
 
     /* Every thread that is there, until no new one turns up. */
@@ -193,9 +209,13 @@ int main(int argc, char **argv) {
         }
         size_t len = strlen(folder);
         if (c && on && (!strncmp(paths[0], folder, len) || !strncmp(paths[1], folder, len))) {
-            n++;
+            if (!part || (!strncmp(c->name, only, strlen(only)) && (strstr(paths[0], part) || strstr(paths[1], part)))) n++;
+            else goto on;
             if (c->nr == SYS_openat) room = (r.rdx & O_CREAT) && missing(paths[0]);
             const char *did = "";
+            if (c->nr == SYS_renameat2 && r.r8 && (plain || nfs || (exfat && r.r8 != 1))) t->fail = EINVAL;
+            const char *name = c->nr == SYS_renameat2 && r.r8 & 2 ? "swap" : c->name;
+            if ((plain || exfat) && (c->nr == SYS_link || c->nr == SYS_linkat)) t->fail = EPERM;
             int end = 0;
             if (n == at && !strcmp(how, "kill")) {
                 did = "killed";
@@ -220,13 +240,14 @@ int main(int argc, char **argv) {
                 r.orig_rax = -1;
                 ptrace(PTRACE_SETREGS, tid, 0, &r);
             }
-            fprintf(log, "%d\t%s\t%d\t%s\t%s\t%s\n", tid, c->name, room, did, paths[0], paths[1]);
+            fprintf(log, "%d\t%s\t%d\t%s\t%s\t%s\n", tid, name, room, did, paths[0], paths[1]);
             fflush(log);
             if (end) {
                 kill(pid, SIGKILL);
                 break;
             }
         }
+    on:
         ptrace(PTRACE_SYSCALL, tid, 0, 0);
     }
     fclose(log);
