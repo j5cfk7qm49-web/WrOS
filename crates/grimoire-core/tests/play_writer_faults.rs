@@ -1,0 +1,60 @@
+//! What the random writer found on the page (`play_writer.rs`), each in its
+//! fewest steps. Every test here fails until its fault is fixed. Then the
+//! detour round it in `writer/page.rs` can go: look for the test's name.
+
+use grimoire_core::clean::Block;
+use grimoire_core::editor::Editor;
+
+/// A page as it's set when WrOS is new: the signs are out of sight.
+fn page(text: &str) -> Editor {
+    let mut e = Editor::from_scene(text);
+    e.clean = true;
+    e
+}
+
+fn write(e: &mut Editor, words: &str) {
+    for c in words.chars() {
+        e.delete_selection();
+        e.insert(c);
+    }
+}
+
+/// Select from one line and letter to another, as the page counts them.
+fn choose(e: &mut Editor, from: (usize, usize), to: (usize, usize)) {
+    let place = |e: &Editor, (y, k): (usize, usize)| (y, e.face(y).place(k));
+    let (from, to) = (place(e, from), place(e, to));
+    e.select(from, to);
+}
+
+fn go(e: &mut Editor, y: usize, k: usize) {
+    let x = e.face(y).place(k);
+    e.place(y, x);
+}
+
+/// Each line as the page shows it: what it is, and its words.
+fn shown(e: &Editor) -> Vec<(Block, String)> {
+    let line = |y| {
+        let face = e.face(y);
+        (face.block, face.letters().into_iter().collect())
+    };
+    (0..e.lines.len()).map(line).collect()
+}
+
+fn text(words: &str) -> (Block, String) {
+    (Block::Text, words.into())
+}
+
+fn heading(words: &str) -> (Block, String) {
+    (Block::Heading(1), words.into())
+}
+
+/// A paragraph begins with a year. The writer selects from the paragraph above
+/// to the middle of the year and cuts. What's left of the line begins with
+/// `1. `, that's taken for the sign of a list, and three letters are gone.
+#[test]
+fn a_cut_that_ends_inside_a_number_keeps_the_rest_of_it() {
+    let mut e = page("It rained.\n1851. The lamp went out.");
+    choose(&mut e, (0, 2), (1, 3));
+    e.delete_selection();
+    assert_eq!(shown(&e), [text("It1. The lamp went out.")]);
+}
