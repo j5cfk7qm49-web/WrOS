@@ -1058,3 +1058,51 @@ fn an_older_export_is_there_until_the_new_one_is() {
     l.look();
     assert!(old.is_file(), "neither the old one nor the new one");
 }
+
+/// Moving a scene on a drive that has no careful rename and no second names
+/// for a file, as some network drives and cloud folders do. There WrOS copies
+/// the scene. If the copy is cut short, the start after it takes the empty one
+/// for the scene.
+#[test]
+fn a_scene_whose_move_stops_on_a_network_drive_keeps_its_words() {
+    let mut l = Laptop::new("move");
+    l.disk_like = "plain";
+    assert!(l.work(Some(("write .grimoire-moving-0", 1))));
+    let look = l.look();
+    let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
+        .as_array()
+        .unwrap();
+    let tide = scenes
+        .iter()
+        .find(|s| s["title"] == "Tide")
+        .expect("the scene");
+    let text = tide["text"].as_str().unwrap();
+    assert!(
+        text.contains("tide301 came in302"),
+        "{text:?}, {}",
+        look["open"]["msg"]
+    );
+}
+
+/// The same drive, and a scene that is saved.
+#[test]
+fn a_scene_whose_save_stops_on_a_network_drive_keeps_its_words() {
+    let mut l = Laptop::new("save");
+    l.disk_like = "plain";
+    // The second time that this scene is saved.
+    assert!(l.work(Some(("write 01-Harbour/02-Lamp.md", 2))));
+    let look = l.look();
+    let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
+        .as_array()
+        .unwrap();
+    let lamp = scenes
+        .iter()
+        .find(|s| s["title"] == "Lamp")
+        .expect("the scene");
+    let text = lamp["text"].as_str().unwrap();
+    assert!(
+        text.contains("first921 lamp201"),
+        "{text:?}, {}",
+        look["open"]["msg"]
+    );
+}
