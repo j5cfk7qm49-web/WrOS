@@ -1010,3 +1010,15 @@ fn a_save_that_stops_on_a_usb_stick_leaves_the_scene_in_its_chapter() {
     let lamps: Vec<_> = scenes.filter(|s| s["title"] == "Lamp").collect();
     assert!(lamps.iter().any(|s| s["trash"] == false), "{lamps:#?}");
 }
+
+/// An export over an older one, on the same kind of stick.
+#[test]
+fn an_older_export_is_there_until_the_new_one_is() {
+    let mut l = Laptop::new("export");
+    l.disk_like = "exfat";
+    let old = l.at("laptop/home/Documents/The Lamp/exports/the-lamp.epub");
+    assert!(old.is_file());
+    assert!(l.work(Some(("renameat2 exports/.~lock.the-lamp.epub", 2))));
+    l.look();
+    assert!(old.is_file(), "neither the old one nor the new one");
+}
