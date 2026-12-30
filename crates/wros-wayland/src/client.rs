@@ -1606,6 +1606,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
 
 #[cfg(any(test, feature = "test-presenter"))]
 impl WaylandPresenter {
+    pub fn name_output_for_test(&mut self, output: OutputId, name: &str) {
+        self.state.output_table.set_name(output, name.into());
+    }
+
     /// A presenter on a socket nobody answers, with a fake output and layer shell bound
     /// the way the registry would have bound them.
     pub fn layer_presenter(
