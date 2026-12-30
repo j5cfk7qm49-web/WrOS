@@ -945,3 +945,15 @@ fn a_save_that_stops_halfway_keeps_the_scene_and_the_word_that_was_saved() {
         "{lamp}"
     );
 }
+
+/// *Move this project to your projects folder*, and the power goes when the
+/// folder has moved, but WrOS hasn't noted yet where to.
+#[test]
+fn a_project_that_moved_right_before_the_power_went_opens_again() {
+    let l = Laptop::new("home");
+    assert_eq!(l.look()["open"]["root"], "home/Writing/The Lamp");
+    assert!(l.work(Some(("rename /state.toml", 1))));
+    let look = l.look();
+    assert!(look["folders"]["Documents/The Lamp"]["scenes"].is_array());
+    assert_eq!(look["open"]["root"], "home/Documents/The Lamp");
+}
