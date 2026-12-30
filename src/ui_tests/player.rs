@@ -122,6 +122,17 @@ fn holder(rows: &[Row], i: usize) -> Option<usize> {
 }
 
 impl Book {
+    /// Remember what it was in, before it goes to the Trash.
+    fn was_in(&mut self, rows: &[Row], i: usize) {
+        let mut homes = Vec::new();
+        let mut at = i;
+        while let Some(up) = holder(rows, at) {
+            homes.push((rows[up].clone(), self.paths[&rows[up].id].clone()));
+            at = up;
+        }
+        self.homes.insert(rows[i].id, homes);
+    }
+
     fn says(&self, rows: &[Row]) -> String {
         rows.iter()
             .map(|r| {
@@ -455,6 +466,10 @@ impl Player<'_> {
             }
         }
         self.drawn()?;
+        // It can be saved at any step, and a version is kept.
+        for leaf in self.book.leaves.values_mut() {
+            leaf.ever.insert(leaf.scene.raw().to_string());
+        }
         if self.careful {
             self.save()?;
         }
@@ -463,6 +478,8 @@ impl Player<'_> {
 
     /// What's on the screen, letter by letter.
     fn drawn(&mut self) -> Done {
+        // All of it again: a cell under a wide sign keeps what it had before.
+        self.desk.term.clear().unwrap();
         self.desk.draw();
         let app = &self.desk.app;
         let e = &app.editor;
@@ -480,12 +497,16 @@ impl Player<'_> {
             }
             want.extend(e.face(y).cells.iter().map(|c| c.c));
         }
-        let bare = |s: String| -> String { 
+        let bare = |s: String| -> String {
             // A quotation has a line beside it.
-            s.chars().filter(|c| !c.is_whitespace() && *c != '│').collect()
+            s.chars()
+                .filter(|c| !c.is_whitespace() && *c != '│')
+                .collect()
         };
         let want = bare(want);
-        let r = app.view_rect(app.views.active).inner(ratatui::layout::Margin::new(1, 1));
+        let r = app
+            .view_rect(app.views.active)
+            .inner(ratatui::layout::Margin::new(1, 1));
         let buf = self.desk.term.backend().buffer();
         let mut there = String::new();
         for y in r.y..r.bottom() {
@@ -529,10 +550,6 @@ impl Player<'_> {
 
     fn save(&mut self) -> Done {
         self.desk.ctrl('s');
-        for leaf in self.book.leaves.values_mut() {
-            let raw = leaf.scene.raw().to_string();
-            leaf.ever.insert(raw);
-        }
         let there = Project::load(&self.book.root).unwrap();
         self.book.stands(&self.book.shape, &there, "on the disk")?;
         Ok(())
@@ -549,12 +566,12 @@ impl Player<'_> {
                 let text = &self.book.leaves[&row.id].scene.now;
                 // One that's half in bold isn't found
                 // (`the_search_finds_what_the_page_shows`).
-                let halves = |p: &writer::model::Para| {
-                    writer::model::half(p) && p.words().contains(&word)
-                };
+                let halves =
+                    |p: &writer::model::Para| writer::model::half(p) && p.words().contains(&word);
                 // Nor is it said what a comment in a comment is.
                 let raw = self.book.leaves[&row.id].scene.raw();
-                let nested = raw.contains(&word) && raw.lines().any(|l| l.matches("%%").count() > 2);
+                let nested =
+                    raw.contains(&word) && raw.lines().any(|l| l.matches("%%").count() > 2);
                 if detour() && text.iter().any(halves) || nested {
                     skip = true;
                     break;
@@ -755,6 +772,18 @@ impl Player<'_> {
                 };
                 let before = self.book.shape.clone();
                 let row = before.book[i].clone();
+                // Two that have the same number stand by their names
+                // (`a_new_name_moves_nothing`).
+                let number = |id: usize| {
+                    let path = &self.book.paths[&id];
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
+                    (path.parent().map(Path::to_path_buf), digits)
+                };
+                let same = |r: &&Row| r.id != row.id && number(r.id) == number(row.id);
+                if detour() && before.book.iter().any(|r| same(&r)) {
+                    return Ok(());
+                }
                 let title = self.a_title(row.scene, dice);
                 let said = format!("renames {} to {title}", row.title);
                 self.round.did("renames", said);
@@ -1024,11 +1053,21 @@ impl Player<'_> {
             at = up;
         }
         let inside = !homes.is_empty();
-        homes.extend(self.book.homes.get(&before.trash[at].id).cloned().unwrap_or_default());
+        homes.extend(
+            self.book
+                .homes
+                .get(&before.trash[at].id)
+                .cloned()
+                .unwrap_or_default(),
+        );
         // A chapter that was moved or got another name isn't found, and one is
         // made again (`a_scene_comes_back_to_its_chapter_wherever_that_is`).
         let moved = homes.iter().any(|(r, path)| {
-            let now = self.book.paths.get(&r.id).filter(|_| before.book.contains(r));
+            let now = self
+                .book
+                .paths
+                .get(&r.id)
+                .filter(|_| before.book.contains(r));
             let there = before.book.iter().any(|b| b.id == r.id);
             there && now != Some(path)
         });
@@ -1056,7 +1095,14 @@ impl Player<'_> {
             self.book.ids += 1;
             wrapped.iter_mut().for_each(|r| r.depth += 1);
             let id = self.book.ids;
-            wrapped.insert(0, Row { id, depth: 0, ..home });
+            wrapped.insert(
+                0,
+                Row {
+                    id,
+                    depth: 0,
+                    ..home
+                },
+            );
         }
         let after = self.landed(after, wrapped)?;
         self.settle_tree(after)?;
@@ -1079,15 +1125,7 @@ impl Player<'_> {
             return fault("nothing asks before it deletes", self.desk.screen());
         }
         self.desk.key(KeyCode::Char('y'));
-        let mut homes = Vec::new();
-        let mut at = i;
-        while let Some(up) = holder(&before.book, at) {
-            let row = before.book[up].clone();
-            let path = self.book.paths[&row.id].clone();
-            homes.push((row, path));
-            at = up;
-        }
-        self.book.homes.insert(row.id, homes);
+        self.book.was_in(&before.book, i);
         let mut after = before.clone();
         let gone = pulled_out(&mut after.book, i);
         after.trash.extend(gone);
@@ -1123,7 +1161,7 @@ impl Player<'_> {
                 let mut to = if back { before.clone() } else { after.clone() };
                 // What was made since goes to the Trash, or stays there.
                 let known: Vec<usize> = to.book.iter().chain(&to.trash).map(|r| r.id).collect();
-                let now = &self.book.shape;
+                let now = self.book.shape.clone();
                 for rows in [&now.book, &now.trash] {
                     let mut i = 0;
                     while i < rows.len() {
@@ -1131,6 +1169,9 @@ impl Player<'_> {
                         if known.contains(&rows[i].id) {
                             i += 1;
                             continue;
+                        }
+                        if rows == &now.book {
+                            self.book.was_in(rows, i);
                         }
                         to.trash.extend(pulled_out(&mut rows.clone(), i));
                         i = all.end;
@@ -1141,7 +1182,11 @@ impl Player<'_> {
             Change::Made => {}
             Change::Words(scenes) => {
                 for (id, before, after) in scenes {
-                    let (from, to) = if back { (after, before) } else { (before, after) };
+                    let (from, to) = if back {
+                        (after, before)
+                    } else {
+                        (before, after)
+                    };
                     let scene = &mut self.book.leaves.get_mut(id).unwrap().scene;
                     // One that was written in since stays as it is.
                     if words_of(scene.raw()) == words_of(from) {
@@ -1206,7 +1251,11 @@ impl Player<'_> {
         }
         let title = front.as_deref().unwrap_or_default().lines();
         let title = title.filter_map(|l| l.strip_prefix("title:")).next();
-        let title = title.unwrap_or_default().trim().trim_matches('"').to_string();
+        let title = title
+            .unwrap_or_default()
+            .trim()
+            .trim_matches('"')
+            .to_string();
         if title != self.title(id) {
             // It would get its old name back as well.
             self.desk.key(KeyCode::Esc);
@@ -1234,6 +1283,12 @@ impl Player<'_> {
             return Ok(());
         };
         let was = self.book.leaves[&id].scene.now.clone();
+        // So does an empty quotation (`an_empty_line_in_a_poem_stays_one`).
+        let hollow =
+            |p: &writer::model::Para| p.block == Block::Quote && p.words().trim().is_empty();
+        if detour() && was.iter().any(hollow) {
+            return Ok(());
+        }
         self.desk.run(Action::Source);
         if self.desk.app.overlay != Overlay::Source {
             return fault("the source doesn't open", self.desk.screen());
@@ -1259,13 +1314,18 @@ impl Player<'_> {
                 }
                 want.push(writer::model::Para::plain(&words));
             }
-            // A number alone becomes a piece of Typst
-            // (`words_before_a_number_alone_stay_words`).
-            2 if detour() && was[0].words().trim_end().ends_with('.') => {}
-            2 if text(&was[0]) && was[0].letters[0].c.is_alphanumeric() && was[0].side == Side::Left => {
+            // A line that begins with a number becomes a piece of Typst
+            // (`words_typed_before_a_date_in_source_stay_words`).
+            2 if detour() && was[0].words().starts_with(|c: char| c.is_ascii_digit()) => {}
+            2 if text(&was[0])
+                && was[0].letters[0].c.is_alphanumeric()
+                && was[0].side == Side::Left =>
+            {
                 let words = format!("{words} ");
-                self.round
-                    .did("writes in Source", format!("writes {words:?} at the start of the source"));
+                self.round.did(
+                    "writes in Source",
+                    format!("writes {words:?} at the start of the source"),
+                );
                 self.desk.press(ctrl(KeyCode::Home));
                 for c in words.chars() {
                     self.desk.key(KeyCode::Char(c));
@@ -1344,7 +1404,11 @@ impl Player<'_> {
             return Ok(());
         };
         let was = self.book.leaves[&id].scene.now.clone();
-        let words = format!("{} {}", self.words.next(dice).trim(), self.words.next(dice).trim());
+        let words = format!(
+            "{} {}",
+            self.words.next(dice).trim(),
+            self.words.next(dice).trim()
+        );
         let said = format!("types the comment {words:?} at line {y}, after {k} letters");
         self.round.did("types a comment", said);
         for c in format!("%%{words}%%").chars() {
@@ -1356,7 +1420,9 @@ impl Player<'_> {
         let new = writer::model::Para::plain(&words).letters;
         want[y].letters.splice(k..k, new);
         let plain = |t: &Text| -> Vec<String> {
-            t.iter().map(|p| p.words().replace(['%', '*', '\\'], "")).collect()
+            t.iter()
+                .map(|p| p.words().replace(['%', '*', '\\'], ""))
+                .collect()
         };
         if plain(&now) != plain(&want) {
             return fault(
@@ -1388,7 +1454,9 @@ impl Player<'_> {
                 found = true;
                 while let Some(&(a, b)) = places(p, &old).first() {
                     let like = p.letters[a].clone();
-                    let word = new.chars().map(|c| writer::model::Letter { c, ..like.clone() });
+                    let word = new
+                        .chars()
+                        .map(|c| writer::model::Letter { c, ..like.clone() });
                     p.letters.splice(a..b, word);
                 }
             }
@@ -1422,7 +1490,10 @@ impl Player<'_> {
         for (id, now) in pages {
             let path = &self.book.paths[&id];
             let nodes = &self.desk.app.project.nodes;
-            let body = nodes.iter().find(|n| n.path == *path).map(|n| n.body.clone());
+            let body = nodes
+                .iter()
+                .find(|n| n.path == *path)
+                .map(|n| n.body.clone());
             let raw = body.unwrap_or_default();
             let scene = &mut self.book.leaves.get_mut(&id).unwrap().scene;
             let before = scene.raw().to_string();
@@ -1430,7 +1501,10 @@ impl Player<'_> {
             let rows = |t: &Text| -> Vec<String> {
                 let all: Vec<_> = t.iter().map(|p| p.say()).collect();
                 let last = all.iter().rposition(|p| !p.is_empty()).map_or(0, |i| i + 1);
-                all.into_iter().take(last).skip_while(|p| p.is_empty()).collect()
+                all.into_iter()
+                    .take(last)
+                    .skip_while(|p| p.is_empty())
+                    .collect()
             };
             if rows(&page) != rows(&now) {
                 return fault(
@@ -1449,7 +1523,10 @@ impl Player<'_> {
 
     /// The project that was put away comes in this one's place.
     fn switch(&mut self) -> Done {
-        self.round.did("switches to another project", "switches to the other project");
+        self.round.did(
+            "switches to another project",
+            "switches to the other project",
+        );
         let root = self.other.root.clone();
         self.desk.run(Action::OpenBookAt(root.clone()));
         let here = fs::canonicalize(&self.desk.app.project.root).unwrap();
@@ -1463,7 +1540,11 @@ impl Player<'_> {
         self.replaced = None;
         self.clip.clear();
         let there = Project::load(&self.other.root).unwrap();
-        self.other.stands(&self.other.shape, &there, "in the project that was put away")?;
+        self.other.stands(
+            &self.other.shape,
+            &there,
+            "in the project that was put away",
+        )?;
         // The app's paths are the long ones.
         self.book.root = here;
         Ok(())
@@ -1472,7 +1553,10 @@ impl Player<'_> {
     /// A note in Brain's Today, and back to the page.
     fn note(&mut self, dice: &mut Dice) -> Done {
         let words = format!("n{} {}", self.notes.len(), self.words.next(dice).trim());
-        self.round.did("writes a note in Brain", format!("writes the note {words:?} in Brain"));
+        self.round.did(
+            "writes a note in Brain",
+            format!("writes the note {words:?} in Brain"),
+        );
         let to = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::SUPER);
         self.desk.press(to('3'));
         self.desk.key(KeyCode::Char('n'));
@@ -1563,15 +1647,25 @@ fn first_look(root: &Path) -> Book {
 fn small_book(tag: &str) -> PathBuf {
     let root = book(tag, true);
     let sorted = |dir: &Path| {
-        let mut all: Vec<PathBuf> = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        let mut all: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         all.sort();
         all
     };
     let mut scenes = [2, 1, 2].into_iter();
     for (part, chapters) in sorted(&root.join("manuscript")).iter().zip([2, 1, 0]) {
         for (i, chapter) in sorted(part).iter().enumerate() {
-            let keep = if i < chapters { scenes.next().unwrap_or(0) } else { 0 };
-            sorted(chapter).iter().skip(keep).for_each(|s| fs::remove_file(s).unwrap());
+            let keep = if i < chapters {
+                scenes.next().unwrap_or(0)
+            } else {
+                0
+            };
+            sorted(chapter)
+                .iter()
+                .skip(keep)
+                .for_each(|s| fs::remove_file(s).unwrap());
             if keep == 0 {
                 fs::remove_dir(chapter).unwrap();
             }

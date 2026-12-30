@@ -545,6 +545,15 @@ impl<H: Hands> Page<'_, H> {
                 };
                 self.go(at, dice)?;
                 let back = dice.often(50);
+                // The signs around a comment go first, and nobody sees them.
+                let line = &self.scene.now[at.0].letters;
+                let beside = [
+                    at.1.checked_sub(1).and_then(|k| line.get(k)),
+                    line.get(at.1),
+                ];
+                if beside.into_iter().flatten().any(|l| l.kind == Kind::Note) {
+                    return Ok(());
+                }
                 let to = self.word_from(at, back);
                 let mut want = self.edit(at);
                 let (a, b) = if back { (to, at) } else { (at, to) };
