@@ -134,3 +134,16 @@ fn words_typed_before_a_date_in_source_stay_words() {
     d.key(KeyCode::Esc);
     assert_eq!(shown(&d).trim_end(), "On 24. December was cold.");
 }
+
+/// A paragraph was made a quotation and has no words yet. Any change in Source,
+/// anywhere in the scene, turns it into a piece of code on the page.
+#[test]
+fn an_empty_quotation_stays_one() {
+    let mut d = small("quote-source", &[("Lamp", "It burned.\n> \nIt went out.")]);
+    d.key(KeyCode::Tab);
+    d.app.run_action(Action::Source);
+    d.press(KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL));
+    d.typed("Then ");
+    d.key(KeyCode::Esc);
+    assert_eq!(shown(&d).trim_end(), "Then It burned.\n\nIt went out.");
+}
