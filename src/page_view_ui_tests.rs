@@ -569,6 +569,124 @@ fn desk_fix_disconnected() {
     assert!(!l.d.app.page_busy());
 }
 #[test]
+fn the_page_recovers_when_the_reply_channel_closes() {
+    if !shelf_home("page_view_ui_tests::the_page_recovers_when_the_reply_channel_closes") {
+        return;
+    }
+    use crate::page_worker::{Ask, Laid, PageSize, Press, Told};
+    for drawing in [false, true] {
+        let mut l = review_leaf();
+        let (asks, asked) = std::sync::mpsc::channel();
+        let (tell, told) = std::sync::mpsc::channel();
+        l.d.app.page_view.press_is(Press::with(asks, told));
+        l.d.app.run_action(palette::Action::Page);
+        l.draw();
+        let turn = asked
+            .try_iter()
+            .find_map(|ask| match ask {
+                Ask::LayOut { turn, .. } => Some(turn),
+                _ => None,
+            })
+            .unwrap();
+        if drawing {
+            tell.send(Told::Laid(
+                turn,
+                Laid {
+                    pages: vec![PageSize {
+                        width: 612.0,
+                        height: 720.0,
+                        number: 1,
+                    }],
+                    letters: Vec::new(),
+                },
+            ))
+            .unwrap();
+            l.draw();
+            assert!(asked.try_iter().any(|ask| matches!(ask, Ask::Draw { .. })));
+        }
+        assert!(l.d.app.page_view.busy());
+        drop(tell);
+        l.draw();
+        assert!(!l.d.app.page_view.busy());
+        assert!(l.d.app.msg.contains("page helper stopped"));
+        let (asks, asked) = std::sync::mpsc::channel();
+        let (_tell, told) = std::sync::mpsc::channel();
+        l.d.app.page_view.press_is(Press::with(asks, told));
+        l.d.app.editor.names = std::sync::Arc::new(std::collections::HashMap::from([(
+            "tide".into(),
+            "Tide Table".into(),
+        )]));
+        l.draw();
+        assert!(asked.try_iter().any(|ask| matches!(ask, Ask::LayOut { .. })));
+    }
+}
+
+#[test]
+fn a_shorter_replacement_page_is_drawn_before_it_is_shown() {
+    if !shelf_home("page_view_ui_tests::a_shorter_replacement_page_is_drawn_before_it_is_shown") {
+        return;
+    }
+    use crate::page_worker::{Ask, Laid, PageSize, Press, Told};
+    let mut l = review_leaf();
+    let (asks, asked) = std::sync::mpsc::channel();
+    let (tell, told) = std::sync::mpsc::channel();
+    l.d.app.page_view.press_is(Press::with(asks, told));
+    l.d.app.run_action(palette::Action::Page);
+    let laid = |height| {
+        let turn = asked
+            .try_iter()
+            .find_map(|ask| match ask {
+                Ask::LayOut { turn, .. } => Some(turn),
+                _ => None,
+            })
+            .unwrap();
+        tell.send(Told::Laid(
+            turn,
+            Laid {
+                pages: vec![PageSize {
+                    width: 612.0,
+                    height,
+                    number: 1,
+                }],
+                letters: Vec::new(),
+            },
+        ))
+        .unwrap();
+    };
+    l.draw();
+    laid(4000.0);
+    l.draw();
+    let (turn, cuts) = asked
+        .try_iter()
+        .find_map(|ask| match ask {
+            Ask::Draw { turn, cuts } => Some((turn, cuts)),
+            _ => None,
+        })
+        .unwrap();
+    tell.send(Told::Drawn(
+        turn,
+        cuts.into_iter()
+            .map(|cut| (cut, vec![255; (cut.width * cut.height * 4) as usize]))
+            .collect(),
+    ))
+    .unwrap();
+    l.draw();
+    let area = l.d.app.page_view.area;
+    for _ in 0..40 {
+        assert!(l.d.app.page_wheel(area.x, area.y, true));
+    }
+    l.d.app.editor.names = std::sync::Arc::new(std::collections::HashMap::from([(
+        "tide".into(),
+            "Tide Table".into(),
+    )]));
+    l.draw();
+    laid(720.0);
+    l.draw();
+    assert!(!l.d.app.page_is_new());
+    assert!(asked.try_iter().any(|ask| matches!(ask, Ask::Draw { cuts, .. } if !cuts.is_empty())));
+}
+
+#[test]
 fn desk_fix_old_page() {
     if !shelf_home("page_view_ui_tests::desk_fix_old_page") {
         return;
@@ -598,7 +716,7 @@ fn desk_fix_old_page() {
     l.draw();
     l.d.app.msg.clear();
     l.draw();
-    assert!(!l.pictures.is_empty());
+    assert!(l.pictures.iter().any(|picture| picture.bitmap().is_some()));
     assert!(l.d.shows("last good page"), "{}", l.d.screen());
 }
 #[test]
