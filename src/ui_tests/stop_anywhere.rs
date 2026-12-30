@@ -824,12 +824,18 @@ fn part() {
 struct Laptop {
     dir: tempfile::TempDir,
     work: &'static str,
+    /// What the disk can't do, as `watch.c` knows it.
+    disk_like: &'static str,
 }
 
 impl Laptop {
     fn new(work: &'static str) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let new = Self { dir, work };
+        let new = Self {
+            dir,
+            work,
+            disk_like: "",
+        };
         fs::create_dir_all(new.at("laptop/tmp")).unwrap();
         assert!(
             new.start("setup")
@@ -901,6 +907,7 @@ impl Laptop {
         seen.arg(work.id().to_string())
             .arg(self.at("log"))
             .arg(self.at("laptop"));
+        seen.env("DISK_LIKE", self.disk_like);
         if let Some((call, n)) = stop {
             seen.args(["kill", &n.to_string()]).env("ONLY_CALLS", call);
         }
@@ -988,4 +995,18 @@ fn a_replaced_project_is_there_whenever_the_power_goes() {
         there.iter().any(|name| *name == "Documents/The Lamp"),
         "{there:?}"
     );
+}
+
+/// A save on a USB stick with exFAT, which can't swap two files, and the stick
+/// is pulled out in the middle of it.
+#[test]
+fn a_save_that_stops_on_a_usb_stick_leaves_the_scene_in_its_chapter() {
+    let mut l = Laptop::new("save");
+    l.disk_like = "exfat";
+    // The old words are aside, the new ones don't have their name yet.
+    assert!(l.work(Some(("renameat2 01-Harbour/.~lock.02-Lamp.md", 2))));
+    let scenes = l.look()["folders"]["Documents/The Lamp"]["scenes"].clone();
+    let scenes = scenes.as_array().unwrap().iter();
+    let lamps: Vec<_> = scenes.filter(|s| s["title"] == "Lamp").collect();
+    assert!(lamps.iter().any(|s| s["trash"] == false), "{lamps:#?}");
 }
