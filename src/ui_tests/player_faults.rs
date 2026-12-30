@@ -66,3 +66,32 @@ fn a_scene_comes_back_to_its_chapter_wherever_that_is() {
     d.key(KeyCode::Char('u'));
     assert_eq!(outline(&d), ["Part One", "Storm", "Lamp", "Ferry"]);
 }
+
+/// The last scene of a chapter goes to the Trash, a new one is written, and the
+/// old one is brought back. Now both have the number 2, and stand by their
+/// names. A new name for one of them moves it past the other.
+#[test]
+fn a_new_name_moves_nothing() {
+    let mut d = small(
+        "name-moves",
+        &[("Lamp", "It burned."), ("Ferry", "It left.")],
+    );
+    pick(&mut d, "Ferry", 0);
+    d.keys(&[KeyCode::Char('d'), KeyCode::Char('y')]);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Char('n'));
+    d.typed("Storm");
+    d.key(KeyCode::Enter);
+    let nodes = &mut d.app.project.nodes;
+    nodes.iter_mut().for_each(|n| n.expanded = true);
+    d.app.refresh_visible();
+    pick(&mut d, "Ferry", 0);
+    d.key(KeyCode::Char('u'));
+    let was = outline(&d);
+    assert_eq!(was, ["Part One", "Rain", "Lamp", "Ferry", "Storm"]);
+    pick(&mut d, "Storm", 0);
+    d.key(KeyCode::Char('r'));
+    d.typed("Dawn");
+    d.key(KeyCode::Enter);
+    assert_eq!(outline(&d), ["Part One", "Rain", "Lamp", "Ferry", "Dawn"]);
+}
