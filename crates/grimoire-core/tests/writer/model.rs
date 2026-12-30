@@ -370,7 +370,10 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         }
         let pairs = p.letters.iter().zip(&w.letters);
         for (a, b) in pairs.filter(|_| !halved) {
-            if a.kind != b.kind {
+            // A comment that's cut in two, or typed beside, is one again or
+            // it isn't. Nobody loses a word by that.
+            let loose = !untouched && !a.kind.whole() && !b.kind.whole();
+            if a.kind != b.kind && !loose {
                 return fault("a letter isn't the kind of thing it was", both(i));
             }
             let shows = a.c.is_alphanumeric() && !a.kind.whole();

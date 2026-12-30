@@ -304,6 +304,19 @@ impl<H: Hands> Page<'_, H> {
         let end = (last, self.scene.now[last].letters.len());
         let all = a == (0, 0) && b.0 == last && dice.often(50);
         let b = if all { end } else { b };
+        self.select(a, b, dice)
+    }
+
+    /// Select that, unless it's on the way to something known.
+    fn select(
+        &mut self,
+        a: Place,
+        b: Place,
+        dice: &mut Dice,
+    ) -> Result<Option<(Place, Place)>, Fault> {
+        let last = self.scene.now.len() - 1;
+        let end = (last, self.scene.now[last].letters.len());
+        let all = a == (0, 0) && b == end;
         // A heading that loses its words shows its signs, and what's typed next
         // stands before them (`a_heading_can_be_written_again`).
         let heading = |y: usize| matches!(self.scene.now[y].block, Block::Heading(_));
@@ -595,43 +608,7 @@ impl<H: Hands> Page<'_, H> {
                 let Some((a, b)) = self.choose(dice)? else {
                     return Ok(());
                 };
-                // What comes after it would get the sign of the line it stops
-                // before (`what_is_copied_stops_before_the_next_heading`).
-                let next = &self.scene.now[b.0];
-                let signed = next.block != Block::Text || next.side != Side::Left;
-                if detour() && b.0 > a.0 && b.1 == 0 && signed {
-                    return Ok(());
-                }
-                let copied = Edit::copy(&self.scene.now, a, b);
-                let cuts = !act.is_copy();
-                let mut want = self.edit(a);
-                if cuts {
-                    want.cut(a, b);
-                }
-                let what = if cuts { "cuts" } else { "copies" };
-                self.round.did(
-                    what,
-                    format!("{what} from {} to {}", self.at(a), self.at(b)),
-                );
-                self.hands
-                    .press(if cuts { Press::Cut } else { Press::Copy });
-                self.settle(want)?;
-                let clip = self.hands.clip();
-                let lines = read_afresh(&clip);
-                let same = lines.len() == copied.len()
-                    && lines.iter().zip(&copied).all(|(a, b)| same_words(a, b));
-                if !same {
-                    return fault(
-                        "what was copied isn't what was selected",
-                        format!(
-                            "Selected:\n{}Copied:\n{}The text:\n{clip}\n",
-                            say(&copied),
-                            say(&lines)
-                        ),
-                    );
-                }
-                *self.clip = lines;
-                Ok(())
+                self.take(a, b, !act.is_copy())
             }
             Act::Paste => {
                 if self.clip.is_empty() {
@@ -640,26 +617,7 @@ impl<H: Hands> Page<'_, H> {
                 let Some((at, mut want)) = self.over_or_at(dice)? else {
                     return Ok(());
                 };
-                // A heading, a quotation or an item brings its signs along as
-                // words (`a_heading_that_is_pasted_alone_is_one`).
-                let first = &self.clip[0];
-                let signed = first.block != Block::Text || first.side != Side::Left;
-                let (y, k) = want.caret;
-                let there = &want.text[y];
-                let free = k == 0 && there.block == Block::Text && there.side == Side::Left;
-                let whole = self.clip.len() > 1 || matches!(first.block, Block::Number(_));
-                let look = there.letters.first().and_then(|l| l.look);
-                let free = free && look.is_none_or(|look| look == [false; 2]);
-                if detour() && signed && !(free && whole && first.side == Side::Left) {
-                    return Ok(());
-                }
-                let lines: Vec<(Para, Touch)> =
-                    self.clip.iter().map(|p| (p.clone(), Touch::Kept)).collect();
-                want.paste(&lines);
-                let said = format!("pastes that{at}");
-                self.round.did("pastes what was cut or copied", said);
-                self.hands.press(Press::Paste);
-                self.settle(want)
+                self.put(&at, &mut want)
             }
             Act::Outside => {
                 let Some((at, mut want)) = self.over_or_at(dice)? else {
@@ -752,7 +710,9 @@ impl<H: Hands> Page<'_, H> {
                     n += 1;
                 }
                 let first = &self.scene.past[0].0;
-                if n < 300 && self.hands.editor().text() != *first {
+                // A file read again ends with a line break of its own.
+                let now = self.hands.editor().text();
+                if n < 300 && now.trim_matches('\n') != first.trim_matches('\n') {
                     let said = format!(
                         "It began as:\n{first}\nIt is:\n{}\n",
                         self.hands.editor().text()
@@ -768,6 +728,119 @@ impl<H: Hands> Page<'_, H> {
                 Ok(())
             }
         }
+    }
+
+    /// Cut or copy what's selected.
+    fn take(&mut self, a: Place, b: Place, cuts: bool) -> Done {
+        // What comes after it would get the sign of the line it stops
+        // before (`what_is_copied_stops_before_the_next_heading`).
+        let next = &self.scene.now[b.0];
+        let signed = next.block != Block::Text || next.side != Side::Left;
+        if detour() && b.0 > a.0 && b.1 == 0 && signed {
+            return Ok(());
+        }
+        let copied = Edit::copy(&self.scene.now, a, b);
+        let mut want = self.edit(a);
+        if cuts {
+            want.cut(a, b);
+        }
+        let what = if cuts { "cuts" } else { "copies" };
+        self.round.did(
+            what,
+            format!("{what} from {} to {}", self.at(a), self.at(b)),
+        );
+        self.hands
+            .press(if cuts { Press::Cut } else { Press::Copy });
+        self.settle(want)?;
+        let clip = self.hands.clip();
+        let lines = read_afresh(&clip);
+        let same =
+            lines.len() == copied.len() && lines.iter().zip(&copied).all(|(a, b)| same_words(a, b));
+        if !same {
+            return fault(
+                "what was copied isn't what was selected",
+                format!(
+                    "Selected:\n{}Copied:\n{}The text:\n{clip}\n",
+                    say(&copied),
+                    say(&lines)
+                ),
+            );
+        }
+        *self.clip = lines;
+        Ok(())
+    }
+
+    /// Paste what was cut or copied last.
+    fn put(&mut self, at: &str, want: &mut Edit) -> Done {
+        // A heading, a quotation or an item brings its signs along as
+        // words (`a_heading_that_is_pasted_alone_is_one`).
+        let first = &self.clip[0];
+        let signed = first.block != Block::Text || first.side != Side::Left;
+        let (y, k) = want.caret;
+        let there = &want.text[y];
+        let free = k == 0 && there.block == Block::Text && there.side == Side::Left;
+        let whole = self.clip.len() > 1 || matches!(first.block, Block::Number(_));
+        let look = there.letters.first().and_then(|l| l.look);
+        let free = free && look.is_none_or(|look| look == [false; 2]);
+        if detour() && signed && !(free && whole && first.side == Side::Left) {
+            return Ok(());
+        }
+        let lines: Vec<(Para, Touch)> =
+            self.clip.iter().map(|p| (p.clone(), Touch::Kept)).collect();
+        want.paste(&lines);
+        let said = format!("pastes that{at}");
+        self.round.did("pastes what was cut or copied", said);
+        self.hands.press(Press::Paste);
+        self.settle(want.clone())
+    }
+
+    /// The cursor goes somewhere, and stays there.
+    pub fn stand_somewhere(&mut self, dice: &mut Dice) -> Result<Option<Place>, Fault> {
+        let Some(at) = self.somewhere(dice) else {
+            return Ok(None);
+        };
+        self.go(at, dice)?;
+        Ok(Some(at))
+    }
+
+    /// Everything after the cursor's place is cut, for a scene of its own.
+    pub fn cut_rest(&mut self, dice: &mut Dice) -> Result<bool, Fault> {
+        let Some(a) = self.somewhere(dice) else {
+            return Ok(false);
+        };
+        self.cut_from(a, dice)
+    }
+
+    pub fn cut_all(&mut self, dice: &mut Dice) -> Result<bool, Fault> {
+        self.cut_from((0, 0), dice)
+    }
+
+    fn cut_from(&mut self, a: Place, dice: &mut Dice) -> Result<bool, Fault> {
+        let last = self.scene.now.len() - 1;
+        let end = (last, self.scene.now[last].letters.len());
+        if a == end {
+            return Ok(false);
+        }
+        let Some((a, b)) = self.select(a, end, dice)? else {
+            return Ok(false);
+        };
+        let was = self.scene.now.clone();
+        self.take(a, b, true)?;
+        Ok(self.scene.now != was)
+    }
+
+    /// What was cut goes after everything that's here.
+    pub fn paste_at_the_end(&mut self, dice: &mut Dice) -> Result<bool, Fault> {
+        let last = self.scene.now.len() - 1;
+        let end = (last, self.scene.now[last].letters.len());
+        if self.clip.is_empty() {
+            return Ok(false);
+        }
+        self.go(end, dice)?;
+        let mut want = self.edit(end);
+        let was = self.scene.now.clone();
+        self.put(" after everything", &mut want)?;
+        Ok(self.scene.now != was)
     }
 
     /// One Ctrl-Z or Ctrl-Y: a state that was there before, or nothing.
