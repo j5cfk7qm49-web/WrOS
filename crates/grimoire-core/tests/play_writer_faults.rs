@@ -129,3 +129,19 @@ fn a_heading_that_is_pasted_alone_is_one() {
     e.insert_str(&clip);
     assert_eq!(shown(&e)[2], (Block::Quote, "Storm".into()));
 }
+
+/// `Ctrl-Shift-↓` selects a paragraph up to the first letter of the next one.
+/// If that's a heading or an item, its sign is copied too, and the paragraph
+/// that stands after the place it's pasted at gets it.
+#[test]
+fn what_is_copied_stops_before_the_next_heading() {
+    for sign in ["# ", "1. ", "> ", "{.center} "] {
+        let mut e = page(&format!("It rained.\n{sign}Storm\nIt stopped."));
+        e.extend_from_here();
+        e.paragraph_down();
+        let clip = e.selected_text().unwrap();
+        go(&mut e, 2, 0);
+        e.insert_str(&clip);
+        assert_eq!(shown(&e)[2..], [text("It rained."), text("It stopped.")]);
+    }
+}
