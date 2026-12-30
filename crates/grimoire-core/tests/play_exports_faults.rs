@@ -82,3 +82,19 @@ fn word_shows_no_sign_after_a_line_break() {
     let words = paragraphs(&exported(home.path(), &e.text(), "docx"));
     assert!(!words.iter().any(|w| w.contains('{')), "{words:#?}");
 }
+
+/// A paragraph ends with two spaces, and somewhere in the scene is a footnote.
+/// In Word it's one paragraph with the next one, and if that is set in the
+/// middle its sign is printed.
+#[test]
+fn two_spaces_at_the_end_of_a_paragraph_join_nothing_in_word() {
+    let scene = "It rained.  \n{.center} The end[^1]\n\n[^1]: Of the book.\n";
+    let home = tempfile::tempdir().unwrap();
+    let words = paragraphs(&exported(home.path(), scene, "docx"));
+    assert!(!words.iter().any(|w| w.contains('{')), "{words:#?}");
+
+    let scene = "It rained.  \nThe end[^1]\n\n[^1]: Of the book.\n";
+    let home = tempfile::tempdir().unwrap();
+    let words = paragraphs(&exported(home.path(), scene, "docx"));
+    assert!(words.iter().any(|w| w == "The end"), "{words:#?}");
+}
