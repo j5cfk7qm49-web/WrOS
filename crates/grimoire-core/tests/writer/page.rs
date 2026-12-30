@@ -2,8 +2,9 @@
 //! each of them.
 
 use super::hunt::{Dice, Round};
-use super::model::{Edit, Fault, Para, Place, Text, Touch, agree, fault, half, is_hashes, starless, read_afresh, say, seen,
-    signs_alone,
+use super::model::{
+    Edit, Fault, Para, Place, Text, Touch, agree, fault, half, is_hashes, read_afresh, say, seen,
+    signs_alone, starless,
 };
 use grimoire_core::clean::{Block, Kind, Side};
 use grimoire_core::editor::Editor;
@@ -270,7 +271,11 @@ impl<H: Hands> Page<'_, H> {
                 self.hands.press(Press::Right);
             }
             if self.here() != to {
-                let said = format!("to {to:?}, and it's at {:?}\n{}", self.here(), say(&self.scene.now));
+                let said = format!(
+                    "to {to:?}, and it's at {:?}\n{}",
+                    self.here(),
+                    say(&self.scene.now)
+                );
                 return fault("the keys don't get there", said);
             }
         } else {
@@ -312,8 +317,20 @@ impl<H: Hands> Page<'_, H> {
         let left_over = left_over || b.0 > a.0 && hanging && heading(a.0);
         let (first, last) = (&self.scene.now[a.0].letters, &self.scene.now[b.0].letters);
         let middle = &first[a.1..if a.0 == b.0 { b.1 } else { first.len() }];
-        let pieces = [&first[..a.1], &last[..b.1], &last[b.1..], &first[a.1..], middle];
+        let pieces = [
+            &first[..a.1],
+            &last[..b.1],
+            &last[b.1..],
+            &first[a.1..],
+            middle,
+        ];
         let signs = pieces.into_iter().any(signs_alone);
+        // `a_cut_that_ends_inside_a_number_keeps_the_rest_of_it`.
+        let left_over = left_over
+            || b.0 > a.0 && {
+                let rest: String = rest.iter().map(|l| l.c).collect();
+                rest.starts_with("1. ")
+            };
         if detour() && (after.hollow() || left_over || signs) {
             return Ok(None);
         }
@@ -433,7 +450,7 @@ impl<H: Hands> Page<'_, H> {
                 };
                 self.go(at, dice)?;
                 let mut want = self.edit(at);
-                // It shows its backslash (`a_scene_break_takes_no_line_break`).
+                // It shows its backslash (`a_scene_break_shows_no_backslash`).
                 let (one, two) = self.scene.now[at.0].letters.split_at(at.1);
                 if detour() && (signs_alone(one) || signs_alone(two)) {
                     return Ok(());
@@ -484,10 +501,15 @@ impl<H: Hands> Page<'_, H> {
                     let y = if back { y.wrapping_sub(1) } else { y };
                     let item = |y: usize| matches!(self.scene.now[y].block, Block::Number(_));
                     // Its number becomes words (`an_empty_item_stays_one`).
-                    if detour() && (back && k == 0 || !back) && empty(y) && empty(y + 1) && item(y) {
+                    if detour() && (back && k == 0 || !back) && empty(y) && empty(y + 1) && item(y)
+                    {
                         return Ok(());
                     }
-                    let gone = if back { want.backspace() } else { want.delete() };
+                    let gone = if back {
+                        want.backspace()
+                    } else {
+                        want.delete()
+                    };
                     if detour() && want.hollow() {
                         return Ok(());
                     }
@@ -619,7 +641,7 @@ impl<H: Hands> Page<'_, H> {
                     return Ok(());
                 };
                 // A heading, a quotation or an item brings its signs along as
-                // words (`a_heading_that_is_pasted_is_one`).
+                // words (`a_heading_that_is_pasted_alone_is_one`).
                 let first = &self.clip[0];
                 let signed = first.block != Block::Text || first.side != Side::Left;
                 let (y, k) = want.caret;
@@ -673,8 +695,8 @@ impl<H: Hands> Page<'_, H> {
                     Some((a, b)) => (a.0, b.0, "selected lines"),
                     None => {
                         let Some(at) = self.somewhere(dice) else {
-                    return Ok(());
-                };
+                            return Ok(());
+                        };
                         self.go(at, dice)?;
                         (at.0, at.0, "line")
                     }
@@ -700,7 +722,8 @@ impl<H: Hands> Page<'_, H> {
                 if detour() && want.hollow() {
                     return Ok(());
                 }
-                self.round.did(what, format!("{what} for {said} {a} to {b}"));
+                self.round
+                    .did(what, format!("{what} for {said} {a} to {b}"));
                 self.hands.press(Press::Format(side, block));
                 self.settle(want)
             }
@@ -863,8 +886,8 @@ impl<H: Hands> Page<'_, H> {
             return self.settle(want);
         }
         let Some(at) = self.somewhere(dice) else {
-                    return Ok(());
-                };
+            return Ok(());
+        };
         self.go(at, dice)?;
         let p = &self.scene.now[at.0];
         let chars: Vec<char> = p.letters.iter().map(|l| l.c).collect();
@@ -883,8 +906,7 @@ impl<H: Hands> Page<'_, H> {
             }
             want.look((at.0, a), (at.0, b), which);
         }
-        self.round
-            .did(what, format!("{what} at {}", self.at(at)));
+        self.round.did(what, format!("{what} at {}", self.at(at)));
         self.hands.press(key);
         self.settle(want)?;
         if next && dice.often(70) {

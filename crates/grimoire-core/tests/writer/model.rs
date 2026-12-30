@@ -208,9 +208,9 @@ pub fn interpret(words: &str, last: u32, continued: bool) -> (Block, String) {
 fn sign_of(words: &str) -> usize {
     let Some(at) = words.find(' ') else { return 0 };
     let sign = &words[..at];
-    let number = sign.strip_suffix('.').is_some_and(|n| {
-        !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
-    });
+    let number = sign
+        .strip_suffix('.')
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
     let hashes = sign.chars().all(|c| c == '#') && !sign.is_empty();
     if number || hashes || sign == ">" || sign == "•" {
         sign.chars().count() + 1
@@ -291,7 +291,10 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             let sign = words.chars().count() - rest.chars().count();
             // Letters typed at the start of a word in bold are bold, and a
             // sign in bold is none.
-            let bold = p.letters.first().is_some_and(|l| l.look != Some([false; 2]));
+            let bold = p
+                .letters
+                .first()
+                .is_some_and(|l| l.look != Some([false; 2]));
             let bold = bold || touch[i] == Touch::Either;
             if !(bold && p.words() == words) {
                 w.block = block;
@@ -399,7 +402,10 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
     }
     // A list that nobody parted goes on.
     let parts = |p: &Para| matches!(p.block, Block::Heading(_)) || is_break(p) || list(p.block);
-    let quiet = !page.iter().zip(touch).any(|(p, t)| *t != Touch::No && parts(p));
+    let quiet = !page
+        .iter()
+        .zip(touch)
+        .any(|(p, t)| *t != Touch::No && parts(p));
     let gone = |i: usize| {
         // How many above it were there before, and aren't any more.
         let shift = want.len() as isize - before.len() as isize;
@@ -412,7 +418,10 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
                 && page[i].block != Block::Number(n)
                 && !(0..page.len()).any(|j| touch[j] != Touch::No && parts(&before[j]))
             {
-                return fault("an item got another number and no list was touched", both(i));
+                return fault(
+                    "an item got another number and no list was touched",
+                    both(i),
+                );
             }
         }
     }
@@ -473,7 +482,10 @@ impl Edit {
         let n = words.chars().count();
         let p = &mut self.text[y];
         // In the middle of a note's words they belong to the note.
-        let kind = match (k.checked_sub(1).and_then(|k| p.letters.get(k)), p.letters.get(k)) {
+        let kind = match (
+            k.checked_sub(1).and_then(|k| p.letters.get(k)),
+            p.letters.get(k),
+        ) {
             (Some(a), Some(b)) if a.kind == b.kind && !a.kind.whole() => a.kind,
             _ => Kind::Word,
         };

@@ -57,7 +57,11 @@ thread_local! {
 }
 
 /// Play it, and make a fault of a panic.
-fn careful<A>(play: &(impl Fn(usize, &[A], &mut Round) + Sync), thread: usize, acts: &[A]) -> Round {
+fn careful<A>(
+    play: &(impl Fn(usize, &[A], &mut Round) + Sync),
+    thread: usize,
+    acts: &[A],
+) -> Round {
     let mut round = Round::default();
     let done = catch_unwind(AssertUnwindSafe(|| play(thread, acts, &mut round)));
     if done.is_err() {
@@ -81,7 +85,9 @@ pub fn hunt<A: Clone + Sync>(
 ) {
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|info| {
-        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line()));
+        let at = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()));
         let what = info.payload();
         let what = (what.downcast_ref::<String>().cloned())
             .or_else(|| what.downcast_ref::<&str>().map(|s| s.to_string()))
