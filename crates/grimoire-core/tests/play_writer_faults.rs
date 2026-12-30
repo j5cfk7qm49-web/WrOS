@@ -86,3 +86,13 @@ fn a_heading_can_be_written_again() {
     write(&mut e, "Rain");
     assert_eq!(shown(&e), [heading("Rain")]);
 }
+
+/// Select from a paragraph to the end of the heading below it, and delete.
+/// `# ` is left standing in the paragraph.
+#[test]
+fn what_is_cut_leaves_no_signs_behind() {
+    let mut e = page("It rained.\n# Storm\nIt stopped.");
+    choose(&mut e, (0, 2), (1, 5));
+    e.delete_selection();
+    assert_eq!(shown(&e), [text("It"), text("It stopped.")]);
+}
