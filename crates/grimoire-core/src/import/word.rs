@@ -341,8 +341,18 @@ enum WordId<'a> {
 
 impl<'a> WordId<'a> {
     fn read(node: Xml<'a, '_>) -> Option<Self> {
-        let id = attr(node, "id")?;
-        Some(id.trim().parse().map_or(Self::Literal(id), Self::Decimal))
+        attr(node, "id").map(Self::parse)
+    }
+
+    fn parse(id: &'a str) -> Self {
+        id.trim().parse().map_or(Self::Literal(id), Self::Decimal)
+    }
+
+    fn canonical(id: &'a str) -> String {
+        match WordId::parse(id) {
+            Self::Decimal(id) => id.to_string(),
+            Self::Literal(id) => id.to_owned(),
+        }
     }
 }
 
@@ -382,7 +392,7 @@ impl ListRef {
     fn read(props: Option<Xml>) -> ListRef {
         let list = props.and_then(|p| child(p, "numPr"));
         ListRef {
-            id: list.and_then(|n| val(n, "numId")).map(String::from),
+            id: list.and_then(|n| val(n, "numId")).map(WordId::canonical),
             level: list
                 .and_then(|n| val(n, "ilvl"))
                 .map(|n| n.parse().unwrap_or(u8::MAX)),
@@ -569,7 +579,8 @@ impl Lists {
             match word(n) {
                 "num" => {
                     if let (Some(id), Some(plan)) = (attr(n, "numId"), val(n, "abstractNumId")) {
-                        out.plans.insert(id.to_string(), plan.to_string());
+                        let id = WordId::canonical(id);
+                        out.plans.insert(id.clone(), WordId::canonical(plan));
                         for change in n.children().filter(|c| word(*c) == "lvlOverride") {
                             if let Some(at @ 0..=8) =
                                 attr(change, "ilvl").and_then(|s| s.parse::<usize>().ok())
@@ -577,7 +588,7 @@ impl Lists {
                                 let start = number(change, "startOverride");
                                 let level = child(change, "lvl").map(ListLevel::read);
                                 if start.is_some() || level.is_some() {
-                                    out.overrides.entry(id.to_string()).or_default()[at] =
+                                    out.overrides.entry(id.clone()).or_default()[at] =
                                         Some(LevelOverride { start, level });
                                 }
                             }
@@ -593,7 +604,7 @@ impl Lists {
                             continue;
                         };
                         out.levels
-                            .insert((plan.to_string(), at), ListLevel::read(level));
+                            .insert((WordId::canonical(plan), at), ListLevel::read(level));
                     }
                 }
                 _ => {}
@@ -1225,13 +1236,14 @@ impl<'a, 'i> Reader<'a, 'i> {
             }
             let who = attr(comment, "author").unwrap_or("").trim();
             let who = if who.is_empty() { "Comment" } else { who };
-            let words = format!("{who}: {words}")
-                .replace("%\\%", "%")
-                .replace("%%", "%");
-            found.pieces.push(Piece::Comment(format!(
-                "%% {} %%",
-                words.trim().trim_end_matches('%')
-            )));
+            let who = marked(&[Run {
+                text: who.to_owned(),
+                italic: false,
+                bold: false,
+            }]);
+            found
+                .pieces
+                .push(Piece::Comment(format!("%% {who}: {} %%", words.trim())));
         }
     }
 

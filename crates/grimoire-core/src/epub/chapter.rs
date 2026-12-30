@@ -94,6 +94,7 @@ pub enum BlockKind {
         runs: Vec<Run>,
     },
     ListItem {
+        item: u64,
         ordered: bool,
         number: Option<u64>,
         depth: usize,
@@ -219,6 +220,7 @@ impl Budget {
 struct ListState {
     ordered: bool,
     next_number: u64,
+    item: Option<u64>,
     /// The number of the item that is open.
     number: Option<u64>,
     /// How many quotes the list is in. A deeper quote is inside the item.
@@ -227,15 +229,21 @@ struct ListState {
 
 /// What text outside any other block belongs to.
 fn loose_text(lists: &[ListState], quotes: usize) -> InlineTarget {
-    match lists.last() {
-        Some(list) if list.quotes == quotes => InlineTarget::ListItem {
+    if let Some(list) = lists.last()
+        && list.quotes == quotes
+        && let Some(item) = list.item
+    {
+        InlineTarget::ListItem {
+            item,
             ordered: list.ordered,
             number: list.number,
             depth: lists.len() - 1,
             continued: true,
-        },
-        _ if quotes > 0 => InlineTarget::BlockQuote { depth: quotes },
-        _ => InlineTarget::Paragraph,
+        }
+    } else if quotes > 0 {
+        InlineTarget::BlockQuote { depth: quotes }
+    } else {
+        InlineTarget::Paragraph
     }
 }
 
@@ -303,6 +311,7 @@ enum InlineTarget {
     Heading(u8),
     Paragraph,
     ListItem {
+        item: u64,
         ordered: bool,
         number: Option<u64>,
         depth: usize,
@@ -399,6 +408,7 @@ fn parse_in_archive_measured(
     let mut active_link: Option<(usize, Option<LinkTarget>, bool)> = None;
 
     let mut list_stack: Vec<ListState> = Vec::new();
+    let mut item = 0;
     let mut blockquote_depth = 0usize;
     let mut verse_containers = Vec::new();
 
@@ -438,11 +448,13 @@ fn parse_in_archive_measured(
                     },
                     InlineTarget::Paragraph => BlockKind::Paragraph { runs: blk.runs },
                     InlineTarget::ListItem {
+                        item,
                         ordered,
                         number,
                         depth,
                         continued,
                     } => BlockKind::ListItem {
+                        item,
                         ordered,
                         number,
                         depth,
@@ -776,6 +788,7 @@ fn parse_in_archive_measured(
                         list_stack.push(ListState {
                             ordered: true,
                             next_number: start,
+                            item: None,
                             number: None,
                             quotes: blockquote_depth,
                         });
@@ -785,6 +798,7 @@ fn parse_in_archive_measured(
                         list_stack.push(ListState {
                             ordered: false,
                             next_number: 1,
+                            item: None,
                             number: None,
                             quotes: blockquote_depth,
                         });
@@ -792,7 +806,9 @@ fn parse_in_archive_measured(
                     b"li" => {
                         flush_active_block(&mut active_block, &mut active_note, &mut blocks);
                         let depth = list_stack.len().saturating_sub(1);
+                        item += 1;
                         let (ordered, number) = if let Some(top) = list_stack.last_mut() {
+                            top.item = Some(item);
                             if top.ordered {
                                 let explicit = attr_local_chapter(&e, b"value")?
                                     .and_then(|v| v.trim().parse::<u64>().ok());
@@ -809,6 +825,7 @@ fn parse_in_archive_measured(
                         active_block = Some(ActiveBlock {
                             anchor,
                             target: InlineTarget::ListItem {
+                                item,
                                 ordered,
                                 number,
                                 depth,
@@ -1181,6 +1198,11 @@ fn parse_in_archive_measured(
                         }
                     }
                     b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"p" | b"li" => {
+                        if name == b"li"
+                            && let Some(top) = list_stack.last_mut()
+                        {
+                            top.item = None;
+                        }
                         if active_pre.is_none() {
                             flush_active_block(&mut active_block, &mut active_note, &mut blocks);
                         } else if name == b"p"
@@ -1276,11 +1298,13 @@ fn flush_active_into(
                 InlineTarget::Heading(level) => BlockKind::Heading { level, runs },
                 InlineTarget::Paragraph => BlockKind::Paragraph { runs },
                 InlineTarget::ListItem {
+                    item,
                     ordered,
                     number,
                     depth,
                     continued,
                 } => BlockKind::ListItem {
+                    item,
                     ordered,
                     number,
                     depth,

@@ -162,7 +162,7 @@ pub(super) fn literal_unclosed_fences(text: &str) -> Cow<'_, str> {
 /// The Markdown file is in a folder of its own, so its pictures are one up.
 pub(super) fn markdown_beside_pictures(text: &str) -> String {
     let text = literal_unclosed_fences(text);
-    let mut in_code = in_code(&text, false);
+    let mut in_code = in_code(&text, true);
     let mut offset = 0;
     let lines = text.split('\n').map(|line| {
         let mut rest = after_quote(line);

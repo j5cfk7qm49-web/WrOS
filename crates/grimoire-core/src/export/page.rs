@@ -634,12 +634,18 @@ impl Writer<'_> {
             }
             let said = clean::shown(cell, &chars, self.names);
             let c = printed[i];
+            let to = if said.is_none() && !self.look.classic && c.is_some() {
+                let suppressed = printed[i + 1..].iter().take_while(|c| c.is_none()).count();
+                line.cells[i + suppressed].to
+            } else {
+                cell.to
+            };
             let mut push = |c: char| {
                 run.push(Letter {
                     byte,
                     c,
                     from: cell.from,
-                    to: cell.to,
+                    to,
                 });
                 byte += c.len_utf8() as u32;
             };
@@ -654,9 +660,6 @@ impl Writer<'_> {
                 None => {
                     if let Some(c) = c {
                         push(c);
-                    } else if let Some(last) = run.last_mut() {
-                        // One dash for two hyphens.
-                        last.to = cell.to;
                     }
                 }
             }

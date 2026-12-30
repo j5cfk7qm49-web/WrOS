@@ -190,7 +190,10 @@ fn compile(
             None => bail!("Typst couldn't lay it out"),
         }
     }
-    if let Some(why) = left_out(&said) {
+    let missing = left_out(&said);
+    #[cfg(test)]
+    let missing = missing.or_else(|| said.lines().find(|l| l.starts_with("warning")));
+    if let Some(why) = missing {
         bail!("some of your words would be missing from it, so it wasn't made ({why})");
     }
     let bytes = std::fs::read(&result).context("Reading the rendered PDF")?;
@@ -200,11 +203,9 @@ fn compile(
     crate::made::put(crate::made::book_of(output), output, &bytes)
 }
 
-/// Typst prints a page without what it can't put there, and only warns. In the
-/// tests no warning will do.
+/// Typst prints a page without what it can't put there, and only warns.
 fn left_out(said: &str) -> Option<&str> {
-    said.lines()
-        .find(|l| l.contains("was ignored") || cfg!(test) && l.starts_with("warning"))
+    said.lines().find(|l| l.contains("was ignored"))
 }
 
 /// LibreOffice, if this machine has it.

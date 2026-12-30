@@ -83,6 +83,16 @@ enum Block {
     Noted(String, Vec<String>),
 }
 
+/// A heading's references and private annotations have no prose of their own.
+fn annotation(text: &str) -> bool {
+    let text = crate::notes::strip_notes(text);
+    text.split_whitespace().all(|word| {
+        word.strip_prefix("[^")
+            .and_then(|label| label.strip_suffix(']'))
+            .is_some_and(|label| !label.is_empty() && !label.contains(['[', ']']))
+    })
+}
+
 /// The words of the footnotes in a Word file, by label.
 type Notes = HashMap<String, String>;
 
@@ -1195,28 +1205,27 @@ fn build(
     };
     // The chapters are the level most "Chapter …" headings sit at; with
     // none named that way, the highest level that isn't a part.
-    let named: Vec<u8> = blocks
-        .iter()
-        .filter_map(|b| match b {
-            Block::Heading(l, t)
-                if is_plain_chapter(t) && t.to_lowercase().starts_with("chapter") =>
-            {
-                Some(*l)
-            }
-            _ => None,
-        })
-        .collect();
-    let chapter_level = if named.is_empty() {
-        blocks
-            .iter()
-            .filter_map(|b| match b {
-                Block::Heading(l, t) if !is_part(t) => Some(*l),
-                _ => None,
-            })
-            .min()
-    } else {
-        (1..=9u8).max_by_key(|l| named.iter().filter(|&&n| n == *l).count())
-    };
+    let mut named = [0; 256];
+    for block in &blocks {
+        if let Block::Heading(level, title) = block
+            && is_plain_chapter(title)
+            && title.to_lowercase().starts_with("chapter")
+        {
+            named[usize::from(*level)] += 1;
+        }
+    }
+    let chapter_level = (1..=u8::MAX)
+        .filter(|&level| named[usize::from(level)] > 0)
+        .max_by_key(|&level| named[usize::from(level)])
+        .or_else(|| {
+            blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Heading(l, t) if !is_part(t) => Some(*l),
+                    _ => None,
+                })
+                .min()
+        });
     // "Prologue" above the chapters' level is a chapter too.
     let heads_chapter = |l: u8, t: &str| {
         Some(l) == chapter_level || (is_plain_chapter(t) && chapter_level.is_some_and(|c| l <= c))
@@ -1267,7 +1276,11 @@ fn build(
     let named_part = |i: usize| {
         let above = |b: &Block| matches!(b, Block::Heading(l, t) if chapter_level.is_some_and(|c| *l < c) && !is_plain_chapter(t));
         above(&blocks[i])
-            && matches!(blocks[i + 1..].iter().find(|b| **b != Block::Break),
+            && matches!(blocks[i + 1..].iter().find(|b| match b {
+                Block::Break => false,
+                Block::Noted(t, _) | Block::Para(t) => !annotation(t),
+                _ => true,
+            }),
                 Some(b @ Block::Heading(l, t)) if heads_chapter(*l, t) && !is_part(t) && !above(b))
     };
     let parts_at: Vec<bool> = (0..blocks.len())
@@ -1325,9 +1338,14 @@ fn build(
             Block::Heading(l, t)
                 if heads_chapter(l, &t) || chapter_level.is_some_and(|c| l < c) =>
             {
-                let text = body.take(notes, &mut written)?;
-                close_scene(&mut chapter, &mut scene_title, text);
-                close_chapter(&mut chapters, &mut chapter);
+                if chapter.is_some()
+                    || scene_title.is_some()
+                    || !body.paragraphs.iter().all(|t| annotation(t))
+                {
+                    let text = body.take(notes, &mut written)?;
+                    close_scene(&mut chapter, &mut scene_title, text);
+                    close_chapter(&mut chapters, &mut chapter);
+                }
                 // "1" alone isn't a name anyone could find in the outline.
                 let title = if t.chars().all(|c| c.is_ascii_digit() || c == '.') && !t.is_empty() {
                     format!("Chapter {}", t.trim_end_matches('.'))
@@ -3097,7 +3115,7 @@ After.";
         assert_eq!(d.title, "The Door");
         assert_eq!(
             d.before,
-            "%% Ada Quill: A better name? %%\n\nIt was dark %% Bo: How dark? 100% Say it. %%, and cold."
+            "%% Ada Quill: A better name? %%\n\nIt was dark %% Bo: How dark? 100%\\% Say it. %%, and cold."
         );
         assert_eq!(
             chapters_of(&d),

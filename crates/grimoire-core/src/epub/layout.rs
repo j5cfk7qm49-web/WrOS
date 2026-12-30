@@ -768,18 +768,33 @@ impl<'a> LayoutBuilder<'a> {
             if !self.done() {
                 let mut first = block;
                 if let BlockKind::ListItem {
-                    depth, continued, ..
+                    item,
+                    depth,
+                    continued,
+                    ..
                 } = &block.kind
                 {
-                    if !continued {
-                        starts.insert(*depth, block);
-                    } else {
-                        first = starts.entry(*depth).or_insert_with(|| {
-                            chapter.blocks[..block_index].iter().rev().find(|other| {
-                                matches!(other.kind, BlockKind::ListItem { depth: d, continued: false, .. } if d == *depth)
-                            }).unwrap_or(block)
-                        });
+                    if let Some(&(previous, opening)) = starts.get(depth) {
+                        if previous == *item {
+                            first = opening;
+                        }
+                    } else if *continued {
+                        for other in chapter.blocks[..block_index].iter().rev() {
+                            if let BlockKind::ListItem {
+                                item: earlier,
+                                depth: d,
+                                ..
+                            } = other.kind
+                                && d == *depth
+                            {
+                                if earlier != *item {
+                                    break;
+                                }
+                                first = other;
+                            }
+                        }
                     }
+                    starts.insert(*depth, (*item, first));
                 }
                 self.emit_block(block_index, block, first)?;
             }
@@ -963,6 +978,7 @@ impl<'a> LayoutBuilder<'a> {
                 depth,
                 continued,
                 runs,
+                ..
             } => {
                 let base_indent = (depth.min(&6) * 2).min(self.measure.saturating_sub(4));
                 let marker = if *ordered {
@@ -2078,6 +2094,7 @@ mod tests {
         let item = |continued, text| Block {
             anchor: anchor(&[1, 2, 1]),
             kind: BlockKind::ListItem {
+                item: 1,
                 ordered: true,
                 number: Some(1),
                 depth: 0,
@@ -2103,6 +2120,7 @@ mod tests {
         let item = |continued, text| Block {
             anchor: anchor(&[1, 2, 1]),
             kind: BlockKind::ListItem {
+                item: 1,
                 ordered: true,
                 number: Some(1),
                 depth: 0,
@@ -2126,6 +2144,7 @@ mod tests {
         let chapter = stream_of(vec![Block {
             anchor: anchor(&[1, 2, 1]),
             kind: BlockKind::ListItem {
+                item: 1,
                 ordered: true,
                 number: Some(10_000_000_000_000_000_000),
                 depth: 0,
@@ -2638,6 +2657,7 @@ mod tests {
             Block {
                 anchor: anchor(&[1, 2, 3, 1]),
                 kind: BlockKind::ListItem {
+                    item: 1,
                     ordered: true,
                     number: Some(1),
                     depth: 0,
@@ -2648,6 +2668,7 @@ mod tests {
             Block {
                 anchor: anchor(&[1, 2, 3, 1, 1, 1]),
                 kind: BlockKind::ListItem {
+                    item: 1,
                     ordered: false,
                     number: None,
                     depth: 1,

@@ -546,6 +546,7 @@ fn literal(words: &str) -> String {
             sign(&mut out, c, next);
         }
     }
+    shield_marker(&mut out, 0);
     keep_ends(out)
 }
 
@@ -627,7 +628,7 @@ fn say_line(line: &str) -> Option<String> {
     // Between two letters Typst reads neither mark.
     let in_word = |at: usize, len: usize| letter(at.checked_sub(1)) && letter(Some(at + len));
     let mut out = Line::default();
-    let mut open: Vec<&'static str> = Vec::new();
+    let mut open = Vec::new();
     let mut i = 0;
     while i < whole.len() {
         if let Some(a) = atoms.next_if(|a| a.start == starts[i]) {
@@ -642,8 +643,10 @@ fn say_line(line: &str) -> Option<String> {
         }
         if let Some(m) = marks.next_if(|m| m.at == i) {
             for _ in 0..m.closes {
-                match open.pop()? {
+                let (mark, start) = open.pop()?;
+                match mark {
                     "]" => {
+                        shield_marker(&mut out.out, start);
                         out.called = false;
                         out.call("]");
                     }
@@ -669,7 +672,7 @@ fn say_line(line: &str) -> Option<String> {
                 if open.len() >= MAX_MARK_DEPTH {
                     return None;
                 }
-                open.push(close);
+                open.push((close, out.out.len()));
             }
             i += m.len;
             continue;
@@ -714,10 +717,14 @@ fn say_line(line: &str) -> Option<String> {
         return None;
     }
     let mut out = out.out;
-    if marker(&out) {
-        out.insert(0, '\\');
-    }
+    shield_marker(&mut out, 0);
     Some(keep_ends(out))
+}
+
+fn shield_marker(out: &mut String, start: usize) {
+    if marker(&out[start..]) {
+        out.insert(start, '\\');
+    }
 }
 
 /// Would Typst read this start of a line as a heading or an item of a list?

@@ -663,8 +663,8 @@ pub fn without_links<'t>(text: &'t str, name: impl Fn(&str) -> String) -> Cow<'t
             from = line;
             continue;
         };
-        if let Some(n) = text[from..end].rfind("[[") {
-            from += n;
+        if let Some(n) = text[start + 1..end].rfind("[[") {
+            from = start + 1 + n;
             continue;
         }
         let (target, label) = text[from..end]
