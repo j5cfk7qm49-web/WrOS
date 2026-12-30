@@ -522,6 +522,7 @@ impl Download {
         track: TrackRef,
         index: usize,
         budget: u64,
+        paused: bool,
     ) -> Result<Download> {
         let (tx, result) = std::sync::mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -546,7 +547,7 @@ impl Download {
         }))?;
         Ok(Download {
             index,
-            paused: false,
+            paused,
             result,
             cancelled,
         })
@@ -705,7 +706,16 @@ impl Jukebox {
     /// A slow server isn't waited for: its track starts when it has come, and
     /// until then what's playing can be paused, or another one chosen.
     fn load(&mut self, i: usize) -> Result<()> {
-        self.download = None;
+        let paused = self.download.take().map_or_else(
+            || {
+                self.started
+                    && self
+                        .sink
+                        .as_ref()
+                        .is_some_and(|sink| !sink.empty() && sink.is_paused())
+            },
+            |next| next.paused,
+        );
         let Some(track) = self.queue.get(i).cloned() else {
             return Ok(());
         };
@@ -723,7 +733,7 @@ impl Jukebox {
             self.workers = Some(Downloads::new()?);
         }
         let workers = self.workers.as_ref().context("No download workers")?;
-        let download = Download::start(workers, Arc::clone(&self.loader), track, i, budget)?;
+        let download = Download::start(workers, Arc::clone(&self.loader), track, i, budget, paused)?;
         let quick = download.result.recv_timeout(QUICK);
         self.download = Some(download);
         self.arrived(quick)

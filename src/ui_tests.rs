@@ -19189,6 +19189,7 @@ fn write_uses_the_primary_editor_after_tree_focus_in_second() {
     if !shelf_home("write_uses_the_primary_editor_after_tree_focus_in_second") {
         return;
     }
+    use crate::app::outline::DeskView;
     use grimoire_core::documents::Pane;
     let mut d = review_desk();
     d.app.pair.available = true;

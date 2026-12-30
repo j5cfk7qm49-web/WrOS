@@ -278,8 +278,12 @@ impl App {
     pub(crate) fn focus_view_editor(&mut self) {
         match self.desk_view {
             DeskView::Second => self.activate_editor(Pane::Secondary),
-            DeskView::Write if self.focus == Focus::Secondary && self.second_apart() => {
-                self.activate_editor(Pane::Primary)
+            DeskView::Write if self.views.active == Pane::Secondary && self.second_apart() => {
+                if self.focus.is_editor() {
+                    self.activate_editor(Pane::Primary);
+                } else {
+                    self.swap_editor_context(Pane::Primary);
+                }
             }
             _ => {}
         }
