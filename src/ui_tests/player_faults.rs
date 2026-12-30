@@ -147,3 +147,15 @@ fn an_empty_quotation_stays_one() {
     d.key(KeyCode::Esc);
     assert_eq!(shown(&d).trim_end(), "Then It burned.\n\nIt went out.");
 }
+
+/// The same as `a_poem_on_the_right_can_have_a_gap` in
+/// `crates/grimoire-core/tests/play_exports_faults.rs`, from the Export box.
+#[test]
+fn exporting_a_poem_on_the_right_leaves_the_desk_open() {
+    let poem = "{.right} > The lamp is out\n{.right} > \n{.right} > The sea is in";
+    let mut d = small("poem-export", &[("Lamp", poem)]);
+    d.app.run_action(Action::Export);
+    d.draw();
+    d.key(KeyCode::Char('x'));
+    assert!(d.root.join("exports").is_dir(), "{}", d.screen());
+}
