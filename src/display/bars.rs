@@ -25,6 +25,7 @@ const BOTTOM_ROWS: u16 = 2;
 #[derive(Default)]
 pub(super) struct Bars {
     screens: Vec<Screen>,
+    covers_setup: bool,
     /// The screen the menus and boxes open on.
     front: Option<OutputId>,
     focused: Option<OutputId>,
@@ -182,7 +183,8 @@ impl Screen {
 impl Bars {
     /// Are they on every screen? Only then can the views do without their own.
     pub(super) fn ready(&self) -> bool {
-        !self.screens.is_empty()
+        self.covers_setup
+            && !self.screens.is_empty()
             && self
                 .screens
                 .iter()
@@ -217,6 +219,13 @@ impl Bars {
                 Some((output.id, (cells(place)?, place.height), name == on))
             })
             .collect();
+        self.covers_setup = places.iter().all(|place| {
+            outputs
+                .iter()
+                .filter(|output| output.name.as_deref() == Some(place.name.as_str()))
+                .count()
+                == 1
+        });
         self.screens.retain_mut(|screen| {
             let still = wanted.iter().find(|(id, ..)| *id == screen.output);
             if let Some((_, size, _)) = still {
@@ -271,7 +280,8 @@ impl Bars {
             return;
         }
         if !shown {
-            app.bars_apart = self.other_screen
+            app.bars_apart = self.ready()
+                && self.other_screen
                 && self.front.is_some()
                 && self.front != self.focused
                 && app.box_over_the_desk();
@@ -293,10 +303,12 @@ impl Bars {
                 return self.fail_with(&error);
             }
         }
-        if app.bars_apart
-            && let Err(error) = self.draw_over(app)
-        {
-            self.fail_with(&error);
+        if app.bars_apart {
+            if let Err(error) = self.draw_over(app) {
+                self.fail_with(&error);
+            }
+        } else {
+            self.close_over();
         }
     }
 

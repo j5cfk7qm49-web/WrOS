@@ -30,7 +30,11 @@ fn fallback_bars_stay_until_all_requested_bars_are_visible() {
     let show = |screen: &Screen| {
         for bar in [&screen.top, &screen.bottom] {
             let id = state(bar).unwrap().id;
-            presenter.borrow_mut().window_mut(id).unwrap().presented_frames = 1;
+            presenter
+                .borrow_mut()
+                .window_mut(id)
+                .unwrap()
+                .presented_frames = 1;
         }
     };
     bars.sync(&presenter, "a:960x640", "a", false);
@@ -82,8 +86,17 @@ pub(crate) fn exercise_popup(app: &mut App, case: u8) {
     let output = p.outputs()[0].id;
     let presenter = Rc::new(RefCell::new(p));
     let screen = Screen::open(&presenter, output, ((120, 40), 640)).unwrap();
+    for bar in [&screen.top, &screen.bottom] {
+        let id = state(bar).unwrap().id;
+        presenter
+            .borrow_mut()
+            .window_mut(id)
+            .unwrap()
+            .presented_frames = 1;
+    }
     let mut bars = Bars {
         screens: vec![screen],
+        covers_setup: true,
         front: Some(output),
         ..Default::default()
     };

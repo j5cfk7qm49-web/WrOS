@@ -140,17 +140,56 @@ fn the_export_box_fits_a_short_terminal_and_scrolls_to_the_cursor() {
     assert!(d.shows("x export"), "the keys are always there");
     d.typed("x"); // the word about TKs takes rows too
     assert!(d.shows("still in the text"));
+    let Overlay::Export { parts, .. } = &d.app.overlay else {
+        panic!("the export box isn't up");
+    };
+    let mut labels = [
+        "Word document",
+        "PDF",
+        "Paperback",
+        "Ebook (EPUB)",
+        "Markdown",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect::<Vec<_>>();
+    labels.extend(parts.iter().map(|(_, title, _)| title.clone()));
+    let ticked_rows = labels.len();
+    labels.extend(
+        [
+            "How much",
+            "Manuscript look…",
+            "Paperback look…",
+            "Ebook details…",
+            "Author details…",
+            "Paper details…",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
     let button = export_rows(&d).button;
+    assert_eq!(labels.len(), button);
     go_to(&mut d, button);
     assert!(d.shows("Export: Word document, ebook"), "in view");
     assert!(d.shows("x export anyway"), "and the keys");
-    // Every row can be reached and seen, one at a time, going back up.
-    for row in (0..button).rev() {
+    // The 76-column sheet is centred, with two cells before the first row marker.
+    let marker_column = 4;
+    for (row, label) in labels.iter().enumerate().rev() {
         d.key(KeyCode::Up);
         assert_eq!(picked(&d), Some(row));
+        let buf = d.term.backend().buffer();
         assert!(
-            d.rows().iter().any(|r| r.contains("▸ ")),
-            "row {row}: the cursor is on screen"
+            (0..buf.area.height).any(|y| {
+                if buf[(marker_column, y)].symbol() != "▸" {
+                    return false;
+                }
+                let at = marker_column + if row < ticked_rows { 6 } else { 2 };
+                let rendered: String = (at..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol())
+                    .collect();
+                rendered.starts_with(label)
+            }),
+            "row {row}: {label} and its cursor are on screen"
         );
     }
 }
