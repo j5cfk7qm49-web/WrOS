@@ -36,11 +36,11 @@ Written from `claude/rc37-draft` at `74b45979`. Nothing was built and the roadma
 
 ## What has to be decided first
 
-1. **Who is it for?** Only Alan, some testers, or everybody. *My pick: only Alan at first.* Then no store is needed. Google has begun to ask for verified developers for apps from outside its store too, in four countries since September and everywhere in 2027. A free account for up to 20 devices is announced, and installing by cable stays possible.
+1. **Who is it for?** Only Alan, some testers, or everybody. *My pick: only Alan at first.* Then no store is needed. Google has begun to ask for verified developers for apps from outside its store too, in four countries since September, and plans it everywhere in 2027. A free account for up to 20 devices is announced, and installing by cable stays possible.
 2. **May the phone write in the manuscript?** *My pick: no, not in the first version.* It takes away drafts, conflicts and most of what can go wrong. The drafts of issue 322 are then only a leftover: show each one once, and offer to send it to Brain as a note.
 3. **How much of Drive may it see?** WrOS asks for all of Drive. There is also a permission for only the app's own files, and `wros-link.py` knows it. Google calls the first kind restricted and checks an app before the public can use it. The second isn't. *My pick: only its own files.* To try before anything else: whether the phone then sees what the laptop put there. I couldn't check that.
 4. **Is it all right that Drive isn't encrypted?** Decided for RC37. *My pick: fine while it's Alan's own Drive, and the recovery phrase comes before anybody else gets an app.* The phone would then have to ask for the phrase too.
-5. **What may change on Drive?** Once two programs read the copy, WrOS can't change its form freely. *My pick: a number for the form, a page that describes it, and a few small copies kept as tests, before the first app reads it.* An app that finds a newer number says so and only shows what it's sure of.
+5. **What may change on Drive?** Once two programs read the copy, WrOS can't change its form freely. The project copies carry a number for their form already, and a newer one is refused. *My pick: a page that describes the form, a few small copies kept as tests, and a word to the writer ("update the app") instead of only refusing, before the first app reads it.*
 6. **The look of the desktop app.** Letters in a grid can have the colors, borders, menus and pixel fonts of Mac OS 9, but not free shapes or smooth type everywhere. *My pick: two mock-ups of the same screen, one in letters and one free, and Alan chooses.*
 7. **Must a screen reader work?** The vision asks for accessible controls. A window drawn in letters says nothing to a screen reader unless somebody builds that. *My pick: decide it together with the look, because it can decide it.*
 8. **Name and app ID.** An app ID can't be changed later without making it another app, with an empty place for its files. *My pick: WrOS's own name and ID before the first install.*
@@ -81,7 +81,7 @@ All three also need, for as long as they live: a build in CI for each system, a 
 ## The order I'd go in
 
 1. **RC37 goes out.** Nothing here should hold it up.
-2. **The form on Drive gets its number, its page and its test copies.** Small, and everything else stands on it.
+2. **The form on Drive gets its page and its test copies.** Small, and everything else stands on it.
 3. **A small trial for the desktop:** the three places are fixed, and WrOS's app starts in a Windows terminal with a made-up project. It shows early whether way A holds.
 4. **The phone, reading.** Projects from Drive, offline once they're there, with the place where Alan stopped.
 5. **The phone, quick notes** into Brain's Today, also written offline and sent later.
