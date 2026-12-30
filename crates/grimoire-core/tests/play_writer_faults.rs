@@ -58,3 +58,13 @@ fn a_cut_that_ends_inside_a_number_keeps_the_rest_of_it() {
     e.delete_selection();
     assert_eq!(shown(&e), [text("It1. The lamp went out.")]);
 }
+
+/// *Edit › Format › Large heading* on an empty line, and then the title. The
+/// page shows `# The storm`, and that's what every export prints.
+#[test]
+fn a_heading_is_made_before_its_words() {
+    let mut e = page("");
+    e.set_paragraph(None, Some(Block::Heading(1)));
+    write(&mut e, "The storm");
+    assert_eq!(shown(&e), [heading("The storm")]);
+}
