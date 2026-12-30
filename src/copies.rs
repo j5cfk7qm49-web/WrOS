@@ -77,6 +77,8 @@ pub(crate) struct Kept {
     pub things: BTreeMap<PathBuf, Thing>,
     /// Drive has the note that says what this is.
     explained: bool,
+    /// Copies placed by this device before the map was lost can still be on Drive.
+    rebuilt: bool,
 }
 
 /// The open project and Brain, for one run.
@@ -160,12 +162,39 @@ pub(crate) fn forget_before(
         return Ok(());
     }
     let _alone = Alone::new(File::create(state.join("copies.lock"))?)?;
-    if !state.join(KEPT).try_exists()? {
-        return Ok(());
-    }
-    let kept: Kept = serde_json::from_slice(&fs::read(state.join(KEPT))?)?;
+    let kept = match fs::read(state.join(KEPT)) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Kept {
+            rebuilt: Device::recorded(state)?,
+            ..Kept::default()
+        },
+        Err(e) => return Err(e.into()),
+    };
     let canonical = fs::canonicalize(root)?;
     let root = canonical.as_path();
+    if kept.rebuilt {
+        let device = Device::existing(state)?;
+        let project = grimoire_book::store::project_of(root)
+            .ok_or_else(|| anyhow::anyhow!("missing project"))?;
+        let entries = shelf.list("projects")?;
+        let unlinked = entries.iter().any(|entry| {
+            let Some((folder, at)) = entry.name.split_once('/') else {
+                return false;
+            };
+            let same_project = folder == project
+                || folder
+                    .strip_prefix(&project)
+                    .and_then(|suffix| suffix.strip_prefix('-'))
+                    .is_some_and(|suffix| suffix.parse::<u64>().is_ok());
+            same_project
+                && at.split_once('/').is_some_and(|(of, _)| of == device.id)
+                && !kept.things.values().any(|known| known.id == folder)
+        });
+        anyhow::ensure!(
+            !unlinked,
+            "Some complete copies can't be matched to this folder"
+        );
+    }
     let Some(thing) = kept.things.get(root).filter(|t| !t.id.is_empty()) else {
         return Ok(());
     };
@@ -485,7 +514,18 @@ impl Run {
             Err(TryLockError::WouldBlock) => return Ok(Ended::Skipped),
             other => other.map_err(|e| e.to_string())?,
         };
-        let mut kept = read(&self.state);
+        let bytes = match fs::read(self.state.join(KEPT)) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) => return Err(e.to_string()),
+        };
+        let mut kept = match serde_json::from_slice(&bytes) {
+            Ok(kept) => kept,
+            Err(_) => Kept {
+                rebuilt: Device::recorded(&self.state).map_err(|e| e.to_string())?,
+                ..Kept::default()
+            },
+        };
         let mut down = None;
         let open: Vec<PathBuf> = asks
             .iter()

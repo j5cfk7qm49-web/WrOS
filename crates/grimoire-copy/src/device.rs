@@ -17,6 +17,15 @@ pub struct Device {
 }
 
 impl Device {
+    /// The record can be missing on a computer that never made copies.
+    pub fn recorded(data: &Path) -> std::io::Result<bool> {
+        match data.join(FILE).symlink_metadata() {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     /// Forget must not create a different identity and report its empty list.
     pub fn existing(data: &Path) -> Result<Device> {
         let bytes = fs::read(data.join(FILE)).map_err(|e| Trouble::Here(e.to_string()))?;
