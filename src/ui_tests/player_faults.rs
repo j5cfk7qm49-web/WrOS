@@ -95,3 +95,27 @@ fn a_new_name_moves_nothing() {
     d.key(KeyCode::Enter);
     assert_eq!(outline(&d), ["Part One", "Rain", "Lamp", "Ferry", "Dawn"]);
 }
+
+/// The page shows a ship's name in italics, and the search doesn't find it
+/// together with the word after it. Nor a word with its first letter in bold.
+#[test]
+fn the_search_finds_what_the_page_shows() {
+    let words = "The *Kestrel* sailed at dawn. **O**nce more.";
+    let mut d = small("italic-search", &[("Lamp", words)]);
+    for said in ["Kestrel sailed", "Once"] {
+        assert!(shown(&d).contains(said), "{}", shown(&d));
+        d.run_find(said);
+        let Overlay::FindBook { hits, .. } = &d.app.overlay else {
+            panic!("{}", d.screen());
+        };
+        assert_eq!(hits.len(), 1, "{said}");
+        d.app.overlay = Overlay::None;
+    }
+}
+
+impl Desk {
+    fn run_find(&mut self, words: &str) {
+        self.app.open_find_book(String::new());
+        self.typed(words);
+    }
+}
