@@ -58,8 +58,8 @@ shows the fix.
   and `Esc` keeps it. `Enter` with `Ctrl` or `Alt` held does nothing here, and neither do
   `Ctrl-Z` or `Ctrl-Y` while it asks. `Ctrl-Z` brings it back afterwards.
 - **Edit › Unfiled** lists notes with no place yet, so nothing gets lost.
-  **Edit › Item locations** and **Edit › Remove this placement** do what `i`
-  and `Delete` do.
+  **Edit › Item locations** shows the locations in place of the list, even if `i` opens details beside it.
+  **Edit › Remove this placement** does what `Delete` does.
 
 ## Your draft is safe
 

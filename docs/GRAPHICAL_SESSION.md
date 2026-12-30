@@ -84,8 +84,9 @@ Changing the boot palette updates boot files without rebuilding the main
 initrd. See [Start screen and rollback](NIXOS_UPDATES.md#7-start-screen-and-rollback-rc34-and-later).
 
 RC37 removed the native DRM/KMS writing screen and the OpenGL window. WrOS
-writes under sway, or on the text console when sway can't start. The start,
-sign-in and text lock screens still draw through DRM/KMS on their own.
+runs under sway, or on the text console when sway can't start. The start screen
+still draws through DRM/KMS. Graphical sign-in runs under sway. The text lock
+uses tty8.
 `grimoire --wros-renderers` reports the screens a build has as JSON.
 
 ## Debian qualification history (rc10–rc13)

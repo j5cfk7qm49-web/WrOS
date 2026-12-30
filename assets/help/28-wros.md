@@ -116,10 +116,7 @@ download goes. An older one you haven't installed goes when a newer one has fini
 downloading, or before that if there isn't room for both. An update that's already
 staged for a restart isn't affected.
 
-First you see who signed the update and what it changes. Nothing is installed yet. Then
-there are three ways on. **Stage this update** gets it ready for the next restart. It wants a
-backup of this project from the last 24 hours, if you have backups set up. **Back up, then stage** makes
-that backup first. **Back up, stage and restart** does all of it now. Once an update is staged, WrOS
+First you see who signed the update and what it changes. Nothing is installed yet. Then **Stage this update** gets it ready for the next restart. If the update recommends a backup and WrOS can see that backups are set up, it checks for a backup of this project from the last 24 hours. It also offers **Back up, then stage** and **Back up, stage and restart**. Once an update is staged, WrOS
 offers **Restart now to install the staged update** and **Cancel staged update**. If only the writing app changes,
 **Install now** puts it in without restarting the laptop. **Go back to** asks first as well, and
 **Stay on this version** leaves everything as it is.
@@ -215,8 +212,7 @@ a system task is running. WrOS gives the task a moment to finish first.
 *lock and sleep*, *lock, stay awake*, or *do nothing*. `Enter` goes from one to the next.
 WrOS saves before it locks or sleeps.
 
-On battery, WrOS warns you at 20% and at 10%. At 8% it saves, then locks and
-sleeps after 30 seconds, so there's time to plug the laptop in.
+On battery, WrOS warns you at 20% and at 10%. At 8%, or sooner if the battery reports a critical level, WrOS gives you time to plug in before it saves, locks and sleeps. If sleep is unavailable, WrOS saves and asks you to plug in.
 
 If the lid is set to lock and sleep, closing it on a locked laptop puts it to
 sleep too. If something else wakes it while the lid is closed, it goes back to

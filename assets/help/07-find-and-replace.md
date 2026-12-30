@@ -31,7 +31,7 @@ The bar shows which is on.
 
 Type them the way your keyboard has them. `don't` finds *don’t* in a draft that came from Word, and `"Stop"` finds *“Stop”*. `...` finds *…*, and `--` finds *—*. An é is an é, however a file spells it.
 
-- What goes in matches what was there. A draft with curly quotes gets curly ones, and a draft with straight ones keeps those.
+- What goes in matches what was there. When the match includes curly quotes, WrOS curls quotes in the replacement too.
 - "Don" is not a word of its own in "Don't", so a new name never makes a "Bob't". "Don's" does become "Bob's".
 - A scene break is found only as a whole. Turn every `--` into a long dash, and the `---` between your scenes stays.
 

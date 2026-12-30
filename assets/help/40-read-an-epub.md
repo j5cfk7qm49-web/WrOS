@@ -33,7 +33,7 @@ every project. A **work** is the book, article or recording itself. Under it are
 the files you've added, and those are what you cite and open.
 
 - **n** adds a work by its title. **i** takes in a whole bibliography from a `.bib` or CSL-JSON file.
-- **@** looks a work up in Open Library and Crossref, by title, author, ISBN or DOI. **d** starts with a
+- Turn on online catalogue search in *Settings › Writing › Manuscript*. Then **@** looks a work up in Open Library and Crossref, by title, author, ISBN or DOI. **d** starts with a
   DOI and **l** with an ISBN. Nothing is added until you pick it.
 - **f** (or **/**) filters by title, author, status, DOI, ISBN or a `#tag`. **s** changes the order, and
   **t** shows one kind at a time, such as books or articles.
