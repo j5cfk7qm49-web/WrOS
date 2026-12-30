@@ -119,3 +119,18 @@ impl Desk {
         self.typed(words);
     }
 }
+
+/// A line begins with a number and is no item, like a date. The writer opens
+/// Source and types a word before it. On the page the whole paragraph is a
+/// piece of code now, with the signs of Typst in it.
+#[test]
+fn words_typed_before_a_date_in_source_stay_words() {
+    let mut d = small("date-source", &[("Lamp", "24. December was cold.")]);
+    d.key(KeyCode::Tab);
+    assert_eq!(shown(&d).trim_end(), "24. December was cold.");
+    d.app.run_action(Action::Source);
+    d.press(KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL));
+    d.typed("On ");
+    d.key(KeyCode::Esc);
+    assert_eq!(shown(&d).trim_end(), "On 24. December was cold.");
+}
