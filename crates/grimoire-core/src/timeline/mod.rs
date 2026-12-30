@@ -531,6 +531,56 @@ mod tests {
         cleanup(&[&root]);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_timeline_clear_keeps_the_owner_for_retry() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let Some(root) = book("timeline-forget-retry") else {
+            return;
+        };
+        write(&root, SCENE, "Words from before.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        let blocked = repo.join("objects").join("blocked");
+        fs::create_dir(&blocked).unwrap();
+        fs::write(blocked.join("words"), "Words from before.").unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+        // The normal writer cannot delete an entry in a read-only directory.
+        let result = forget(&root);
+        if blocked.exists() {
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let owner = repo.join("grimoire-book").is_file();
+        let retry = forget(&root);
+        let left = repo.exists();
+        cleanup(&[&root]);
+        assert!(result.is_err());
+        assert!(owner);
+        retry.unwrap();
+        assert!(!left);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn forgetting_a_linked_timeline_reports_that_its_words_remain() {
+        let Some(root) = book("timeline-forget-link") else {
+            return;
+        };
+        write(&root, SCENE, "Words from before.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        let moved = tempfile::tempdir_in(repo.parent().unwrap()).unwrap();
+        let target = moved.path().join("timeline");
+        fs::rename(&repo, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &repo).unwrap();
+        let result = forget(&root);
+        let owner = target.join("grimoire-book").is_file();
+        cleanup(&[&root]);
+        assert!(result.is_err());
+        assert!(owner);
+    }
+
     #[test]
     fn a_damaged_timeline_is_forgotten_too() {
         let Some(root) = book("timeline-forget-damaged") else {
