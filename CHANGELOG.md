@@ -5,6 +5,7 @@
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted.
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
+- Read aloud keeps a name like J. Smith in the same sentence.
 - Changing Jellyfin or Plex tracks keeps music paused.
 - Percent signs in inline code stay as written. They can't hide a private note's warning.
 - Fixing a name keeps its possessive ending.

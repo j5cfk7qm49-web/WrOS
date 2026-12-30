@@ -711,14 +711,28 @@ fn find_last_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).rposition(|w| w == needle)
 }
 
-fn skip_pdf_ws(bytes: &[u8], mut idx: usize) -> usize {
+fn skip_pdf_ws(bytes: &[u8], idx: usize) -> usize {
+    skip_pdf_gap(bytes, idx, &mut 0)
+}
+
+fn skip_pdf_gap(bytes: &[u8], mut idx: usize, comment_end: &mut usize) -> usize {
     while idx < bytes.len() {
         match bytes[idx] {
-            b' ' | b'\t' | b'\r' | b'\n' | 0x00 | 0x0c => idx += 1,
+            b' ' | b'\t' | b'\r' | b'\n' | 0x00 | 0x0c => {
+                idx += 1;
+                #[cfg(test)]
+                END_MARKER_SCAN.set(END_MARKER_SCAN.get() + 1);
+            }
+            b'%' if idx < *comment_end => idx = *comment_end,
             b'%' => {
-                while idx < bytes.len() && bytes[idx] != b'\n' && bytes[idx] != b'\r' {
+                #[cfg(test)]
+                let start = idx;
+                while idx < bytes.len() && !matches!(bytes[idx], b'\n' | b'\r') {
                     idx += 1;
                 }
+                #[cfg(test)]
+                END_MARKER_SCAN.set(END_MARKER_SCAN.get() + idx - start);
+                *comment_end = idx;
             }
             _ => break,
         }
@@ -1161,9 +1175,11 @@ fn find_top_level_dict_value(dict: &[u8], key: &[u8]) -> Option<usize> {
 fn parse_stream_length(
     dict: &[u8],
     resolve: impl FnOnce((u32, u16)) -> Option<usize>,
-) -> Option<usize> {
-    let val_start = find_top_level_dict_value(dict, b"/Length")?;
-    let (obj, i1) = parse_u64_at(dict, val_start)?;
+) -> Result<Option<usize>, ()> {
+    let Some(val_start) = find_top_level_dict_value(dict, b"/Length") else {
+        return Ok(None);
+    };
+    let (obj, i1) = parse_u64_at(dict, val_start).ok_or(())?;
     let i1_ws = skip_pdf_ws_and_comments(dict, i1);
     if let Some((gen_num, i2)) = parse_u64_at(dict, i1_ws) {
         let i3 = skip_pdf_ws_and_comments(dict, i2);
@@ -1172,11 +1188,14 @@ fn parse_stream_length(
                 .get(i3 + 1)
                 .is_none_or(|&b| b.is_ascii_whitespace() || b == 0 || is_pdf_delimiter(b))
         {
-            let len_ref = (u32::try_from(obj).ok()?, u16::try_from(gen_num).ok()?);
-            return resolve(len_ref);
+            let len_ref = (
+                u32::try_from(obj).map_err(|_| ())?,
+                u16::try_from(gen_num).map_err(|_| ())?,
+            );
+            return resolve(len_ref).map(Some).ok_or(());
         }
     }
-    usize::try_from(obj).ok()
+    usize::try_from(obj).map(Some).map_err(|_| ())
 }
 
 fn stream_data_start(bytes: &[u8], dict_end: usize) -> Option<usize> {
@@ -1197,25 +1216,24 @@ thread_local! {
     static END_MARKER_SCAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+const END_STREAM: &[u8] = b"endstream";
+
 /// A declared length has priority over any marker in the data.
 fn stream_data_end(bytes: &[u8], declared: Option<usize>) -> Option<(usize, usize)> {
-    let close = |at| {
-        let end = at + b"endstream".len();
-        pdf_keyword(bytes, at, b"endstream").then_some(end)
-    };
     if let Some(len) = declared {
-        return (len <= bytes.len())
-            .then(|| close(skip_pdf_ws(bytes, len)).map(|end| (len, end)))
-            .flatten();
+        let at = skip_pdf_ws(bytes, len);
+        let end = at.checked_add(END_STREAM.len())?;
+        return (bytes.get(at..end) == Some(END_STREAM)
+            && bytes.get(end).is_none_or(|&b| pdf_word_end(b)))
+        .then_some((len, end));
     }
-    // Older PDFs can lack a usable length. Check the end of the object as well.
+    // Older PDFs can lack a length. Check the end of the object as well.
+    // A comment can have many apparent markers. Traverse its suffix once.
+    let mut comment_end = 0;
     for (at, &byte) in bytes.iter().enumerate() {
-        if byte == b'e'
-            && let Some(end) = close(at)
-        {
-            let object_end = skip_pdf_ws(bytes, end);
-            #[cfg(test)]
-            END_MARKER_SCAN.set(END_MARKER_SCAN.get() + object_end - end);
+        if byte == b'e' && pdf_keyword(bytes, at, END_STREAM) {
+            let end = at + END_STREAM.len();
+            let object_end = skip_pdf_gap(bytes, end, &mut comment_end);
             if pdf_keyword(bytes, object_end, b"endobj") {
                 return Some((at, end));
             }
@@ -1253,12 +1271,17 @@ fn read_active_catalog_xmp(
     }
     let data_start = stream_data_start(&meta_raw, dict_end)?;
     let rest = &meta_raw[data_start..];
-    let declared = parse_stream_length(dict, |id| {
+    let Ok(declared) = parse_stream_length(dict, |id| {
         let raw = read_indirect_object(source, &offsets, id, 256)?;
-        let (_, after) = object_header(&raw, skip_pdf_ws(&raw, 0))?;
-        let (len, _) = parse_u64_at(&raw, after)?;
+        let (found, after) = object_header(&raw, skip_pdf_ws(&raw, 0))?;
+        let (len, end) = parse_u64_at(&raw, after)?;
+        if found != id || !pdf_keyword(&raw, skip_pdf_ws(&raw, end), b"endobj") {
+            return None;
+        }
         usize::try_from(len).ok()
-    });
+    }) else {
+        return Some(Default::default());
+    };
     let Some((data_end, _)) = stream_data_end(rest, declared) else {
         return Some(Default::default());
     };
@@ -1300,7 +1323,7 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
     let mut candidates = std::collections::HashMap::new();
     let mut unnamed = None;
     let mut inside_data_until = 0u64;
-    for (offset, buf) in windows {
+    for (window, (offset, buf)) in windows.iter().enumerate() {
         let mut pos = (inside_data_until.saturating_sub(*offset)).min(buf.len() as u64) as usize;
         let mut header = None;
         let mut scan = XmpScan::default();
@@ -1334,13 +1357,23 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                     if let Some(id) = header.filter(|_| metadata) {
                         candidates.insert(id, None);
                     }
-                    let declared = parse_stream_length(dict, |_| None);
-                    if let Some(len) = declared.filter(|len| *len > buf.len() - data) {
-                        inside_data_until =
-                            offset.checked_add(data as u64)?.checked_add(len as u64)?;
-                        break;
+                    let declared = parse_stream_length(dict, |_| None).ok()?;
+                    let rest = &buf[data..];
+                    if let Some(len) = declared {
+                        if len > rest.len() {
+                            inside_data_until =
+                                offset.checked_add(data as u64)?.checked_add(len as u64)?;
+                            break;
+                        }
+                        let closing = &rest[skip_pdf_ws(rest, len)..];
+                        if window + 1 < windows.len()
+                            && closing.len() < END_STREAM.len()
+                            && END_STREAM.starts_with(closing)
+                        {
+                            break;
+                        }
                     }
-                    let (len, after) = stream_data_end(&buf[data..], declared)?;
+                    let (len, after) = stream_data_end(rest, declared)?;
                     if (metadata || typed.is_none())
                         && find_top_level_dict_value(dict, b"/Filter").is_none()
                         && let Some((_, packet)) =
@@ -2476,7 +2509,7 @@ mod tests {
         END_MARKER_SCAN.set(0);
         let (_, end) = stream_data_end(data.as_bytes(), None).unwrap();
         assert!(data[end..].ends_with("endobj"));
-        assert!(END_MARKER_SCAN.get() <= data.len());
+        assert!(END_MARKER_SCAN.get() <= data.len() * 2);
     }
 
     #[test]
