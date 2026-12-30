@@ -3727,16 +3727,6 @@ dependencies = [
 
 [[package]]
 name = "heapless"
-version = "0.8.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bfb9eb618601c89945a70e254898da93b13be0388091d42117462b265bb3fad"
-dependencies = [
- "hash32 0.3.1",
- "stable_deref_trait",
-]
-
-[[package]]
-name = "heapless"
 version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
@@ -4565,12 +4555,13 @@ dependencies = [
 
 [[package]]
 name = "libsqlite3-sys"
-version = "0.40.0"
+version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
+checksum = "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa"
 dependencies = [
  "cc",
  "pkg-config",
+ "sqlite-wasm-rs",
  "vcpkg",
 ]
 
@@ -4664,13 +4655,12 @@ dependencies = [
 
 [[package]]
 name = "loro"
-version = "1.20.0"
+version = "1.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8a9204b0e7939428742c0e2b9ac724ced2cb02651328c608634e401a85f9de05"
+checksum = "832899fe9b2c9b6940e1c5f20a4ab80d79a017101460c224eb269e6933eb0e5e"
 dependencies = [
  "bytes",
  "enum-as-inner 0.6.1",
- "generic-btree",
  "loro-common",
  "loro-delta",
  "loro-internal",
@@ -4681,9 +4671,9 @@ dependencies = [
 
 [[package]]
 name = "loro-common"
-version = "1.20.0"
+version = "1.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ec3b0337d26c9bdfb63b4d018522a325eac4de6775763d877e818169e5fd697"
+checksum = "4c44d1b16fcb7e7df748b2a8ae213bb630e7bac0e0351b1145624b2b2157e1d4"
 dependencies = [
  "arbitrary",
  "enum-as-inner 0.6.1",
@@ -4700,21 +4690,21 @@ dependencies = [
 
 [[package]]
 name = "loro-delta"
-version = "1.20.0"
+version = "1.21.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa8c71d341800d9ba53957988c94cf43ece6cd465bc77b2da0a7e21a06eb8635"
+checksum = "f6e24741119033574387c2412a50fe5ce044254407ac888dd97854858f77d67b"
 dependencies = [
  "arrayvec",
  "enum-as-inner 0.5.1",
  "generic-btree",
- "heapless 0.8.0",
+ "heapless 0.9.4",
 ]
 
 [[package]]
 name = "loro-internal"
-version = "1.20.0"
+version = "1.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "184c6e1ade838fad4416a3bfca8c8471b1418a2826096bbe919033d560ba6da9"
+checksum = "74a0224176de12a67c21c1303ab5a4a19f3e0e56e46e046800f082cb9cc16f01"
 dependencies = [
  "append-only-bytes",
  "arref",
@@ -4741,7 +4731,6 @@ dependencies = [
  "once_cell",
  "parking_lot",
  "postcard",
- "pretty_assertions",
  "rand 0.8.8",
  "rustc-hash 2.1.5",
  "serde",
@@ -4757,9 +4746,9 @@ dependencies = [
 
 [[package]]
 name = "loro-kv-store"
-version = "1.20.0"
+version = "1.21.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "42f4916a1c545b2fbde74ce08bb4ea7a91aceafaabeae1dc8ccdc585b895f3c1"
+checksum = "502bd63506de6c4469b43a61ca8b93d62fe369fd329bbbeec0bde728bdc37cab"
 dependencies = [
  "bytes",
  "ensure-cov",
@@ -4829,9 +4818,6 @@ name = "lz4_flex"
 version = "0.11.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13591d77a9b6d941f7e6fcade7f9dfd9e801308752bde50c0a9bb5852778c22c"
-dependencies = [
- "twox-hash",
-]
 
 [[package]]
 name = "mac_address"
@@ -6721,9 +6707,9 @@ dependencies = [
 
 [[package]]
 name = "rusqlite"
-version = "0.43.0"
+version = "0.44.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f172c4812a19b26d1c23cdb0070e69db335503dfa378b910eb857386e5b8beba"
+checksum = "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9"
 dependencies = [
  "bitflags 2.13.2",
  "fallible-iterator",
@@ -6731,7 +6717,6 @@ dependencies = [
  "hashlink",
  "libsqlite3-sys",
  "smallvec",
- "sqlite-wasm-rs",
 ]
 
 [[package]]
@@ -7330,9 +7315,9 @@ dependencies = [
 
 [[package]]
 name = "sqlite-wasm-rs"
-version = "0.6.3"
+version = "0.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
+checksum = "96a699020b511fe064f00451f05c8730f19da4d06a1c979e601737569e8ab468"
 dependencies = [
  "cc",
  "rsqlite-vfs",
@@ -8375,12 +8360,6 @@ dependencies = [
  "serde_derive",
  "syntect",
 ]
-
-[[package]]
-name = "twox-hash"
-version = "2.1.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86a801b3cea342a06d468c8710662aa29e5e05e4f5c0d62f00bbb7f2ad7941c2"
 
 [[package]]
 name = "type-map"
