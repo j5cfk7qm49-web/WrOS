@@ -1085,6 +1085,15 @@ mod tests {
     }
 
     #[test]
+    fn a_single_initial_stays_with_the_name_it_starts() {
+        assert_eq!(
+            said(&["J. Smith arrived. It was I. Then we left."]),
+            ["J. Smith arrived.", "It was I.", "Then we left."]
+        );
+        assert_eq!(said(&["\"J. Smith arrived.\""]), ["\"J. Smith arrived.\""]);
+    }
+
+    #[test]
     fn desk_fix_plan_b() {
         assert_eq!(
             said(&["She chose plan B. Then she left."]),

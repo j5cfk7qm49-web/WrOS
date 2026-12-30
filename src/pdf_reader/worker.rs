@@ -1192,6 +1192,11 @@ fn stream_data_start(bytes: &[u8], dict_end: usize) -> Option<usize> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static END_MARKER_SCAN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// A declared length has priority over any marker in the data.
 fn stream_data_end(bytes: &[u8], declared: Option<usize>) -> Option<(usize, usize)> {
     let close = |at| {
@@ -1207,9 +1212,13 @@ fn stream_data_end(bytes: &[u8], declared: Option<usize>) -> Option<(usize, usiz
     for (at, &byte) in bytes.iter().enumerate() {
         if byte == b'e'
             && let Some(end) = close(at)
-            && pdf_keyword(bytes, skip_pdf_ws(bytes, end), b"endobj")
         {
-            return Some((at, end));
+            let object_end = skip_pdf_ws(bytes, end);
+            #[cfg(test)]
+            END_MARKER_SCAN.set(END_MARKER_SCAN.get() + object_end - end);
+            if pdf_keyword(bytes, object_end, b"endobj") {
+                return Some((at, end));
+            }
         }
     }
     None
@@ -2416,6 +2425,58 @@ mod tests {
             content.len()
         );
         assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+    }
+
+    #[test]
+    fn declared_stream_data_can_touch_its_end_marker() {
+        let pdf = format!(
+            "%PDF-1.5\n2 0 obj\n<< /Type /Metadata /Length {} >>\nstream\n{RDF}\nendstream\nendobj\n\
+             3 0 obj\n<< /Length 1 >>\nstream\nAendstream\nendobj",
+            RDF.len()
+        );
+        assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+    }
+
+    #[test]
+    fn a_partial_stream_marker_does_not_discard_other_windows() {
+        for first in [format!("2 0 obj\n{RDF}\nendobj\n"), String::new()] {
+            let prefix = format!("{first}3 0 obj\n<< /Length 1 >>\nstream\nA\nendst");
+            let tail = if first.is_empty() {
+                format!("5 0 obj\n{RDF}\nendobj\n")
+            } else {
+                String::new()
+            };
+            let windows = vec![(0, prefix.into_bytes()), (8192, tail.into_bytes())];
+            assert_eq!(document_xmp_packet(&windows, 4096), Some(RDF));
+        }
+        let first = format!(
+            "2 0 obj\n{RDF}\nendobj\n2 0 obj\n<< /Type /Metadata /Length 1 >>\nstream\nA\nendst"
+        );
+        assert_eq!(
+            document_xmp_packet(&[(0, first.into_bytes()), (8192, Vec::new())], 4096),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unresolved_stream_boundary_does_not_authorize_a_metadata_scan() {
+        let pdf = format!(
+            "%PDF-1.5\n2 0 obj\n{RDF}\nendobj\n\
+             3 0 obj\n<< /Length 4 0 R >>\nstream\nBT (Plain text.) Tj ET\nendstream\nendobj"
+        );
+        assert_eq!(read_raw_doi(pdf.as_bytes()), None);
+    }
+
+    #[test]
+    fn fallback_stream_markers_scan_each_comment_once() {
+        let data = format!(
+            "{}\nordinary text\nendstream\nendobj",
+            "endstream % ".repeat(1000)
+        );
+        END_MARKER_SCAN.set(0);
+        let (_, end) = stream_data_end(data.as_bytes(), None).unwrap();
+        assert!(data[end..].ends_with("endobj"));
+        assert!(END_MARKER_SCAN.get() <= data.len());
     }
 
     #[test]
