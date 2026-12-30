@@ -198,3 +198,27 @@ fn a_scene_that_is_moved_beside_an_open_one_is_still_saved() {
     let disk = fs::read_to_string(next.join("01-Lamp.md")).unwrap();
     assert!(disk.contains("Suddenly It burned."), "{disk}");
 }
+
+/// A word is replaced in the whole project, and Ctrl-Z takes that back. The
+/// next Ctrl-Z puts the new word back, in the open scene only.
+#[test]
+fn undoing_on_after_a_replacement_never_brings_it_back() {
+    let scenes = [("Lamp", "It burned."), ("Ferry", "The boat burned.")];
+    let mut d = small("replace-twice", &scenes);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    d.typed("Then ");
+    d.run(Action::FindInBook);
+    d.typed("burned");
+    d.key(KeyCode::Tab);
+    d.typed("sank");
+    d.ctrl('r');
+    d.key(KeyCode::Char('y'));
+    d.key(KeyCode::Esc);
+    d.key(KeyCode::Esc);
+    assert_eq!(shown(&d).trim_end(), "Then It sank.");
+    d.ctrl('z');
+    assert_eq!(shown(&d).trim_end(), "Then It burned.");
+    d.ctrl('z');
+    assert_eq!(shown(&d).trim_end(), "It burned.");
+}

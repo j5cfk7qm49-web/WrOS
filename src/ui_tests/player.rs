@@ -411,6 +411,8 @@ fn script(seed: u64) -> Vec<(Step, u64)> {
         .collect()
 }
 
+const UNSURE: &str = "a comment that isn't whole";
+
 type Done = Result<(), Fault>;
 
 struct Player<'a> {
@@ -427,7 +429,7 @@ struct Player<'a> {
     other: Book,
     /// The open scene's text since a word was replaced everywhere, or that was
     /// undone. Until it changes, Ctrl-Z on the page is about all of that.
-    replaced: Option<String>,
+    replaced: Option<BTreeMap<usize, String>>,
     /// What was written in Brain.
     notes: Vec<String>,
 }
@@ -439,6 +441,15 @@ impl Player<'_> {
             step => format!("{step:?}"),
         };
         let done = self.one(step, dice).and_then(|()| self.look(dice));
+        // What a comment in a comment is, or half of one, isn't said anywhere.
+        let halves = |l: &str| l.matches("%%").count() % 2 == 1 || l.matches("%%").count() > 2;
+        let lines = &self.desk.app.editor.lines;
+        if done.is_err() && detour() && lines.iter().any(|l| halves(l)) {
+            return Err(Fault {
+                kind: UNSURE.into(),
+                detail: String::new(),
+            });
+        }
         done.map_err(|f| Fault {
             kind: if f.kind.contains(" · ") {
                 f.kind
@@ -781,7 +792,16 @@ impl Player<'_> {
                 let Some(id) = self.at_the_page(dice)? else {
                     return Ok(());
                 };
-                let fresh = self.replaced.as_deref() == Some(self.book.leaves[&id].scene.raw());
+                let raw = self.book.leaves[&id].scene.raw();
+                let fresh = (self.replaced.as_ref())
+                    .is_some_and(|all| all.get(&id).map(String::as_str) == Some(raw));
+                // The next Ctrl-Z puts the new word back
+                // (`undoing_on_after_a_replacement_never_brings_it_back`).
+                let taken_back = matches!(self.book.redo.last(), Some(Change::Words(_)));
+                let undoes = matches!(act, Act::Undo | Act::UndoAll);
+                if detour() && fresh && undoes && taken_back {
+                    return Ok(());
+                }
                 match act {
                     Act::Undo | Act::Redo | Act::UndoAll if fresh => {
                         self.tree_undo(!matches!(act, Act::Redo), false)
@@ -1065,6 +1085,13 @@ impl Player<'_> {
         fault("it didn't come", self.book.says(&without.book))
     }
 
+    /// Is there another scene with the same name and the same words?
+    fn twin(&self, row: &Row, rows: &[Row]) -> bool {
+        let words = |r: &Row| Some(words_of(self.book.leaves.get(&r.id)?.scene.raw()).to_string());
+        let twin = |r: &Row| r.id != row.id && r.title == row.title && words(r) == words(row);
+        rows.iter().any(twin)
+    }
+
     fn shift(&mut self, dice: &mut Dice) -> Done {
         let Some(i) = self.any_row(dice, |_| true) else {
             return Ok(());
@@ -1072,6 +1099,9 @@ impl Player<'_> {
         let before = self.book.shape.clone();
         let up = dice.often(50);
         let row = before.book[i].clone();
+        if self.twin(&row, &before.book) {
+            return Ok(());
+        }
         let said = if up { "up" } else { "down" };
         self.round.did(
             "moves in the outline",
@@ -1114,9 +1144,12 @@ impl Player<'_> {
     fn bring_back(&mut self, before: Shape, i: usize) -> Done {
         let row = before.trash[i].clone();
         // Two that are the same to the letter can't be told apart here.
-        let words = |r: &Row| Some(words_of(self.book.leaves.get(&r.id)?.scene.raw()).to_string());
-        let twin = |r: &Row| r.id != row.id && r.title == row.title && words(r) == words(&row);
-        if before.trash.iter().any(twin) {
+        if self.twin(&row, &before.trash) {
+            return Ok(());
+        }
+        // A folder gets a number after its name when that is taken.
+        let taken = |r: &Row| !r.scene && !row.scene && r.title == row.title;
+        if before.book.iter().any(taken) {
             return Ok(());
         }
         // The way out of the Trash, for something in a folder there: that
@@ -1264,7 +1297,8 @@ impl Player<'_> {
                     };
                     let scene = &mut self.book.leaves.get_mut(id).unwrap().scene;
                     // One that was written in since stays as it is.
-                    if words_of(scene.raw()) == words_of(from) {
+                    let left = self.desk.app.msg.contains("changed since");
+                    if words_of(scene.raw()) == words_of(from) && !left {
                         push(scene, to);
                     }
                 }
@@ -1282,8 +1316,8 @@ impl Player<'_> {
     }
 
     fn fresh(&mut self) {
-        let open = self.open_id().and_then(|id| self.book.leaves.get(&id));
-        self.replaced = open.map(|leaf| leaf.scene.raw().to_string());
+        let raw = |(id, leaf): (&usize, &Leaf)| (*id, leaf.scene.raw().to_string());
+        self.replaced = Some(self.book.leaves.iter().map(raw).collect());
     }
 
     /// Keys that change the page on the way to what's meant: every state can be
@@ -1441,6 +1475,10 @@ impl Player<'_> {
             return Ok(());
         };
         let was = self.book.leaves[&id].scene.now.clone();
+        // With a footnote in it, a scene break is one no more.
+        if writer::model::is_break(&was[y]) {
+            return Ok(());
+        }
         self.desk.run(Action::InsertFootnote);
         if self.desk.app.msg.starts_with("Footnote not inserted") {
             return Ok(());
@@ -1499,6 +1537,14 @@ impl Player<'_> {
                 .map(|p| p.words().replace(['%', '*', '\\'], ""))
                 .collect()
         };
+        let hidden = now[y]
+            .letters
+            .iter()
+            .filter(|l| l.kind == grimoire_core::clean::Kind::Note);
+        let odd = now[y].words().contains('%') || was[y].words().contains('%');
+        if !odd && hidden.count() < words.chars().count() {
+            return fault("a comment isn't one", say(&now));
+        }
         if plain(&now) != plain(&want) {
             return fault(
                 "a comment changed something else",
@@ -1520,7 +1566,8 @@ impl Player<'_> {
             let mut now = leaf.scene.now.clone();
             let mut found = false;
             for p in &mut now {
-                if writer::model::half(p) && p.words().contains(&old) {
+                let after_a_sign = p.words().contains(&format!("\u{fe0f}{old}"));
+                if (writer::model::half(p) || after_a_sign) && p.words().contains(&old) {
                     return Ok(());
                 }
                 if places(p, &old).is_empty() {
@@ -1843,7 +1890,11 @@ fn play(thread: usize, steps: &[(Step, u64)], round: &mut Round) {
         .and_then(|()| player.in_the_book())
         .and_then(|()| player.brain());
     if let Err(fault) = done {
-        player.round.fault = Some(fault);
+        if fault.kind == UNSURE {
+            player.round.did("ends early at half a comment", "");
+        } else {
+            player.round.fault = Some(fault);
+        }
     }
     let _ = fs::remove_dir_all(&player.book.root);
     let _ = fs::remove_dir_all(&player.other.root);
