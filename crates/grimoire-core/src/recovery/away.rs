@@ -724,6 +724,54 @@ mod tests {
         assert!(found[0].text.contains("Kept in the open editor."));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_interrupted_id_change_keeps_the_away_copy_discoverable() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
+        fs::write(scene_in(root), "First opening.").unwrap();
+        crate::sessions::tests::own_data();
+        with_id(root);
+        let (p, i) = open_with(root, "Words saved elsewhere.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        crate::sessions::AFTER_ID_WRITE.set(true);
+        assert!(std::panic::catch_unwind(|| crate::sessions::assign_id(root, true)).is_err());
+        let q = Project::load(root).unwrap();
+        bring_home(&q).unwrap();
+        let found = pending(&q);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].text.contains("Words saved elsewhere."));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_away_record_stops_the_id_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
+        fs::write(scene_in(root), "First opening.").unwrap();
+        crate::sessions::tests::own_data();
+        with_id(root);
+        let id = crate::sessions::id_of(root);
+        let (p, i) = open_with(root, "Words saved elsewhere.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        let record = folder(root).join(Record::FILE);
+        let bytes = fs::read(&record).unwrap();
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        let changed = crate::sessions::assign_id(root, true);
+        fs::remove_dir(&record).unwrap();
+        fs::write(&record, bytes).unwrap();
+        assert!(changed.is_err());
+        assert_eq!(crate::sessions::id_of(root), id);
+        let q = Project::load(root).unwrap();
+        bring_home(&q).unwrap();
+        assert_eq!(pending(&q).len(), 1);
+    }
+
     #[test]
     fn r3_reuse_scene() {
         let root = project_at("reuse_scene");

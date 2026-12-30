@@ -156,6 +156,11 @@ fn id_file(root: &Path) -> PathBuf {
     crate::project_files::path(root, crate::project_files::FileKind::Id)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_ID_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Give the book an id if it has none, or a new one if `fresh`. Kept in
 /// `.grimoire/book-id`; where that syncs, each machine still keeps its own
 /// repository under the same id in its own data folder.
@@ -180,6 +185,8 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     }
     fs::write(&path, format!("{h:016x}\n"))
         .with_context(|| format!("writing {}", path.display()))?;
+    #[cfg(test)]
+    AFTER_ID_WRITE.with(|stop| assert!(!stop.replace(false), "interrupted after assigning ID"));
     crate::recovery::away::note_assignment(root, previous.as_deref());
     Ok(())
 }
