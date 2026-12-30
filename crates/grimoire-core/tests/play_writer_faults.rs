@@ -160,3 +160,12 @@ fn an_empty_item_stays_one() {
     e.delete();
     assert_eq!(shown(&e)[1], (Block::Number(2), String::new()));
 }
+
+/// `Shift-Enter` at the end of a scene break shows a backslash after it.
+#[test]
+fn a_scene_break_shows_no_backslash() {
+    let mut e = page("***");
+    go(&mut e, 0, 3);
+    e.line_break();
+    assert!(!shown(&e)[0].1.contains('\\'), "{:?}", shown(&e));
+}
