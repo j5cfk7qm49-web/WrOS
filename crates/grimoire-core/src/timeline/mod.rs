@@ -132,11 +132,37 @@ pub fn forget_outside(root: &Path) -> Result<()> {
     let mut all = bundles::set_aside(&repo)?;
     all.push(repo);
     for repo in all {
-        if repo.try_exists()? && sessions::try_claims(&repo, root)? {
-            fs::remove_dir_all(&repo).with_context(|| format!("clearing {}", repo.display()))?;
+        match repo.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", repo.display())),
+            Ok(meta) if !meta.is_dir() => bail!("{} isn't a timeline folder", repo.display()),
+            Ok(_) => {}
+        }
+        if sessions::try_claims(&repo, root)? {
+            clear_claimed_repository(&repo).with_context(|| format!("clearing {}", repo.display()))?;
         }
     }
     Ok(())
+}
+
+fn clear_claimed_repository(repo: &Path) -> std::io::Result<()> {
+    // Keep the proof of ownership while a retry could still have words to clear.
+    let marker = "grimoire-book";
+    for entry in fs::read_dir(repo)? {
+        let entry = entry?;
+        if entry.file_name() == marker {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fs::File::open(repo)?.sync_all()?;
+    fs::remove_file(repo.join(marker))?;
+    fs::remove_dir(repo)
 }
 
 /// Whether the book has a usable, claimed repository outside its work tree.
