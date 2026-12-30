@@ -975,3 +975,17 @@ fn a_merge_that_is_done_again_adds_the_same_scene_once() {
     let files: Vec<_> = theirs.map(|s| s["file"].as_str().unwrap()).collect();
     assert_eq!(files.len(), 1, "{files:#?}");
 }
+
+/// *Replace* a project with the one from a USB stick, and the power goes
+/// between the two moves: the old one is aside, the new one isn't there yet.
+#[test]
+fn a_replaced_project_is_there_whenever_the_power_goes() {
+    let l = Laptop::new("import-replace");
+    assert!(l.work(Some(("rename .wros-import-", 2))));
+    let look = l.look();
+    let there: Vec<_> = look["folders"].as_object().unwrap().keys().collect();
+    assert!(
+        there.iter().any(|name| *name == "Documents/The Lamp"),
+        "{there:?}"
+    );
+}
