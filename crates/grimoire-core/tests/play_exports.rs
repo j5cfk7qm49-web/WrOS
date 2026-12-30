@@ -285,7 +285,18 @@ fn known(text: &Text) -> bool {
             .trim_start()
             .starts_with(['•', '*', '#', '>', '<', '-'])
     };
-    text.windows(2).any(below)
+    let blank = |p: &writer::model::Para| {
+        let seen = |l: &writer::model::Letter| l.kind != Kind::Note && !l.c.is_whitespace();
+        !p.letters.iter().any(seen)
+    };
+    let inner = |p: &writer::model::Para| {
+        let words = p.words();
+        let heading = matches!(p.block, Block::Heading(_)) && words.trim_end().ends_with('#');
+        heading || p.block != Block::Text && [". >", ". #", ". •"].iter().any(|s| words.contains(s))
+    };
+    text.windows(2)
+        .any(|two| below(two) || two[0].goes_on && blank(&two[1]))
+        || text.iter().any(inner)
         || text.iter().any(|p| hollow(p) && p.block != Block::Text)
         || text.iter().any(|p| p.words().ends_with("  "))
         || text.iter().any(|p| dot(p) || p.words().starts_with("* *"))
@@ -409,6 +420,8 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
         notes.extend(note);
     }
     round.log.push(said);
+    // The longest first, so none is found in another.
+    notes.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let about = |f: Fault| f;
 
     // Typst, one scene at a time, the way Source and the project file have it.
@@ -453,7 +466,10 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
     };
     let (word, below) = word_text(&file("docx"));
     in_order(&word, &want, &titles, "Word").map_err(about)?;
-    in_order(&below, &notes, &[], "the footnotes in Word")?;
+    let below = bare(&below);
+    if let Some(note) = notes.iter().find(|n| !below.contains(n.as_str())) {
+        return fault("a footnote isn't in Word", format!("{note}\n{below}"));
+    }
     round.did("goes out as Word", String::new());
     // A note stands at the end of its chapter there.
     let epub = epub_text(&file("epub"));

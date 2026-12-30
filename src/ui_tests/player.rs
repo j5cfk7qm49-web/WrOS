@@ -418,6 +418,8 @@ struct Player<'a> {
     round: &'a mut Round,
     /// Whether it's saved after every step, or only now and then.
     careful: bool,
+    /// Whether the project file is kept up as well.
+    with_book: bool,
     /// The project that's put away.
     other: Book,
     /// The open scene's text since a word was replaced everywhere, or that was
@@ -1547,6 +1549,7 @@ impl Player<'_> {
         )?;
         // The app's paths are the long ones.
         self.book.root = here;
+        self.start_book();
         Ok(())
     }
 
@@ -1564,17 +1567,72 @@ impl Player<'_> {
         self.desk.ctrl('s');
         self.notes.push(words);
         self.desk.press(to('1'));
-        self.brain()
+        Ok(())
     }
 
-    /// Every note is in Brain, once.
+    /// Every note is in Brain, once, whatever project is open.
     fn brain(&mut self) -> Done {
         if self.notes.is_empty() {
             return Ok(());
         }
-        let missing: Vec<_> = self.notes.iter().filter(|_| false).collect();
-        if !missing.is_empty() {
-            return fault("a note isn't in Brain", format!("{missing:?}"));
+        let home = self.desk.root.join(".grimoire/desk-fixture");
+        let library = grimoire_brain::bounded_store::PagedBrain::open_library(
+            &home.join("library"),
+            &home.join("cache"),
+        );
+        let brain = library.unwrap().project().unwrap();
+        let mut found = Vec::new();
+        let mut left = brain.children(None);
+        while let Some(note) = left.pop() {
+            found.extend(brain.body(note));
+            left.extend(brain.children(Some(note)));
+        }
+        for note in &self.notes {
+            let n = found.iter().filter(|f| f.trim() == note.trim()).count();
+            if n != 1 {
+                return fault(
+                    "a note isn't once in Brain",
+                    format!("{note:?} is there {n} times:\n{found:#?}"),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// The project file takes in what's written, as when WrOS runs.
+    fn start_book(&mut self) {
+        if self.with_book {
+            let root = &self.desk.app.project.root;
+            self.desk.app.book_file = crate::book_file::BookFile::start(root);
+        }
+    }
+
+    /// The app is closed: every word of every scene is in the project file.
+    fn in_the_book(&mut self) -> Done {
+        let Some(book) = self.desk.app.book_file.take() else {
+            return Ok(());
+        };
+        if !book.finish(crate::book_file::WAIT) {
+            return fault("the project file doesn't close", "");
+        }
+        let store = grimoire_book::store::Store::open(&self.book.root).unwrap();
+        let mut there: BTreeMap<String, usize> = BTreeMap::new();
+        for word in store.book.working().words() {
+            *there.entry(word).or_default() += 1;
+        }
+        for row in self.book.shape.book.iter().filter(|r| r.scene) {
+            let raw = self.book.leaves[&row.id].scene.raw();
+            for word in raw.split_whitespace() {
+                match there.get_mut(word) {
+                    Some(n) if *n > 0 => *n -= 1,
+                    _ => {
+                        return fault(
+                            "a word isn't in the project file",
+                            format!("{word:?} of {}:\n{raw}\n{there:#?}", row.title),
+                        );
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -1583,15 +1641,17 @@ impl Player<'_> {
         if !self.desk.app.try_quit() {
             return fault("it can't be closed", self.desk.app.msg.clone());
         }
+        self.in_the_book()?;
         let first = std::mem::take(&mut self.desk.root);
         self.desk = Desk::open(self.book.root.clone(), WIDE, HIGH);
         isolate_desk_storage(&mut self.desk.app, &first);
         self.desk.root = first;
+        self.start_book();
         self.book.begin_again();
         self.replaced = None;
         // No clipboard of a computer holds it for the tests.
         self.clip.clear();
-        self.brain()
+        Ok(())
     }
 }
 
@@ -1681,6 +1741,11 @@ fn play(thread: usize, steps: &[(Step, u64)], round: &mut Round) {
     let root = small_book(&format!("player-{thread}"));
     let other = small_book(&format!("player-{thread}-other"));
     let careful = steps.first().is_some_and(|s| s.1 % 2 == 0);
+    let with_book = steps.first().is_some_and(|s| s.1 % 5 == 0);
+    if with_book {
+        crate::book_file::give(&root).unwrap();
+        crate::book_file::give(&other).unwrap();
+    }
     let mut player = Player {
         book: first_look(&root),
         desk: Desk::open(root, WIDE, HIGH),
@@ -1688,10 +1753,12 @@ fn play(thread: usize, steps: &[(Step, u64)], round: &mut Round) {
         words: Words::default(),
         round,
         careful,
+        with_book,
         other: first_look(&other),
         replaced: None,
         notes: Vec::new(),
     };
+    player.start_book();
     let mut done = Ok(());
     for &(step, seed) in steps {
         done = done.and_then(|()| player.act(step, &mut Dice(seed)));
@@ -1699,7 +1766,9 @@ fn play(thread: usize, steps: &[(Step, u64)], round: &mut Round) {
     let done = done
         .and_then(|()| player.save())
         .and_then(|()| player.reopen())
-        .and_then(|()| player.look(&mut Dice(1)));
+        .and_then(|()| player.look(&mut Dice(1)))
+        .and_then(|()| player.in_the_book())
+        .and_then(|()| player.brain());
     if let Err(fault) = done {
         player.round.fault = Some(fault);
     }
