@@ -106,6 +106,16 @@ fn history_is_forgotten_only_after_the_name_is_typed() {
 }
 
 #[test]
+fn forgetting_distinguishes_drive_versions_from_the_bin() {
+    let mut d = talkative("forget-drive-versions");
+    fs::write(d.app.project.root.join(".grimoire/sync.json"), "{}").unwrap();
+    d.app.open_forget();
+    d.draw();
+    assert!(d.shows_wrapped("Drive keeps deleted files in its bin for 30 days."));
+    assert!(d.shows_wrapped("Earlier versions can stay longer."));
+}
+
+#[test]
 fn the_trash_stays_if_the_writer_says_so() {
     let mut d = talkative("forget-keep");
     let root = d.app.project.root.clone();
