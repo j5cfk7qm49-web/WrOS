@@ -12,6 +12,12 @@ fn outline(d: &Desk) -> Vec<String> {
     d.app.visible.iter().filter_map(row).collect()
 }
 
+fn open_all(d: &mut Desk) {
+    let nodes = &mut d.app.project.nodes;
+    nodes.iter_mut().for_each(|n| n.expanded = true);
+    d.app.refresh_visible();
+}
+
 /// Select a row of the outline, the `n`th with that title.
 fn pick(d: &mut Desk, title: &str, n: usize) {
     d.app.focus = Focus::Tree;
@@ -59,9 +65,7 @@ fn a_scene_comes_back_to_its_chapter_wherever_that_is() {
     d.key(KeyCode::Char('r'));
     d.typed("Storm");
     d.key(KeyCode::Enter);
-    let nodes = &mut d.app.project.nodes;
-    nodes.iter_mut().for_each(|n| n.expanded = true);
-    d.app.refresh_visible();
+    open_all(&mut d);
     pick(&mut d, "Ferry", 0);
     d.key(KeyCode::Char('u'));
     assert_eq!(outline(&d), ["Part One", "Storm", "Lamp", "Ferry"]);
@@ -82,9 +86,7 @@ fn a_new_name_moves_nothing() {
     d.key(KeyCode::Char('n'));
     d.typed("Storm");
     d.key(KeyCode::Enter);
-    let nodes = &mut d.app.project.nodes;
-    nodes.iter_mut().for_each(|n| n.expanded = true);
-    d.app.refresh_visible();
+    open_all(&mut d);
     pick(&mut d, "Ferry", 0);
     d.key(KeyCode::Char('u'));
     let was = outline(&d);
@@ -183,9 +185,7 @@ fn a_scene_that_is_moved_beside_an_open_one_is_still_saved() {
     let words = "---\ntitle: \"Lamp\"\n---\n\nIt blew.\n";
     fs::write(next.join("01-Lamp.md"), words).unwrap();
     let mut w = Desk::open(root.clone(), 100, 40);
-    let nodes = &mut w.app.project.nodes;
-    nodes.iter_mut().for_each(|n| n.expanded = true);
-    w.app.refresh_visible();
+    open_all(&mut w);
     w.run(Action::EditSecondary(next.join("01-Lamp.md")));
     pick(&mut w, "Lamp", 0);
     w.key(KeyCode::Enter);
@@ -221,4 +221,25 @@ fn undoing_on_after_a_replacement_never_brings_it_back() {
     assert_eq!(shown(&d).trim_end(), "Then It burned.");
     d.ctrl('z');
     assert_eq!(shown(&d).trim_end(), "It burned.");
+}
+
+/// A scene is brought back from the Trash, that is undone, and it's brought
+/// back again. Now it stands outside every chapter.
+#[test]
+fn a_scene_that_is_brought_back_twice_is_in_its_chapter() {
+    let mut d = small("twice", &[("Lamp", "It burned."), ("Ferry", "It left.")]);
+    let home = d.root.join("manuscript/01-Part-One/01-Rain");
+    pick(&mut d, "Ferry", 0);
+    d.keys(&[KeyCode::Char('d'), KeyCode::Char('y')]);
+    open_all(&mut d);
+    pick(&mut d, "Ferry", 0);
+    d.key(KeyCode::Char('u'));
+    assert!(home.join("02-Ferry.md").is_file());
+    d.ctrl('z');
+    open_all(&mut d);
+    pick(&mut d, "Ferry", 0);
+    d.key(KeyCode::Char('u'));
+    let nodes = &d.app.project.nodes;
+    let ferry = nodes.iter().find(|n| n.title == "Ferry").unwrap();
+    assert_eq!(ferry.path, home.join("02-Ferry.md"));
 }

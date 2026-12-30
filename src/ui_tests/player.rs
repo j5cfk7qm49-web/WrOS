@@ -63,6 +63,8 @@ struct Book {
     /// What the outline can undo: before and after.
     undo: Vec<Change>,
     redo: Vec<Change>,
+    /// Put back in the Trash by Undo.
+    adrift: HashSet<usize>,
     /// The folders that something in the Trash was in, from the inside out.
     homes: BTreeMap<usize, Vec<(Row, PathBuf)>>,
     ids: usize,
@@ -444,7 +446,8 @@ impl Player<'_> {
         // What a comment in a comment is, or half of one, isn't said anywhere.
         let halves = |l: &str| l.matches("%%").count() % 2 == 1 || l.matches("%%").count() > 2;
         let lines = &self.desk.app.editor.lines;
-        if done.is_err() && detour() && lines.iter().any(|l| halves(l)) {
+        let sure = |f: &Fault| f.kind == "a comment isn't one";
+        if done.as_ref().is_err_and(|f| !sure(f)) && detour() && lines.iter().any(|l| halves(l)) {
             return Err(Fault {
                 kind: UNSURE.into(),
                 detail: String::new(),
@@ -997,7 +1000,8 @@ impl Player<'_> {
             .did(what, format!("{what} at {}, called {title}", from.title));
         self.pick(from.id)?;
         self.desk.key(KeyCode::Char(key));
-        if self.desk.app.msg.contains("has no chapters yet") {
+        let asks = matches!(self.desk.app.overlay, Overlay::Create { .. });
+        if !asks && self.desk.app.msg.contains("has no chapters yet") {
             return Ok(None);
         }
         if !matches!(self.desk.app.overlay, Overlay::Create { .. }) {
@@ -1147,6 +1151,11 @@ impl Player<'_> {
         if self.twin(&row, &before.trash) {
             return Ok(());
         }
+        // Where it was is forgotten when it's put back by Undo
+        // (`a_scene_that_is_brought_back_twice_is_in_its_chapter`).
+        if detour() && self.book.adrift.contains(&row.id) {
+            return Ok(());
+        }
         // A folder gets a number after its name when that is taken.
         let taken = |r: &Row| !r.scene && !row.scene && r.title == row.title;
         if before.book.iter().any(taken) {
@@ -1234,6 +1243,9 @@ impl Player<'_> {
         }
         self.desk.key(KeyCode::Char('y'));
         self.book.was_in(&before.book, i);
+        for r in &before.book[whole(&before.book, i)] {
+            self.book.adrift.remove(&r.id);
+        }
         let mut after = before.clone();
         let gone = pulled_out(&mut after.book, i);
         after.trash.extend(gone);
@@ -1285,6 +1297,9 @@ impl Player<'_> {
                         i = all.end;
                     }
                 }
+                let gone = to.trash.iter().map(|r| r.id);
+                let back_there = gone.filter(|id| now.book.iter().any(|r| r.id == *id));
+                self.book.adrift.extend(back_there);
                 self.settle_tree(to)?;
             }
             Change::Made => {}
@@ -1492,6 +1507,7 @@ impl Player<'_> {
         let (page, raw) = (seen(e), e.text());
         let mut want = was.clone();
         let sign = page[y].letters.get(k).cloned();
+        let sign = sign.filter(|l| l.kind == grimoire_core::clean::Kind::Footnote);
         want[y].letters.splice(k..k, sign);
         let shown = |t: &Text| -> Vec<String> { t.iter().map(|p| p.say()).collect() };
         let (mut want, now) = (shown(&want), shown(&page));
@@ -1499,7 +1515,8 @@ impl Player<'_> {
             want.pop();
         }
         let end = now.last().is_some_and(|l| l.ends_with(&words));
-        if now.len() <= want.len() || now[..want.len()] != want || !end {
+        let there = want[y] != was[y].say();
+        if !there || now.len() <= want.len() || now[..want.len()] != want || !end {
             return fault(
                 "a footnote changed something else",
                 format!("Before:\n{}After:\n{}{raw}\n", say(&was), say(&page)),
@@ -1522,6 +1539,8 @@ impl Player<'_> {
             self.words.next(dice).trim(),
             self.words.next(dice).trim()
         );
+        let editor = &self.desk.app.editor;
+        let odd = editor.lines[editor.cy].contains('%');
         let said = format!("types the comment {words:?} at line {y}, after {k} letters");
         self.round.did("types a comment", said);
         for c in format!("%%{words}%%").chars() {
@@ -1541,8 +1560,9 @@ impl Player<'_> {
             .letters
             .iter()
             .filter(|l| l.kind == grimoire_core::clean::Kind::Note);
-        let odd = now[y].words().contains('%') || was[y].words().contains('%');
-        if !odd && hidden.count() < words.chars().count() {
+        let raw = self.desk.app.editor.lines[self.desk.app.editor.cy].clone();
+        let open = raw.matches("%%").count() % 2 == 1;
+        if !odd && (open || hidden.count() < words.chars().count()) {
             return fault("a comment isn't one", say(&now));
         }
         if plain(&now) != plain(&want) {
@@ -1802,6 +1822,7 @@ fn first_look(root: &Path) -> Book {
         undo: Vec::new(),
         redo: Vec::new(),
         homes: BTreeMap::new(),
+        adrift: HashSet::new(),
         ids: 0,
     };
     for there in real(&p, Area::Manuscript) {
