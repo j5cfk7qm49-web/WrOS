@@ -98,3 +98,17 @@ fn two_spaces_at_the_end_of_a_paragraph_join_nothing_in_word() {
     let words = paragraphs(&exported(home.path(), scene, "docx"));
     assert!(words.iter().any(|w| w == "The end"), "{words:#?}");
 }
+
+/// A line in the middle goes out as Markdown between two `<div>` tags. Brought
+/// back in, the tags are words of the story.
+#[test]
+fn a_line_in_the_middle_comes_back_without_signs() {
+    let home = tempfile::tempdir().unwrap();
+    let file = exported(home.path(), "It rained.\n{.center} The end\n", "md");
+    let new = home.path().join("back");
+    import::make_book(&new, &import::read(&file).unwrap()).unwrap();
+    let project = Project::load(&new).unwrap();
+    let bodies: Vec<&str> = project.nodes.iter().map(|n| n.body.as_str()).collect();
+    assert!(bodies.iter().any(|b| b.contains("The end")));
+    assert!(!bodies.iter().any(|b| b.contains("<div")), "{bodies:#?}");
+}
