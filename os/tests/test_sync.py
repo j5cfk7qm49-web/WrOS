@@ -2328,16 +2328,20 @@ class Copies(unittest.TestCase):
         into.mkdir()
         away.mkdir()
 
+        saved = self.base / 'saved'
+
         def swap(op, source, target, *args, **kwargs):
-            into.rename(self.base / 'saved')
+            into.rename(saved)
             into.symlink_to(away)
-            Path(target).write_bytes(b'copy')
+            staged = Path(target)
+            staged.parent.mkdir(exist_ok=True)
+            staged.write_bytes(b'copy')
             return True
 
         with mock.patch.object(self.service, 'copy_rclone', swap):
-            with contextlib.suppress(module.CopyTrouble, ValueError, OSError):
-                self.service.copy_get('projects/a/red/x', str(into / 'x'))
+            self.service.copy_get('projects/a/red/x', str(into / 'x'))
         self.assertFalse((away / 'x').exists())
+        self.assertEqual((saved / 'x').read_bytes(), b'copy')
 
     def test_r4_forget_removes_interrupted_uploads(self):
         self.put()
