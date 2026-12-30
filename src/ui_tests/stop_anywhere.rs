@@ -366,7 +366,7 @@ fn setup(work: &str) {
             d.ctrl('s');
         }
         "export" => export(&mut d, true),
-        "brain-restore" | "notes-back" | "drive" => small_commonplace(),
+        "brain-restore" | "brain-recover" | "notes-back" | "drive" => small_commonplace(),
         "import" => put(
             base().join("Draft.md"),
             "# Draft\n\n## One\n\ndraft911 begins912\n\n***\n\nthen913 more914\n\n## Two\n\nand915 ends916\n",
@@ -431,6 +431,24 @@ fn setup(work: &str) {
             small_project(&documents().join("Another"));
             crate::books::remember(&state_file, &documents().join("Another"));
         }
+        "brain-recover" => {
+            // A note that was deleted, and a folder with the notes of before.
+            let again = documents().join("Notes again");
+            let bundle = base().join("bundle");
+            crate::wros_cli_bundle::export_bundle_from(&library().path, &bundle).unwrap();
+            crate::wros_cli_bundle::restore_bundle_with_live(
+                &bundle,
+                &again,
+                &library().path,
+                false,
+            )
+            .unwrap();
+            let mut store = brain(&library().path);
+            let rows = store.children(None, 0, 9).unwrap();
+            let note = rows.iter().find(|r| r.body.contains("note801")).unwrap();
+            store.delete_note(note.id).unwrap();
+            fs::write(base().join("note"), note.id.external_id()).unwrap();
+        }
         "brain-restore" => {
             crate::wros_cli_bundle::export_bundle_from(&library().path, &base().join("bundle"))
                 .unwrap();
@@ -482,6 +500,17 @@ fn work(work: &str) {
         );
         match done {
             Ok(_) => mark("said/restored"),
+            Err(e) => mark(&format!("said/{}", format!("{e:#}").replace('/', "_"))),
+        }
+        end();
+    }
+    if work == "brain-recover" {
+        begin();
+        let note = fs::read_to_string(base().join("note")).unwrap();
+        let from = documents().join("Notes again").display().to_string();
+        let args = ["outline".into(), "recover".into(), from, note];
+        match crate::wros_cli::command(args.into_iter()) {
+            Ok(()) => mark("said/recovered"),
             Err(e) => mark(&format!("said/{}", format!("{e:#}").replace('/', "_"))),
         }
         end();
@@ -659,10 +688,17 @@ fn notes(at: &Path) -> Value {
         Ok(store) => store,
         Err(e) => return json!({ "error": e.to_string() }),
     };
-    match store.children(None, 0, 200) {
-        Ok(rows) => json!({ "notes": rows.into_iter().map(|r| r.body).collect::<Vec<_>>() }),
-        Err(e) => json!({ "error": e.to_string() }),
+    let (mut all, mut under) = (Vec::new(), vec![None]);
+    while let Some(parent) = under.pop() {
+        match store.children(parent, 0, 200) {
+            Ok(rows) => {
+                under.extend(rows.iter().map(|r| Some(r.id)));
+                all.extend(rows.into_iter().map(|r| r.body));
+            }
+            Err(e) => return json!({ "error": e.to_string() }),
+        }
     }
+    json!({ "notes": all })
 }
 
 /// Start WrOS again, and write down what is there.

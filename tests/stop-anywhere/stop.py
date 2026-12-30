@@ -169,7 +169,8 @@ class Slot:
     def image(self):
         """The laptop as it was, on a disk that has all of it."""
         with (self.top / "kept.img").open("wb") as f:
-            f.truncate(64 << 20)
+            # WrOS wants half a gigabyte free before it fetches a copy.
+            f.truncate(1200 << 20)
         subprocess.run(["mkfs.ext4", "-q", str(self.top / "kept.img")], check=True)
         self.lend("kept.img")
         subprocess.run(["cp", "-a", f"{self.kept}/.", str(self.base)], check=True)
