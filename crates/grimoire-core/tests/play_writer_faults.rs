@@ -68,3 +68,21 @@ fn a_heading_is_made_before_its_words() {
     write(&mut e, "The storm");
     assert_eq!(shown(&e), [heading("The storm")]);
 }
+
+/// Select the words of a heading and type others, or take them out one by one
+/// first. The signs show, the new words stand before them, and it's no heading.
+#[test]
+fn a_heading_can_be_written_again() {
+    let mut e = page("# Storm");
+    choose(&mut e, (0, 0), (0, 5));
+    write(&mut e, "Rain");
+    assert_eq!(shown(&e), [heading("Rain")]);
+
+    let mut e = page("# Storm");
+    go(&mut e, 0, 5);
+    for _ in 0..5 {
+        e.backspace();
+    }
+    write(&mut e, "Rain");
+    assert_eq!(shown(&e), [heading("Rain")]);
+}
