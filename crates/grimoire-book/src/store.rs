@@ -146,8 +146,44 @@ pub struct Store {
 
 struct Storage {
     path: PathBuf,
-    _directory: File,
     _lock: Alone,
+    #[cfg(target_os = "linux")]
+    _local: LocalWriter,
+    _directory: File,
+}
+
+#[cfg(target_os = "linux")]
+struct LocalWriter((u64, u64));
+
+#[cfg(target_os = "linux")]
+static LOCAL_WRITERS: std::sync::Mutex<BTreeSet<(u64, u64)>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+#[cfg(target_os = "linux")]
+impl LocalWriter {
+    fn hold(directory: &File) -> Result<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let meta = directory.metadata()?;
+        let id = (meta.dev(), meta.ino());
+        let mut active = LOCAL_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !active.insert(id) {
+            return Err(Busy.into());
+        }
+        Ok(Self(id))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LocalWriter {
+    fn drop(&mut self) {
+        LOCAL_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
 }
 
 /// Is there a book file in this project? One that can't be looked at just now
@@ -1085,6 +1121,10 @@ fn try_storage_lock(file: &File) -> std::result::Result<(), fs::TryLockError> {
 fn lock(root: &Path) -> Result<Storage> {
     let (directory, path) = create_project_folder(root, Path::new(DIR))
         .context("Opening the project's storage folder")?;
+    // A drive that cannot lock a file still needs to keep an old worker
+    // and its replacement from writing in the same process.
+    #[cfg(target_os = "linux")]
+    let local = LocalWriter::hold(&directory)?;
     let file = grimoire_core::book_copy::open_project_lock(&path.join("lock"))?;
     match try_storage_lock(&file) {
         Err(fs::TryLockError::WouldBlock) => Err(Busy.into()),
@@ -1093,6 +1133,8 @@ fn lock(root: &Path) -> Result<Storage> {
             path,
             _directory: directory,
             _lock: Alone(file),
+            #[cfg(target_os = "linux")]
+            _local: local,
         }),
     }
 }
