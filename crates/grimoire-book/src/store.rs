@@ -1069,11 +1069,24 @@ fn set_aside(path: &Path) -> Result<()> {
     bail!("too many changed copies of {}", path.display())
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static UNLOCKED_DRIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn try_storage_lock(file: &File) -> std::result::Result<(), fs::TryLockError> {
+    #[cfg(all(test, target_os = "linux"))]
+    if UNLOCKED_DRIVE.get() {
+        return Err(fs::TryLockError::Error(ErrorKind::Unsupported.into()));
+    }
+    file.try_lock()
+}
+
 fn lock(root: &Path) -> Result<Storage> {
     let (directory, path) = create_project_folder(root, Path::new(DIR))
         .context("Opening the project's storage folder")?;
     let file = grimoire_core::book_copy::open_project_lock(&path.join("lock"))?;
-    match file.try_lock() {
+    match try_storage_lock(&file) {
         Err(fs::TryLockError::WouldBlock) => Err(Busy.into()),
         // A drive without locks has one writer, or has to do without.
         _ => Ok(Storage {

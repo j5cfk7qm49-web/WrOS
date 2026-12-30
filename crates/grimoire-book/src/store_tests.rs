@@ -34,6 +34,22 @@ fn guarded(path: &Path, text: Option<&str>) -> Result<()> {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn an_unlocked_drive_still_allows_only_one_local_book_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    UNLOCKED_DRIVE.set(true);
+    let first = Store::create(&root).unwrap();
+    let duplicate = Store::open(&root);
+    drop(first);
+    let busy = matches!(duplicate, Err(e) if e.is::<Busy>());
+    let next = Store::open(&root);
+    UNLOCKED_DRIVE.set(false);
+    assert!(busy);
+    assert!(next.is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn r6_book_reads_do_not_wait_for_pipes() {
     use std::os::unix::fs::FileTypeExt as _;
     use std::sync::mpsc;
