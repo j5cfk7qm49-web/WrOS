@@ -1,6 +1,7 @@
 //! What the random writer found on the page (`play_writer.rs`), each in its
 //! fewest steps. Every test here fails until its fault is fixed. Then the
 //! detour round it in `writer/page.rs` can go: look for the test's name.
+#![cfg(test)]
 
 use grimoire_core::clean::Block;
 use grimoire_core::editor::Editor;

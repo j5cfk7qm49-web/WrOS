@@ -754,8 +754,8 @@ impl Edit {
     pub fn copy(text: &Text, from: Place, to: Place) -> Text {
         let ((y0, k0), (y1, k1)) = (from, to);
         let mut out = Vec::new();
-        for y in y0..=y1 {
-            let mut p = text[y].clone();
+        for (y, p) in text.iter().enumerate().take(y1 + 1).skip(y0) {
+            let mut p = p.clone();
             if y == y1 && k1 == 0 {
                 // It ends before the first letter of a line, and that line
                 // isn't in it.
@@ -808,8 +808,7 @@ impl Edit {
     /// more if all have it. `false` if there is nothing to change.
     pub fn look(&mut self, from: Place, to: Place, which: usize) -> bool {
         let mut found = Vec::new();
-        for y in from.0..=to.0 {
-            let p = &self.text[y];
+        for (y, p) in self.text.iter().enumerate().take(to.0 + 1).skip(from.0) {
             let mut a = if y == from.0 { from.1 } else { 0 };
             let mut b = if y == to.0 { to.1 } else { p.letters.len() };
             let space = |k: usize| p.letters[k].c.is_whitespace();

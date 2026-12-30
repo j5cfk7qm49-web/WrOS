@@ -4,6 +4,8 @@
 //! and where it was put. `crates/grimoire-core/tests/play_writer.rs` plays the
 //! page alone, much faster. How to play more of it is in `writer/hunt.rs`.
 
+#[path = "../../crates/grimoire-core/tests/writer/scenes.rs"]
+mod scenes;
 #[path = "../../crates/grimoire-core/tests/writer/mod.rs"]
 mod writer;
 

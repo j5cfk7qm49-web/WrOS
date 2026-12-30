@@ -1,6 +1,7 @@
 //! Projects that a writer filled in random order go out as Word, EPUB,
 //! Markdown and Typst. Every word has to be in each of them, in order, and
 //! still there when Word and Markdown are brought back in as a new project.
+#![cfg(test)]
 
 #[path = "writer/alone.rs"]
 mod alone;

@@ -230,7 +230,7 @@ type Done = Result<(), Fault>;
 
 impl<H: Hands> Page<'_, H> {
     /// Somewhere between two letters.
-    fn somewhere(&self, dice: &mut Dice) -> Option<Place> {
+    pub fn somewhere(&self, dice: &mut Dice) -> Option<Place> {
         let text = &self.scene.now;
         let y = (0..9)
             .map(|_| dice.below(text.len()))
@@ -258,7 +258,7 @@ impl<H: Hands> Page<'_, H> {
     }
 
     /// Go there, by the keys or with a click.
-    fn go(&mut self, to: Place, dice: &mut Dice) -> Done {
+    pub fn go(&mut self, to: Place, dice: &mut Dice) -> Done {
         if dice.often(25) {
             self.hands.press(Press::Top);
             for _ in 0..to.0 {
@@ -308,7 +308,7 @@ impl<H: Hands> Page<'_, H> {
     }
 
     /// Select that, unless it's on the way to something known.
-    fn select(
+    pub fn select(
         &mut self,
         a: Place,
         b: Place,
@@ -378,7 +378,7 @@ impl<H: Hands> Page<'_, H> {
         Ok(Some((a, b)))
     }
 
-    fn edit(&self, at: Place) -> Edit {
+    pub fn edit(&self, at: Place) -> Edit {
         Edit::new(&self.scene.now, at)
     }
 
@@ -530,7 +530,7 @@ impl<H: Hands> Page<'_, H> {
                     if !gone {
                         // It's only selected now.
                         let (y, k) = self.here();
-                        let k = if back { k - 1 } else { k - 1 };
+                        let k = k - 1;
                         want = self.edit((y, k));
                         want.cut((y, k), (y, k + 1));
                         self.hands.press(key);
@@ -740,7 +740,7 @@ impl<H: Hands> Page<'_, H> {
     }
 
     /// Cut or copy what's selected.
-    fn take(&mut self, a: Place, b: Place, cuts: bool) -> Done {
+    pub fn take(&mut self, a: Place, b: Place, cuts: bool) -> Done {
         // What comes after it would get the sign of the line it stops
         // before (`what_is_copied_stops_before_the_next_heading`).
         let next = &self.scene.now[b.0];
@@ -786,7 +786,7 @@ impl<H: Hands> Page<'_, H> {
     }
 
     /// Paste what was cut or copied last.
-    fn put(&mut self, at: &str, want: &mut Edit) -> Done {
+    pub fn put(&mut self, at: &str, want: &mut Edit) -> Done {
         // A heading, a quotation or an item brings its signs along as
         // words (`a_heading_that_is_pasted_alone_is_one`).
         let first = &self.clip[0];
@@ -807,55 +807,6 @@ impl<H: Hands> Page<'_, H> {
         self.round.did("pastes what was cut or copied", said);
         self.hands.press(Press::Paste);
         self.settle(want.clone())
-    }
-
-    /// The cursor goes somewhere, and stays there.
-    pub fn stand_somewhere(&mut self, dice: &mut Dice) -> Result<Option<Place>, Fault> {
-        let Some(at) = self.somewhere(dice) else {
-            return Ok(None);
-        };
-        self.go(at, dice)?;
-        Ok(Some(at))
-    }
-
-    /// Everything after the cursor's place is cut, for a scene of its own.
-    pub fn cut_rest(&mut self, dice: &mut Dice) -> Result<bool, Fault> {
-        let Some(a) = self.somewhere(dice) else {
-            return Ok(false);
-        };
-        self.cut_from(a, dice)
-    }
-
-    pub fn cut_all(&mut self, dice: &mut Dice) -> Result<bool, Fault> {
-        self.cut_from((0, 0), dice)
-    }
-
-    fn cut_from(&mut self, a: Place, dice: &mut Dice) -> Result<bool, Fault> {
-        let last = self.scene.now.len() - 1;
-        let end = (last, self.scene.now[last].letters.len());
-        if a == end {
-            return Ok(false);
-        }
-        let Some((a, b)) = self.select(a, end, dice)? else {
-            return Ok(false);
-        };
-        let was = self.scene.now.clone();
-        self.take(a, b, true)?;
-        Ok(self.scene.now != was)
-    }
-
-    /// What was cut goes after everything that's here.
-    pub fn paste_at_the_end(&mut self, dice: &mut Dice) -> Result<bool, Fault> {
-        let last = self.scene.now.len() - 1;
-        let end = (last, self.scene.now[last].letters.len());
-        if self.clip.is_empty() {
-            return Ok(false);
-        }
-        self.go(end, dice)?;
-        let mut want = self.edit(end);
-        let was = self.scene.now.clone();
-        self.put(" after everything", &mut want)?;
-        Ok(self.scene.now != was)
     }
 
     /// One Ctrl-Z or Ctrl-Y: a state that was there before, or nothing.

@@ -1,5 +1,6 @@
 //! The page alone, played by a writer who does everything in random order.
 //! It's the quick half of `src/ui_tests/player.rs`, which plays the whole desk.
+#![cfg(test)]
 
 #[path = "writer/alone.rs"]
 mod alone;

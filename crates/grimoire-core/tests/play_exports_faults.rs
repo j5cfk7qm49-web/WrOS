@@ -1,5 +1,6 @@
 //! What the random projects of `play_exports.rs` found, each in its fewest
 //! steps. Every test here fails until its fault is fixed.
+#![cfg(test)]
 
 use grimoire_core::clean::{Block, Side};
 use grimoire_core::editor::Editor;
