@@ -96,3 +96,17 @@ fn what_is_cut_leaves_no_signs_behind() {
     e.delete_selection();
     assert_eq!(shown(&e), [text("It"), text("It stopped.")]);
 }
+
+/// Copy the first word of a heading, an item or a quotation, and paste it in
+/// the middle of a sentence. Its sign comes along and stands there as words.
+#[test]
+fn a_word_from_a_heading_is_pasted_as_a_word() {
+    for line in ["# Storm warning", "1. Storm warning", "> Storm warning"] {
+        let mut e = page(&format!("{line}\nThe  came."));
+        choose(&mut e, (0, 0), (0, 5));
+        let clip = e.selected_text().unwrap();
+        go(&mut e, 1, 4);
+        e.insert_str(&clip);
+        assert_eq!(shown(&e)[1], text("The Storm came."), "{line}");
+    }
+}
