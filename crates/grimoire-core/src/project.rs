@@ -1656,6 +1656,9 @@ impl Project {
         }
         let mut on_disk = std::collections::BTreeSet::new();
         for area in Area::ordered(&self.meta) {
+            if area == Area::Trash && checked_trash(&self.root).is_err() {
+                continue;
+            }
             let path = area.path(&self.root);
             if area == Area::Format {
                 if path.is_file() {
@@ -3113,7 +3116,7 @@ fn is_safe_rel_path(path: &Path) -> bool {
     has_part
 }
 
-fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
+pub(crate) fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
     check_ancestors(root, dir, label, false)
 }
 
@@ -3949,6 +3952,10 @@ pub(crate) fn apply_moves_in_turn(
     turn: &OutlineTurn,
 ) -> Result<Option<String>> {
     for (from, to) in renames {
+        for path in [from, to] {
+            let parent = path.parent().context("the outline item has no folder")?;
+            reject_linked_ancestors(root, parent, "outline")?;
+        }
         if !from.exists() {
             anyhow::bail!(
                 "{} isn't there any more",
@@ -5555,6 +5562,10 @@ mod tests {
         ));
         let mode = fs::metadata(&file).unwrap().permissions();
         fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&file).is_ok() {
+            fs::set_permissions(&file, mode).unwrap();
+            return;
+        }
         let mut next = Project::load(root).unwrap();
         let i = scene(&next);
         assert!(next.nodes[i].read_only);

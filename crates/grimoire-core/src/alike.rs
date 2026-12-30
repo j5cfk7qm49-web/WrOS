@@ -41,10 +41,10 @@ fn shared(a: &str, b: &str) -> usize {
             0
         };
     }
-    let percent = |every: u64| {
-        let there: HashSet<u64> = places(&long, every).collect();
+    let percent = |from: &[char], to: &[char], every| {
+        let there: HashSet<u64> = places(to, every).collect();
         let (mut all, mut both) = (0, 0);
-        for place in places(&short, every) {
+        for place in places(from, every) {
             all += 1;
             both += usize::from(there.contains(&place));
         }
@@ -52,8 +52,18 @@ fn shared(a: &str, b: &str) -> usize {
     };
     // A text that says one thing over and over can have none of the places
     // that are picked. Then all of them are looked at.
-    let some = percent((short.len() / LOOKS).max(1) as u64);
-    some.or_else(|| percent(1)).unwrap_or(0)
+    let every = (short.len() / LOOKS).max(1) as u64;
+    let read = |from: &[char], to: &[char]| {
+        percent(from, to, every)
+            .or_else(|| percent(from, to, 1))
+            .unwrap_or(0)
+    };
+    let seen = read(&short, &long);
+    if short.len() == long.len() {
+        seen.min(read(&long, &short))
+    } else {
+        seen
+    }
 }
 
 /// The runs of letters in `text`, each as a number, and of a long text only

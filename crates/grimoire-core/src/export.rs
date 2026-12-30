@@ -1574,12 +1574,8 @@ fn side_alone(line: &str) -> bool {
 /// and the next one too where a backslash ends it.
 fn paragraph(text: &str) -> (&str, &str) {
     let line = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
-    let goes_on = |line: &str| {
-        let slashes = line.bytes().rev().take_while(|&b| b == b'\\').count();
-        slashes % 2 == 1 && slashes < line.len()
-    };
     let (mut start, mut end) = (0, line(0));
-    while goes_on(text[start..end].trim()) {
+    while crate::clean::goes_on(text[start..end].trim(), start > 0) {
         let next = line((end + 1).min(text.len()));
         if end == text.len() || text[end + 1..next].trim().is_empty() {
             // Nothing comes after it, so it says nothing.

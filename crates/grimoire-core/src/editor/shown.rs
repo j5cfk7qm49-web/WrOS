@@ -455,7 +455,10 @@ impl Editor {
         let here = (self.cy, self.cx);
         self.measure_range(here, here, "\n", Origin::Typing);
         let look = self.look();
-        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
+        let (one, mut two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
+        if line.goes_on && two.is_empty() {
+            two.push('\\');
+        }
         // A sign at the start of a line means something, and here it's a word.
         let two = if At::for_block(Block::Text).kind(&two).1 > 0 || two.starts_with('{') {
             format!("\\{two}")
@@ -609,6 +612,9 @@ impl Editor {
                 line.side.sign().to_string()
             };
             let mut now = clean::join(&left, &end.line, a, b);
+            if Line::read(last, b).goes_on && !Line::read(&now.line, a).goes_on {
+                now.line.push('\\');
+            }
             let y = if keeps { from.0 } else { to.0 };
             let same = Line::read(&now.line, self.at(y)).look_at(now.x);
             now.look = kept.look.or(now.look).filter(|look| *look != same);
@@ -740,7 +746,10 @@ impl Editor {
                         first = Line::read(&line, at).place(self.face(y).slot(from.1));
                     }
                 }
-                let form = if y == from.0 && self.face(y).slot(from.1) > 0 {
+                let inside = y == from.0
+                    && (self.face(y).slot(from.1) > 0
+                        || self.clean && from.0 == to.0 && !whole_rows);
+                let form = if inside {
                     line = clean::split(&line, first, at).1;
                     Form::Keep(Block::Text, y)
                 } else {

@@ -106,7 +106,23 @@ struct Entry<'a> {
     at: Range<usize>,
 }
 
-impl Entry<'_> {
+impl<'a> Entry<'a> {
+    /// Whether each continuation line begins inside a quoted scalar.
+    fn under_with_quotes(&self) -> impl Iterator<Item = (&'a str, bool)> + use<'a> {
+        let mut quote = self
+            .value
+            .chars()
+            .next()
+            .filter(|c| matches!(*c, '"' | '\'') && quote_end(self.value).is_none());
+        self.under.split_inclusive('\n').map(move |line| {
+            let inside = quote.is_some();
+            if quote.is_some_and(|q| quote_close(line, q).is_some()) {
+                quote = None;
+            }
+            (line, inside)
+        })
+    }
+
     /// Comments interleaved with a value belong to the writer. A hash at
     /// the content indentation of a block scalar is instead part of its text.
     fn comments(&self) -> String {
@@ -125,9 +141,11 @@ impl Entry<'_> {
                 .unwrap_or(1)
                 .max(1)
         });
-        self.under
-            .split_inclusive('\n')
-            .filter(|l| l.trim_start().starts_with('#') && block.is_none_or(|b| indent(l) < b))
+        self.under_with_quotes()
+            .filter(|(l, quoted)| {
+                !*quoted && l.trim_start().starts_with('#') && block.is_none_or(|b| indent(l) < b)
+            })
+            .map(|(line, _)| line)
             .collect()
     }
 }
@@ -273,10 +291,10 @@ fn commas(text: &str) -> Vec<&str> {
 /// The lines under a key that say something: no blank ones, no remarks.
 fn lines_under<'a>(entry: &Entry<'a>) -> impl Iterator<Item = &'a str> + use<'a> {
     entry
-        .under
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .under_with_quotes()
+        .map(|(line, quoted)| (line.trim(), quoted))
+        .filter(|(line, quoted)| !line.is_empty() && (*quoted || !line.starts_with('#')))
+        .map(|(line, _)| line)
 }
 
 fn items_under<'a>(entry: &Entry<'a>) -> impl Iterator<Item = String> + use<'a> {
@@ -528,8 +546,12 @@ pub(crate) fn quoted(value: &str) -> String {
 /// Where the quoted text at the start of `s` ends: just after the quote that
 /// closes it.
 fn quote_end(s: &str) -> Option<usize> {
+    let quote = s.chars().next().filter(|c| matches!(*c, '"' | '\''))?;
+    quote_close(&s[1..], quote).map(|end| end + 1)
+}
+
+fn quote_close(s: &str, quote: char) -> Option<usize> {
     let mut letters = s.char_indices().peekable();
-    let (_, quote) = letters.next().filter(|(_, c)| matches!(c, '"' | '\''))?;
     while let Some((i, c)) = letters.next() {
         if c == '\\' && quote == '"' {
             letters.next();

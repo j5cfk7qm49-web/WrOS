@@ -448,12 +448,13 @@ fn archive_origin(root: &Path) -> Result<String> {
 }
 
 const SOURCES: &str = ".grimoire/copy-sources";
+const SOURCE_LIMIT: u64 = 65_536;
 
 fn sources(root: &Path) -> Result<String> {
     let path = root.join(SOURCES);
     match path.symlink_metadata() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        Ok(m) if m.is_file() && m.len() < 65536 => {
+        Ok(m) if m.is_file() && m.len() < SOURCE_LIMIT => {
             let lines = fs::read_to_string(path)?;
             if lines.lines().all(|s| {
                 s.strip_prefix("Grimoire source 1 ").is_some_and(|hash| {
@@ -796,6 +797,10 @@ pub fn move_to(root: &Path, home: &Path) -> Result<PathBuf> {
             earlier.push('\n');
         }
         earlier.push_str(&format!("{origin}\n"));
+        anyhow::ensure!(
+            (earlier.len() as u64) < SOURCE_LIMIT,
+            "The record of copies is full."
+        );
         crate::atomic::write_private(&here.join(SOURCES), earlier.as_bytes())?;
     }
     publish_project(&here, &home_real, &name).map_err(|e| {

@@ -366,6 +366,7 @@ pub fn move_to(root: &Path, path: &Path, spot: &Spot) -> Result<Moved> {
         bail!("it can't go there");
     }
     let turn = outline_lock(root)?;
+    crate::project::reject_linked_ancestors(root, dir, "outline")?;
     let here = tree_entries(dir);
     let place_of = |other: &Path| {
         let mut others = here.iter().filter(|p| *p != path);
@@ -520,6 +521,7 @@ fn place(
     at: usize,
     turn: &OutlineTurn,
 ) -> Result<Moved> {
+    crate::project::reject_linked_ancestors(root, dir, "outline")?;
     let mut order: Vec<Item> = tree_entries(dir)
         .into_iter()
         .map(|path| Item {

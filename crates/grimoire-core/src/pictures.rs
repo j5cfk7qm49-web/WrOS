@@ -223,19 +223,44 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
     let mut stream = Decompress::new(true);
     let mut block = [0; 8192];
     let mut picture = false;
+    let mut pixels = false;
+    let mut palette = false;
+    let indexed = bytes[25] == 3;
     loop {
         let len = u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?);
         let name = bytes.get(at + 4..at + 8)?;
         // The length, the name, what is in it, and four bytes to check it by.
         let next = at.checked_add(12)?.checked_add(len as usize)?;
-        if next > bytes.len() {
+        let checksum = next - 4;
+        let part = bytes.get(at + 4..checksum)?;
+        let want = u32::from_be_bytes(bytes.get(checksum..next)?.try_into().ok()?);
+        let mut crc = flate2::Crc::new();
+        crc.update(part);
+        if crc.sum() != want {
             return None;
         }
+        if name == b"PLTE" {
+            let colours = len / 3;
+            if pixels
+                || palette
+                || colours == 0
+                || colours > 256
+                || !len.is_multiple_of(3)
+                || indexed && colours > 1 << bytes[24]
+            {
+                return None;
+            }
+            palette = true;
+        }
         if name == b"IEND" {
-            return Some(picture);
+            return Some(picture && len == 0);
         }
         if name == b"IDAT" {
-            let mut input = &bytes[at + 8..next - 4];
+            if indexed && !palette {
+                return None;
+            }
+            pixels = true;
+            let mut input = &part[4..];
             if picture && !input.is_empty() {
                 return None;
             }

@@ -60,9 +60,12 @@ pub fn step_aside(root: &Path, path: &Path) -> Result<Option<PathBuf>> {
             1 => String::new(),
             n => format!(", {n}"),
         };
-        let aside = path.with_file_name(format!("{stem} (changed {day}{more}).{ext}"));
-        match crate::atomic::publish_new(path, &aside) {
-            Ok(()) => return Ok(Some(aside)),
+        let end = format!(" (changed {day}{more}).{ext}");
+        match crate::names::with_affixes("", &stem, &end, |name| {
+            let aside = path.with_file_name(name);
+            crate::atomic::publish_new(path, &aside).map(|()| aside)
+        }) {
+            Ok(aside) => return Ok(Some(aside)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 1000 => tries += 1,
             Err(e) => {
                 return Err(e).with_context(|| {

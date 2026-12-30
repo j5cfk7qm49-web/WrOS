@@ -144,9 +144,13 @@ fn unit(text: &str, last: Option<&std::collections::HashMap<usize, usize>>) -> u
         }
         return at;
     }
-    let mut at = first;
-    while at < text.len() && breaks_on(&text[..at]) && !text[at + 1..].starts_with('\n') {
-        at = line_at(at + 1);
+    let (mut start, mut at) = (0, first);
+    while at < text.len()
+        && clean::goes_on(&text[start..at], start > 0)
+        && !text[at + 1..].starts_with('\n')
+    {
+        start = at + 1;
+        at = line_at(start);
     }
     at
 }
@@ -159,13 +163,6 @@ fn fence(line: &str) -> usize {
     } else {
         0
     }
-}
-
-/// Does the text end in a backslash of its own: a new line in the same
-/// paragraph?
-fn breaks_on(text: &str) -> bool {
-    let slashes = text.bytes().rev().take_while(|&b| b == b'\\').count();
-    slashes % 2 == 1 && slashes < text.len()
 }
 
 /// One paragraph of working text as Typst, if it comes back as it was.

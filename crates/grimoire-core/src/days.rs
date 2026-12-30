@@ -74,8 +74,9 @@ pub fn record(root: &Path, day: Day) -> Result<()> {
         Err(e) => return Err(e.into()),
     };
     let mut lines: Vec<&[u8]> = before
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.is_empty() && day_on(l).is_none_or(|d| d.date != day.date))
+        .split_inclusive(|&b| b == b'\n')
+        .map(|l| l.strip_suffix(b"\n").unwrap_or(l))
+        .filter(|l| day_on(l).is_none_or(|d| d.date != day.date))
         .collect();
     let after = lines
         .iter()

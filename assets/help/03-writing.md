@@ -20,7 +20,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - Hold `Shift` with the arrows, `Home`, `End`, `PgUp` or `PgDn` to select as you go.
 - Typing over a selection replaces it. `Backspace` or `Delete` removes it.
 - `Esc` lets go of a selection. With nothing selected, `Esc` opens the menu.
-- `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo. A space pasted after words in italics leaves them in italics.
+- `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo. A space pasted after words in italics leaves them in italics. With formatting shown, selecting just the words in a heading, list item or quotation leaves its paragraph sign in place.
 - `Ctrl-A` selects the whole scene (*Select the whole scene* in `Ctrl-K`).
 
 ## Italics and bold
@@ -47,7 +47,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
   `24. December` stays as written unless 24 is the next item. To keep it as text there too, type
   `24\. December` with the signs showing. You can take out or add an item and WrOS counts the others again.
 - **In the middle** and **On the right** set where the lines stand.
-- **New line in the paragraph** (`Shift-Enter`) goes on in a new line without starting a new paragraph. The text console can't tell `Shift-Enter` from `Enter`, so use the menu there.
+- **New line in the paragraph** (`Shift-Enter`) goes on in a new line without starting a new paragraph. You can add an empty line between lines of the same paragraph. The text console can't tell `Shift-Enter` from `Enter`, so use the menu there.
 
 ## Pictures
 
