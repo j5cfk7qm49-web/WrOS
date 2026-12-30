@@ -209,18 +209,19 @@ int main(int argc, char **argv) {
         }
         size_t len = strlen(folder);
         if (c && on && (!strncmp(paths[0], folder, len) || !strncmp(paths[1], folder, len))) {
-            if (!part || (!strncmp(c->name, only, strlen(only)) && (strstr(paths[0], part) || strstr(paths[1], part)))) n++;
-            else goto on;
             if (c->nr == SYS_openat) room = (r.rdx & O_CREAT) && missing(paths[0]);
             const char *did = "";
             if (c->nr == SYS_renameat2 && r.r8 && (plain || nfs || (exfat && r.r8 != 1))) t->fail = EINVAL;
             const char *name = c->nr == SYS_renameat2 && r.r8 & 2 ? "swap" : c->name;
             if ((plain || exfat) && (c->nr == SYS_link || c->nr == SYS_linkat)) t->fail = EPERM;
+            int counts = !part || (!strncmp(c->name, only, strlen(only))
+                                   && (strstr(paths[0], part) || strstr(paths[1], part)));
+            n += counts;
             int end = 0;
-            if (n == at && !strcmp(how, "kill")) {
+            if (counts && n == at && !strcmp(how, "kill")) {
                 did = "killed";
                 end = 1;
-            } else if (n == at && !strcmp(how, "torn")) {
+            } else if (counts && n == at && !strcmp(how, "torn")) {
                 did = "torn";
                 if ((c->nr == SYS_write || c->nr == SYS_pwrite64) && r.rdx > 1) {
                     r.rdx /= 2;
@@ -232,7 +233,7 @@ int main(int argc, char **argv) {
                     did = "full";
                     t->fail = ENOSPC;
                 }
-            } else if (n == at && atoi(how) > 0) {
+            } else if (counts && n == at && atoi(how) > 0) {
                 did = "failed";
                 t->fail = atoi(how);
             }
@@ -247,7 +248,6 @@ int main(int argc, char **argv) {
                 break;
             }
         }
-    on:
         ptrace(PTRACE_SYSCALL, tid, 0, 0);
     }
     fclose(log);
