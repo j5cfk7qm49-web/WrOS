@@ -1303,10 +1303,12 @@ mod tests {
 
     #[test]
     fn r6_cutting_words_keeps_the_paragraph_sign_in_the_scene() {
-        for (sign, words) in [("# ", "One two"), ("- ", "One two"), ("> ", "One two"), ("1. ", "One two")] {
+        let words = "One two";
+        for sign in ["# ", "• ", "> ", "1. "] {
+            let start = sign.chars().count();
             for end in [3, words.len()] {
                 let mut e = page(&format!("{sign}{words}"));
-                e.select((0, sign.len()), (0, sign.len() + end));
+                e.select((0, start), (0, start + end));
                 let copied = e.selected_text().unwrap();
                 assert_eq!(copied, &words[..end]);
                 assert!(e.delete_selection());

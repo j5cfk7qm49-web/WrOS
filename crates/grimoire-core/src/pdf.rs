@@ -340,6 +340,13 @@ fn convert_here(office: &Office, docx: &Path) -> Result<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn r6_text_the_release_diagnostic_detects_dropped_content() {
+        let lost = "warning: some text was ignored";
+        assert_eq!(left_out(&format!("warning: unrelated\n{lost}")), Some(lost));
+        assert_eq!(left_out("warning: unrelated"), None);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn r5_text_a_stalled_font_query_falls_back() {

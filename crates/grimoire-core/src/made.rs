@@ -172,9 +172,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let file = root.join(format!("{}a.docx", "é".repeat(124)));
+        let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         fs::write(&file, "The earlier export.").unwrap();
+        fs::File::open(&file).unwrap().set_modified(date).unwrap();
         let first = step_aside(root, &file).unwrap().unwrap();
         fs::write(&file, "The edited export.").unwrap();
+        fs::File::open(&file).unwrap().set_modified(date).unwrap();
         let second = put(root, &file, b"The new export.").unwrap().unwrap();
         assert_eq!(fs::read(&first).unwrap(), b"The earlier export.");
         assert_eq!(fs::read(&second).unwrap(), b"The edited export.");

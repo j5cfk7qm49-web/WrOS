@@ -933,6 +933,22 @@ mod tests {
     }
 
     #[test]
+    fn r6_text_typeset_punctuation_covers_all_its_source_across_a_style_boundary() {
+        let (root, p) = book("collapsed-punctuation", &["x"]);
+        let cases = [("*a-*-b", '—', (2, 5)), ("*a.*..b", '…', (2, 6))];
+        let found = cases.map(|(text, sign, _)| {
+            laid(&p, 0, text, 0)
+                .pieces
+                .into_iter()
+                .flat_map(|piece| piece.letters)
+                .find(|letter| letter.c == sign)
+                .map(|letter| (letter.from, letter.to))
+        });
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(found, [Some(cases[0].2), Some(cases[1].2)]);
+    }
+
+    #[test]
     fn r3_text_spaced_dash() {
         let (root, mut p) = book("spaced-dash", &["x"]);
         p.meta.manuscript.spaced_hyphen = typeset::SpacedHyphen::Em;

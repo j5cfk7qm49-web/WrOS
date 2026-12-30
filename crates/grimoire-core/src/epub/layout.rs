@@ -2043,6 +2043,37 @@ mod tests {
     }
 
     #[test]
+    fn r6_text_continuation_without_an_opening_block_belongs_to_its_own_item() {
+        let options = LayoutOptions::for_width(4);
+        for opening in ["漢", "A"] {
+            let xhtml = format!(
+                "<html><body><ol><li>{opening}</li><li><blockquote><p>Quote</p></blockquote><p>B</p></li></ol></body></html>"
+            );
+            let chapter = super::super::parse_xhtml_chapter(
+                "list.xhtml",
+                &xhtml,
+                false,
+                &Default::default(),
+            )
+            .unwrap();
+            let second = chapter.blocks.len() - 1;
+            for view in [
+                ChapterLayout::layout_chapter(&chapter, options)
+                    .unwrap()
+                    .lines,
+                ChapterLayout::layout_block(&chapter, second, options).unwrap(),
+            ] {
+                let last = view
+                    .iter()
+                    .flat_map(|line| &line.spans)
+                    .find(|span| span.text == "B")
+                    .unwrap();
+                assert_eq!(last.start_cell, 3, "{opening}");
+            }
+        }
+    }
+
+    #[test]
     fn r3_text_list_width() {
         let item = |continued, text| Block {
             anchor: anchor(&[1, 2, 1]),

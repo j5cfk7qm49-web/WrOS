@@ -2490,6 +2490,88 @@ mod tests {
     }
 
     #[test]
+    fn r6_text_word_numbering_aliases_share_a_definition_and_counter() {
+        let lists = "<w:abstractNum w:abstractNumId='02'><w:lvl w:ilvl='0'><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl></w:abstractNum>            <w:num w:numId='3'><w:abstractNumId w:val='+2'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='7'/></w:lvlOverride></w:num>";
+        let item = |id, words| {
+            wps(
+                &format!("<w:numPr><w:numId w:val='{id}'/></w:numPr>"),
+                words,
+            )
+        };
+        let d = word_with(
+            "numbering-aliases",
+            &(item("03", "Seven") + &item("3", "Eight")),
+            &[("word/numbering.xml", lists)],
+        );
+        assert_eq!(chapters_of(&d)[0].1, ["7. Seven\n\n8. Eight"]);
+    }
+
+    #[test]
+    fn r6_text_word_part_headings_keep_their_names_and_annotations() {
+        let part = |name| {
+            format!(
+                "<w:p><w:pPr><w:pStyle w:val='Heading1'/></w:pPr><w:r><w:t>{name}</w:t><w:footnoteReference w:id='1'/><w:commentReference w:id='1'/></w:r></w:p>"
+            )
+        };
+        let chapter = |name| wps("<w:pStyle w:val='Heading2'/>", name);
+        let body = part("Summer")
+            + &chapter("Chapter One")
+            + &wp("Warm light.")
+            + &part("Winter")
+            + &chapter("Chapter Two")
+            + &wp("Cold light.");
+        let footnote = format!("<w:footnote w:id='1'>{}</w:footnote>", wp("A long day."));
+        let comment = format!("<w:comment w:id='1'>{}</w:comment>", wp("Check season."));
+        let d = word_with(
+            "annotated-parts",
+            &body,
+            &[("word/footnotes.xml", &footnote), ("word/comments.xml", &comment)],
+        );
+        let parts: Vec<_> = d.shape.parts.iter().map(|p| p.title.as_deref()).collect();
+        assert_eq!(parts, [Some("Summer"), Some("Winter")]);
+        let chapters = chapters_of(&d);
+        assert_eq!(chapters.iter().map(|c| c.0).collect::<Vec<_>>(), ["Chapter One", "Chapter Two"]);
+        let first = chapters[0].1.join("\n");
+        for words in ["Warm light.", "A long day.", "Check season."] {
+            assert!(first.contains(words), "{first}");
+        }
+    }
+
+    #[test]
+    fn r6_text_word_comments_keep_percent_signs_inside_one_note() {
+        let body = "<w:p><w:r><w:t>The bell.</w:t><w:commentReference w:id='1'/></w:r></w:p>";
+        let comment = format!(
+            "<w:comment w:id='1' w:author='A%%B'>{}</w:comment>",
+            wp("Keep 50%% and increase by 10%")
+        );
+        let d = word_with("comment-percent", body, &[("word/comments.xml", &comment)]);
+        let chapters = chapters_of(&d);
+        let scene = chapters[0].1[0];
+        let ranges = crate::notes::note_ranges(scene);
+        assert_eq!(ranges.len(), 1, "{scene}");
+        let (start, end) = ranges[0];
+        assert_eq!(
+            &scene[start..end],
+            "%% A%\\%B: Keep 50%\\% and increase by 10% %%"
+        );
+    }
+
+    #[test]
+    fn r6_text_word_heading_nine_does_not_hide_inferred_chapters() {
+        for level in [8, 9] {
+            let title = wps(&format!("<w:pStyle w:val='Heading{level}'/>"), "The Lamp");
+            let body = title + &wp("Chapter One") + &wp("Light at dawn.") + &wp("Chapter Two")
+                + &wp("Rain at dusk.");
+            let d = word(&format!("deep-chapter-{level}"), &body);
+            assert_eq!(d.title, "The Lamp");
+            assert_eq!(
+                chapters_of(&d),
+                [("Chapter One", vec!["Light at dawn."]), ("Chapter Two", vec!["Rain at dusk."])]
+            );
+        }
+    }
+
+    #[test]
     fn r5_text_word_matches_numeric_notes_and_comments() {
         let body = "<w:p><w:r><w:t>The lamp.</w:t><w:footnoteReference w:id='7'/><w:endnoteReference w:id='08'/><w:commentReference w:id='+9'/></w:r></w:p>";
         let note = format!("<w:footnote w:id='07'>{}</w:footnote>", wp("Blue wick."));

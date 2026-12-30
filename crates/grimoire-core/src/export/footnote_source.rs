@@ -387,6 +387,13 @@ pub(super) fn picture_at(events: &[Event<'_>], at: usize) -> Option<(String, usi
 mod tests {
     use super::*;
 
+    #[test]
+    fn r6_text_indented_picture_examples_keep_their_paths() {
+        let source = "Example:\n\n    ![Mill](pictures/mill.png)\n\n![Actual](pictures/mill.png)";
+        let expected = "Example:\n\n    ![Mill](pictures/mill.png)\n\n![Actual](../pictures/mill.png)";
+        assert_eq!(markdown_beside_pictures(source), expected);
+    }
+
     /// What the boxes of code in a scene hold, and then those in its notes.
     fn code(source: &str) -> Vec<String> {
         let found = with_scene(source, |body, notes| {

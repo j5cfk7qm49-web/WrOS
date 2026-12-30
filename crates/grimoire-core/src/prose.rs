@@ -711,6 +711,12 @@ fn r2_text_unmatched_links_leave_the_next_line_alone() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r6_text_wiki_links_keep_literal_surrounding_brackets() {
+        let text = "[[[place|Door]]] and [[[[place]]]]";
+        assert_eq!(without_links(text, str::to_uppercase), "[Door] and [[PLACE]]");
+    }
     use crate::dice::many;
 
     /// The runs, with tags a person can read.
