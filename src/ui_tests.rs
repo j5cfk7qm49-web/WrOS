@@ -28,6 +28,8 @@ mod pdf_capture;
 mod pdf_review;
 mod readers;
 mod sessions;
+#[cfg(target_os = "linux")]
+mod stop_anywhere;
 mod welcome;
 
 struct Desk {

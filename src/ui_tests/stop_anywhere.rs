@@ -1,0 +1,721 @@
+//! One piece of a writer's work, in a process of its own, so that
+//! `tests/stop-anywhere/stop.py` can end it at any step or let a step fail.
+//!
+//! The script calls this three times: `setup` makes a small invented laptop,
+//! `work` does one thing on it the way the running app does, and `look` starts
+//! WrOS again and writes down everything a writer would find. Nothing here
+//! judges: the script does.
+
+use super::*;
+use crate::bring_back::{BringBack, Got, Library};
+use crate::copies::{Ask, Copier, Others};
+use grimoire_brain::bounded_store::PagedBrain;
+use grimoire_brain::library::{Edition, bibliography_for_work};
+use grimoire_brain::model::{Builtin, Place};
+use grimoire_core::project::Kind;
+use serde_json::{Value, json};
+use std::time::Instant;
+
+/// A call that changes nothing, for the script to see how far the work is.
+fn mark(what: &str) {
+    let what = std::ffi::CString::new(format!("/stop-anywhere/{what}")).unwrap();
+    unsafe { libc::access(what.as_ptr(), libc::F_OK) };
+}
+
+/// Wait here until the script watches this process. Everything that starts WrOS
+/// is done by then.
+fn begin() {
+    let gate = PathBuf::from(std::env::var_os("WROS_STOP_GATE").expect("run by stop.py"));
+    fs::write(gate.join("ready"), std::process::id().to_string()).unwrap();
+    let from = Instant::now();
+    while !gate.join("go").exists() {
+        assert!(from.elapsed() < Duration::from_secs(30), "nobody watches");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    mark("begin");
+}
+
+/// Without what the test harness would do after it.
+fn end() -> ! {
+    mark("end");
+    std::process::exit(0);
+}
+
+/// What WrOS says to the writer, as far as it matters here.
+fn said(d: &Desk) {
+    let msg = d.app.msg.replace('/', "_");
+    mark(&format!(
+        "said/{}",
+        msg.chars().take(180).collect::<String>()
+    ));
+}
+
+fn base() -> PathBuf {
+    PathBuf::from(std::env::var_os("WROS_STOP_DIR").expect("run by stop.py"))
+}
+
+fn home() -> PathBuf {
+    base().join("home")
+}
+
+fn documents() -> PathBuf {
+    home().join("Documents")
+}
+
+fn put(path: PathBuf, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+/// Every word in here ends in a number and is there once, so that each can be
+/// looked for.
+fn small_project(root: &Path) {
+    let scene = |title: &str, body: &str| format!("---\ntitle: {title}\n---\n\n{body}\n");
+    for (at, title, words) in [
+        (
+            "01-Harbour/01-Wren.md",
+            "Wren",
+            ["wren101 lit the lamp102.", "Müde103 über104 dem 雪105."],
+        ),
+        (
+            "01-Harbour/02-Lamp.md",
+            "Lamp",
+            ["lamp201 went out202.", "*nobody203* saw204 it."],
+        ),
+        (
+            "01-Harbour/03-Tide.md",
+            "Tide",
+            ["tide301 came in302.", "the boat303 rose304."],
+        ),
+        (
+            "02-Storm/01-Gale.md",
+            "Gale",
+            ["gale401 all night402.", "a shutter403 broke404."],
+        ),
+        (
+            "02-Storm/02-Rope.md",
+            "Rope",
+            ["rope501 held502.", "she503 slept504."],
+        ),
+    ] {
+        put(
+            root.join("manuscript").join(at),
+            &scene(title, &words.join("\n\n")),
+        );
+    }
+    put(
+        root.join("project.toml"),
+        "title = \"The Lamp\"\nauthor = \"Q. Quillon\"\n",
+    );
+    put(
+        root.join("notes/Map.md"),
+        "map601 with [[Lamp]] and [[Gale]] on it602.\n",
+    );
+    put(
+        root.join("characters/01-Quill.md"),
+        "quill701 keeps the rope702.\n",
+    );
+    put(root.join(".grimoire/progress.toml"), "");
+}
+
+fn start(root: PathBuf) -> Desk {
+    let setup = Setup {
+        music: music::Config::default(),
+        theme: theme::default_theme(),
+        settings: Settings {
+            spellcheck: false,
+            ..Settings::default()
+        },
+        background: true,
+    };
+    // As `main` does it.
+    let stranded = project::restore_stranded(&root);
+    let mut app = App::with(Project::load(&root).unwrap(), setup).unwrap();
+    app.state_file = Some(crate::books::state_path());
+    if !stranded.is_empty() {
+        app.msg = App::stranded_note(&stranded);
+    }
+    let mut d = Desk {
+        app,
+        term: Terminal::new(TestBackend::new(140, 45)).unwrap(),
+        armed: false,
+        left: false,
+        // Its folder is not one to clear away.
+        root: PathBuf::new(),
+    };
+    d.draw();
+    d
+}
+
+/// What the running app does all the time.
+fn tick(d: &mut Desk) {
+    d.app.autosave_tick();
+    d.app.sync_tick();
+    d.app.tick_import();
+    d.app.tick_deck();
+    d.app.tick_project_names();
+}
+
+fn until(d: &mut Desk, what: &str, mut done: impl FnMut(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(40);
+    while !done(&d.app) {
+        assert!(Instant::now() < end, "{what}: {}", d.app.msg);
+        tick(d);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    d.draw();
+}
+
+fn close(mut d: Desk) {
+    for _ in 0..3 {
+        d.ctrl('q');
+        if d.left {
+            break;
+        }
+    }
+    mark(if d.left { "closed" } else { "wont-close" });
+    said(&d);
+    d.app.pins.flush();
+    if let Some(book) = d.app.book_file.take() {
+        book.finish(crate::book_file::WAIT);
+    }
+}
+
+/// Put the outline's highlight on the row with this title.
+fn pick(d: &mut Desk, title: &str) -> bool {
+    for n in &mut d.app.project.nodes {
+        n.expanded = true;
+    }
+    d.app.refresh_visible();
+    let nodes = &d.app.project.nodes;
+    let there = |&i: &usize| nodes[i].title == title;
+    let Some(at) = d.app.visible.iter().position(there) else {
+        mark(&format!("no-row/{title}"));
+        return false;
+    };
+    d.app.sel = at;
+    d.app.focus = Focus::Tree;
+    d.draw();
+    true
+}
+
+fn open(d: &mut Desk, title: &str) -> bool {
+    pick(d, title) && {
+        d.key(KeyCode::Enter);
+        d.app.focus = Focus::Editor;
+        d.app
+            .open
+            .is_some_and(|i| d.app.project.nodes[i].title == title)
+    }
+}
+
+fn library() -> Library {
+    Library {
+        path: documents().join("Commonplace"),
+        places: vec![("reader", grimoire_core::paths::data_dir().join("reader"))],
+    }
+}
+
+fn brain(at: &Path) -> PagedBrain {
+    PagedBrain::open_library(at, &home().join(".cache/grimoire/commonplace")).unwrap()
+}
+
+fn small_commonplace() {
+    let mut store = brain(&library().path);
+    for text in ["note801 about lamps802", "note803 about ropes804"] {
+        store.create_note_with_text(Place::default(), text).unwrap();
+    }
+    for (title, name) in [("Lamps", "lamps"), ("Ropes", "ropes")] {
+        let work = bibliography_for_work(Builtin::Book, title, &[]);
+        let key = store
+            .create_work(Place::default(), Edition::new(work, 1))
+            .unwrap();
+        let file = base().join(format!("{name}.pdf"));
+        fs::write(&file, format!("pages about {name}")).unwrap();
+        store.attach_media(key, &file).unwrap();
+    }
+    put(library().places[0].1.join("a.json"), "{\"page\":7}");
+}
+
+/// The stand-in for Google Drive. Made once: it isn't part of any work.
+fn drive() -> (PathBuf, Vec<(&'static str, PathBuf)>) {
+    let dir = base().join("drive");
+    if dir.join("wros-sync").is_file() {
+        return (dir.join("wros-sync"), vec![("STUB_DIR", dir)]);
+    }
+    crate::drive_shelf::tests::drive(&dir)
+}
+
+fn state() -> PathBuf {
+    home().join(".local/state/copies")
+}
+
+/// Everything here goes to the stand-in for Drive.
+fn copy_all() -> Vec<String> {
+    let mut copier = Copier::new(&state());
+    copier.agree(true).unwrap();
+    let asks = match library() {
+        l if l.path.join("store").is_dir() => vec![Ask::Brain(l.path, l.places)],
+        _ => Vec::new(),
+    };
+    let others = Others {
+        documents: documents(),
+        known: Vec::new(),
+    };
+    let (script, env) = drive();
+    copier.start(script, env, asks, Some(others));
+    let from = Instant::now();
+    while copier.is_running() {
+        assert!(from.elapsed() < Duration::from_secs(40), "the copy hangs");
+        copier.tick();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let things = copier.kept.things.values();
+    things.filter_map(|t| t.why.clone()).collect()
+}
+
+/// Bring back whatever kind of copy is there, as the Backups page does.
+fn bring(d: &mut Desk, title: &str) {
+    d.app.deck.shell.backup.back = BringBack::new(&state());
+    let (script, env) = drive();
+    d.app.deck.shell.backup.sync.script = Some(script.clone());
+    d.app.deck.shell.backup.sync.env = env.clone();
+    d.app
+        .deck
+        .shell
+        .backup
+        .back
+        .look(script.clone(), env.clone());
+    until(d, "looking at Drive", |app| {
+        !app.deck.shell.backup.back.is_busy()
+    });
+    let there = d.app.deck.shell.backup.back.there.clone().expect("a list");
+    let found = there.found.iter().find(|f| f.manifest.title == title);
+    let copy = found.expect("the copy").manifest.clone();
+    let back = &mut d.app.deck.shell.backup.back;
+    back.bring(script, env, copy, documents(), library());
+    until(d, "bringing it back", |app| {
+        !app.deck.shell.backup.back.is_busy()
+    });
+    said(d);
+    // The books that follow in the background.
+    let from = Instant::now();
+    while d.app.deck.shell.backup.back.still_there().is_some()
+        && from.elapsed() < Duration::from_secs(3)
+    {
+        tick(d);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    d.draw();
+}
+
+fn lamp() -> PathBuf {
+    documents().join("The Lamp")
+}
+
+fn setup(work: &str) {
+    let state_file = crate::books::state_path();
+    let root = match work {
+        "home" => home().join("Writing/The Lamp"),
+        _ => lamp(),
+    };
+    small_project(&root);
+    if !matches!(work, "convert") {
+        crate::book_file::give(&root).unwrap();
+    }
+    crate::books::remember(&state_file, &root);
+    let mut d = start(root.clone());
+    match work {
+        // A scene with a past, and things in the Trash.
+        "forget" | "version" | "convert" | "save" => {
+            assert!(open(&mut d, "Wren"));
+            d.typed("old901 ");
+            d.ctrl('s');
+            assert!(pick(&mut d, "Rope"));
+            d.key(KeyCode::Char('d'));
+            d.key(KeyCode::Char('y'));
+            assert!(open(&mut d, "Wren"));
+            d.ctrl('a');
+            d.typed("new902 beginning903");
+            d.ctrl('s');
+        }
+        "export" => export(&mut d, true),
+        "brain-restore" | "notes-back" | "drive" => small_commonplace(),
+        "import" => put(
+            base().join("Draft.md"),
+            "# Draft\n\n## One\n\ndraft911 begins912\n\n***\n\nthen913 more914\n\n## Two\n\nand915 ends916\n",
+        ),
+        "trash-back" => {
+            assert!(pick(&mut d, "Storm"));
+            d.key(KeyCode::Char('d'));
+            d.key(KeyCode::Char('y'));
+        }
+        _ => {}
+    }
+    close(d);
+    match work {
+        "project-back" => {
+            assert_eq!(copy_all(), Vec::<String>::new());
+            fs::rename(lamp(), base().join("away")).unwrap();
+            fs::remove_dir_all(state()).unwrap();
+            small_project(&documents().join("Another"));
+            crate::books::remember(&state_file, &documents().join("Another"));
+        }
+        "notes-back" => {
+            assert_eq!(copy_all(), Vec::<String>::new());
+            fs::rename(library().path, base().join("away")).unwrap();
+            fs::remove_dir_all(state()).unwrap();
+            fs::remove_dir_all(&library().places[0].1).unwrap();
+        }
+        "drive" => {
+            assert_eq!(copy_all(), Vec::<String>::new());
+            let mut d = start(root);
+            assert!(open(&mut d, "Wren"));
+            d.typed("later921 ");
+            d.ctrl('s');
+            close(d);
+            let mut store = brain(&library().path);
+            store
+                .create_note_with_text(Place::default(), "note922 written later")
+                .unwrap();
+        }
+        "brain-restore" => {
+            crate::wros_cli_bundle::export_bundle_from(&library().path, &base().join("bundle"))
+                .unwrap();
+        }
+        _ => {}
+    }
+}
+
+fn export(d: &mut Desk, first: bool) {
+    use grimoire_core::export::{ExportOptions, export};
+    let options = ExportOptions {
+        markdown: true,
+        ..ExportOptions::default()
+    };
+    if !first {
+        assert!(open(d, "Wren"));
+        d.typed("later921 ");
+        d.ctrl('s');
+        said(d);
+    }
+    match export(&d.app.project, &options) {
+        Ok(done) => mark(&format!(
+            "said/exported {} kept {}",
+            done.files.len(),
+            done.kept.len()
+        )),
+        Err(e) => mark(&format!(
+            "said/export failed {}",
+            format!("{e:#}").replace('/', "_")
+        )),
+    }
+}
+
+fn work(work: &str) {
+    if work == "drive" {
+        begin();
+        let why = copy_all();
+        mark(&format!("said/copied {}", why.join("; ").replace('/', "_")));
+        end();
+    }
+    if work == "brain-restore" {
+        begin();
+        let to = documents().join("Notes again");
+        let done = crate::wros_cli_bundle::restore_bundle_with_live(
+            &base().join("bundle"),
+            &to,
+            &library().path,
+            false,
+        );
+        match done {
+            Ok(_) => mark("said/restored"),
+            Err(e) => mark(&format!("said/{}", format!("{e:#}").replace('/', "_"))),
+        }
+        end();
+    }
+    let (root, _) = crate::resolve_project(None).unwrap();
+    crate::remember(&root);
+    let mut d = start(root);
+    if matches!(d.app.overlay, Overlay::Recover { .. }) {
+        d.key(KeyCode::Enter);
+    }
+    // The book file's thread is done with what it does at every start.
+    if let Some(book) = &mut d.app.book_file {
+        book.take_in_now(Duration::from_secs(20)).wait();
+    }
+    begin();
+    match work {
+        "save" => {
+            assert!(open(&mut d, "Lamp"));
+            d.typed("first921 ");
+            d.ctrl('s');
+            said(&d);
+            d.typed("second922 ");
+            assert!(open(&mut d, "Tide"));
+            d.typed("third923 ");
+            d.ctrl('s');
+            said(&d);
+            assert!(pick(&mut d, "Gale"));
+            d.key(KeyCode::Char('n'));
+            d.typed("Fresh");
+            d.key(KeyCode::Enter);
+            if d.app
+                .open
+                .is_some_and(|i| d.app.project.nodes[i].title == "Fresh")
+            {
+                d.typed("fourth924 ");
+                d.ctrl('s');
+            }
+            said(&d);
+        }
+        "convert" => {
+            d.app.open_new_format();
+            d.key(KeyCode::Enter);
+            until(&mut d, "the move", |app| app.moving.is_none());
+            said(&d);
+        }
+        "home" => {
+            d.app.books_home = documents();
+            d.app.move_book_home();
+            said(&d);
+        }
+        "move" => {
+            for (title, up) in [
+                ("Tide", true),
+                ("Tide", false),
+                ("Tide", false),
+                ("Storm", true),
+            ] {
+                if pick(&mut d, title) {
+                    d.app.move_selected(up);
+                    said(&d);
+                    d.draw();
+                }
+            }
+        }
+        "rename" => {
+            for (title, to) in [
+                ("Lamp", "Lantern"),
+                ("Harbour", "Quay"),
+                ("Gale", "The Gale"),
+            ] {
+                if pick(&mut d, title) {
+                    d.key(KeyCode::Char('r'));
+                    d.typed(to);
+                    d.key(KeyCode::Enter);
+                    said(&d);
+                }
+            }
+        }
+        "trash" => {
+            for title in ["Tide", "Storm"] {
+                if pick(&mut d, title) && !d.app.selection_in_trash() {
+                    d.key(KeyCode::Char('d'));
+                    d.key(KeyCode::Char('y'));
+                    said(&d);
+                }
+            }
+        }
+        "trash-back" => {
+            if pick(&mut d, "Storm") && d.app.selection_in_trash() {
+                d.app.restore_selected();
+                said(&d);
+            }
+        }
+        "forget" => {
+            d.app.open_forget();
+            d.key(KeyCode::Tab);
+            d.typed("The Lamp");
+            d.key(KeyCode::Enter);
+            until(&mut d, "forgetting", |app| app.forgetting.is_none());
+            said(&d);
+        }
+        "version" => {
+            assert!(open(&mut d, "Wren"));
+            d.app.open_history();
+            d.draw();
+            // The oldest one: how it was before the first change.
+            let last = match &d.app.overlay {
+                Overlay::History { versions, .. } => versions.len().saturating_sub(1),
+                _ => 0,
+            };
+            for _ in 0..last {
+                d.key(KeyCode::Down);
+            }
+            d.key(KeyCode::Enter);
+            d.ctrl('s');
+            said(&d);
+        }
+        "project-back" => bring(&mut d, "The Lamp"),
+        "notes-back" => bring(&mut d, "Commonplace"),
+        "import" => {
+            d.app.import_draft(&base().join("Draft.md"));
+            said(&d);
+        }
+        "export" => export(&mut d, false),
+        other => panic!("no work called {other}"),
+    }
+    close(d);
+    end();
+}
+
+fn shown(p: &Project) -> Vec<Value> {
+    let scenes = p
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, n)| n.kind == Kind::Scene);
+    let parents = p.parents();
+    scenes
+        .map(|(i, n)| {
+            let folder = parents[i].map(|up| p.nodes[up].title.clone());
+            json!({
+                "area": n.area.title(), "folder": folder, "title": n.title, "trash": p.in_trash(i),
+                "file": n.path.strip_prefix(&p.root).unwrap(), "text": n.body,
+                "unreadable": n.disk.unavailable.as_ref().map(|u| u.why.clone()),
+            })
+        })
+        .collect()
+}
+
+fn notes(at: &Path) -> Value {
+    let cache = tempfile::tempdir().unwrap();
+    let mut store = match PagedBrain::open_library(at, cache.path()) {
+        Ok(store) => store,
+        Err(e) => return json!({ "error": e.to_string() }),
+    };
+    match store.children(None, 0, 200) {
+        Ok(rows) => json!({ "notes": rows.into_iter().map(|r| r.body).collect::<Vec<_>>() }),
+        Err(e) => json!({ "error": e.to_string() }),
+    }
+}
+
+/// Start WrOS again, and write down what is there.
+fn look(what: &str) {
+    let mut out = serde_json::Map::new();
+    let (root, message) = crate::resolve_project(None).unwrap();
+    let mut d = start(root.clone());
+    let msg = d.app.msg.clone();
+    let offered: Vec<Value> = match &d.app.overlay {
+        Overlay::Recover { items, .. } => items
+            .iter()
+            .map(|it| json!({"scene": it.scene.file_name().unwrap().to_string_lossy(), "text": it.text}))
+            .collect(),
+        _ => Vec::new(),
+    };
+    if std::env::var_os("WROS_STOP_TAKE").is_some() && !offered.is_empty() {
+        d.key(KeyCode::Enter);
+    }
+    if let Some(book) = &mut d.app.book_file {
+        book.take_in_now(Duration::from_secs(20)).wait();
+    }
+    for _ in 0..5 {
+        tick(&mut d);
+    }
+    out.insert(
+        "open".into(),
+        json!({
+            "root": root.strip_prefix(base()).unwrap_or(&root), "message": message, "msg": msg,
+            "notices": d.app.deck.shell.notices.latest().map(|s| s.to_string()),
+            "offered": offered, "scenes": shown(&d.app.project),
+            "has_book": d.app.book_file.is_some(),
+        }),
+    );
+    close(d);
+    let mut projects = serde_json::Map::new();
+    for dir in [documents(), home().join("Writing")] {
+        for at in fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+        {
+            let name = at
+                .strip_prefix(home())
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            if at.join("store").is_dir() {
+                projects.insert(name, notes(&at));
+            } else if crate::books::is_book(&at) {
+                let p = Project::load(&at).unwrap();
+                let words = match grimoire_book::store::is_there(&at) {
+                    true => match grimoire_book::store::Store::open(&at) {
+                        Ok(store) => {
+                            json!({"words": store.book.working().words().join("\n"), "notice": store.notice})
+                        }
+                        Err(e) => json!({ "error": format!("{e:#}") }),
+                    },
+                    false => Value::Null,
+                };
+                projects.insert(name, json!({"scenes": shown(&p), "book": words}));
+            } else {
+                projects.insert(name, json!("something else"));
+            }
+        }
+    }
+    out.insert("folders".into(), projects.into());
+    if what == "drive" {
+        // What is on Drive has to come back whole.
+        out.insert("drive".into(), from_drive());
+    }
+    println!("LOOK {}", Value::from(out));
+}
+
+fn from_drive() -> Value {
+    let (script, env) = drive();
+    let new = tempfile::tempdir_in(base()).unwrap();
+    let mut back = BringBack::new(&new.path().join("state"));
+    let wait = |back: &mut BringBack| loop {
+        match back.tick() {
+            None if back.is_busy() => std::thread::sleep(Duration::from_millis(2)),
+            got => break got,
+        }
+    };
+    back.look(script.clone(), env.clone());
+    let there = match wait(&mut back) {
+        Some(Ok(Got::There(there))) => there,
+        other => return json!({ "error": format!("{other:?}") }),
+    };
+    let mut out = Vec::new();
+    for found in there.found {
+        let copy = found.manifest;
+        let to = new.path().join(format!("{}-{}", copy.title, copy.number));
+        fs::create_dir_all(&to).unwrap();
+        let about =
+            json!({"title": copy.title, "number": copy.number, "waiting": copy.waiting.len()});
+        let library = Library {
+            path: to.join("Commonplace"),
+            places: Vec::new(),
+        };
+        back.bring(script.clone(), env.clone(), copy, to.clone(), library);
+        let what = match wait(&mut back) {
+            Some(Ok(Got::Project { at, lacks })) => {
+                json!({"scenes": shown(&Project::load(&at).unwrap()), "lacks": lacks})
+            }
+            Some(Ok(Got::Notes(got))) => {
+                let put = back.settle(&got, &to.join("Commonplace"), false).unwrap();
+                json!({"notes": notes(&put.at), "lacks": got.lacks})
+            }
+            other => json!({ "error": format!("{other:?}") }),
+        };
+        out.push(json!({"copy": about, "what": what}));
+    }
+    json!({"found": out, "refused": format!("{:?}", there.refused)})
+}
+
+#[test]
+#[ignore = "run by tests/stop-anywhere/stop.py"]
+fn part() {
+    let what = std::env::var("WROS_STOP_WORK").expect("run by stop.py");
+    fs::create_dir_all(home()).unwrap();
+    std::env::set_current_dir(home()).unwrap();
+    grimoire_core::paths::set_data_dir(home().join("data"));
+    match std::env::var("WROS_STOP_PART").unwrap().as_str() {
+        "setup" => setup(&what),
+        "work" => work(&what),
+        "look" => look(&what),
+        other => panic!("no part called {other}"),
+    }
+}
