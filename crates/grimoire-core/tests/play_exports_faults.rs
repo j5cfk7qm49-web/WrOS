@@ -67,3 +67,18 @@ fn a_poem_on_the_right_can_have_a_gap() {
     assert!(words.contains("The lamp is out"), "{words}");
     assert!(words.contains("The sea is in"), "{words}");
 }
+
+/// `Shift-Enter` at the end of a line, and `Delete` there, bring up a line that
+/// is set to the right. The page shows it on the right. Word gets its sign as
+/// words: `{.right} two`.
+#[test]
+fn word_shows_no_sign_after_a_line_break() {
+    let mut e = Editor::from_scene("one\n{.right} two");
+    e.clean = true;
+    e.place(0, 3);
+    e.line_break();
+    e.delete();
+    let home = tempfile::tempdir().unwrap();
+    let words = paragraphs(&exported(home.path(), &e.text(), "docx"));
+    assert!(!words.iter().any(|w| w.contains('{')), "{words:#?}");
+}
