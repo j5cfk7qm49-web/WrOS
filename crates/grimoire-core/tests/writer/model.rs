@@ -1,0 +1,829 @@
+//! What a scene should say. The model never looks at a file or at a sign: it
+//! holds the letters a writer sees, how each looks, and what each paragraph
+//! is. An action changes the model by the rules in the help, and then the
+//! page has to agree.
+
+use grimoire_core::clean::{Block, Kind, Look, Side};
+use grimoire_core::editor::Editor;
+use grimoire_core::letters;
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Letter {
+    pub c: char,
+    /// `None`: just typed, and it looks like whatever it stands beside.
+    pub look: Option<Look>,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Para {
+    pub block: Block,
+    pub side: Side,
+    /// The paragraph goes on in the next line (Shift-Enter).
+    pub goes_on: bool,
+    pub letters: Vec<Letter>,
+}
+
+pub type Text = Vec<Para>;
+
+/// What an action did to a paragraph.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Touch {
+    /// Nothing. It has to be as it was, but for its number in a list.
+    No,
+    /// Its words changed, or what it is, and the model says how.
+    Kept,
+    /// It came as plain text, and what it is goes by how it begins.
+    Fresh,
+    /// The same, or it keeps its signs as words. The help doesn't say which.
+    Either,
+    /// An item of a list that came with it. It may go on in the list it came
+    /// to, or it goes by the rule.
+    Item,
+    /// The same as `Fresh`, typed or pasted into one line: `#` and `>` stay words there.
+    Typed,
+}
+
+pub struct Fault {
+    pub kind: String,
+    pub detail: String,
+}
+
+pub fn fault<T>(kind: &str, detail: impl Into<String>) -> Result<T, Fault> {
+    Err(Fault {
+        kind: kind.into(),
+        detail: detail.into(),
+    })
+}
+
+impl Para {
+    pub fn plain(words: &str) -> Para {
+        Para {
+            letters: words.chars().map(Letter::new).collect(),
+            ..Para::default()
+        }
+    }
+
+    pub fn words(&self) -> String {
+        self.letters.iter().map(|l| l.c).collect()
+    }
+
+    fn chars(&self) -> Vec<char> {
+        self.letters.iter().map(|l| l.c).collect()
+    }
+
+    /// How it stands on the page, for a report.
+    pub fn say(&self) -> String {
+        let side = match self.side {
+            Side::Left => "",
+            Side::Centre => "[middle] ",
+            Side::Right => "[right] ",
+        };
+        let block = match self.block {
+            Block::Text => String::new(),
+            Block::Heading(n) => format!("[heading {n}] "),
+            Block::Quote => "[quote] ".into(),
+            Block::Bullet => "[•] ".into(),
+            Block::Number(n) => format!("[item {n}] "),
+        };
+        let mut words = String::new();
+        let mut now = [false; 2];
+        for l in &self.letters {
+            let look = l.look.unwrap_or(now);
+            if look != now && l.c.is_alphanumeric() {
+                words.push_str(match look {
+                    [false, false] => "‹plain›",
+                    [true, false] => "‹italic›",
+                    [false, true] => "‹bold›",
+                    [true, true] => "‹both›",
+                });
+                now = look;
+            }
+            words.push(l.c);
+        }
+        let on = if self.goes_on { " ↵" } else { "" };
+        format!("{side}{block}{words}{on}")
+    }
+
+    fn empty_beside(&self) -> Para {
+        Para {
+            side: self.side,
+            ..Para::default()
+        }
+    }
+}
+
+impl Letter {
+    pub fn new(c: char) -> Letter {
+        Letter {
+            c,
+            look: None,
+            kind: Kind::Word,
+        }
+    }
+}
+
+pub fn say(text: &Text) -> String {
+    let rows = text.iter().enumerate();
+    rows.map(|(i, p)| format!("    {i:>2}| {}\n", p.say()))
+        .collect()
+}
+
+/// What an editor shows.
+pub fn seen(e: &Editor) -> Text {
+    if !e.clean {
+        return read_afresh(&e.text());
+    }
+    (0..e.lines.len())
+        .map(|y| {
+            let face = e.face(y);
+            Para {
+                block: face.block,
+                side: face.side,
+                goes_on: face.goes_on,
+                letters: face
+                    .cells
+                    .iter()
+                    .map(|c| Letter {
+                        c: c.c,
+                        look: Some(c.look),
+                        kind: c.kind,
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
+}
+
+/// `# ` with nothing after it is read as a scene break and not as a heading, so
+/// it shows its signs, and the words typed after them make no heading either
+/// (`a_heading_is_made_before_its_words`). To get past that fault the player
+/// takes such a line for what the page says it is.
+pub fn is_hashes(words: &str) -> bool {
+    let signs = words.trim_end_matches(' ');
+    (1..=6).contains(&signs.len()) && signs.chars().all(|c| c == '#')
+}
+
+/// What a scene shows that is opened for the first time.
+pub fn read_afresh(raw: &str) -> Text {
+    let mut e = Editor::from_scene(raw);
+    e.clean = true;
+    seen(&e)
+}
+
+pub fn is_break(p: &Para) -> bool {
+    p.block == Block::Text
+        && p.letters.iter().any(|l| !l.c.is_whitespace())
+        && grimoire_core::prose::is_scene_break(&p.words())
+}
+
+/// What a line is that nobody has read before, by the rules of the help.
+/// `last` is the number of the last item above it.
+pub fn interpret(words: &str, last: u32, continued: bool) -> (Block, String) {
+    let digits: String = words.chars().take_while(char::is_ascii_digit).collect();
+    if !continued
+        && !digits.is_empty()
+        && let Some(rest) = words[digits.len()..].strip_prefix(". ")
+        && let Ok(n) = digits.parse::<u32>()
+        && (digits == "1" || n > 1 && Some(n) == last.checked_add(1))
+    {
+        return (Block::Number(n), rest.into());
+    }
+    let hashes = words.chars().take_while(|&c| c == '#').count();
+    if (1..=6).contains(&hashes)
+        && let Some(rest) = words[hashes..].strip_prefix(' ')
+    {
+        return (Block::Heading(hashes as u8), rest.into());
+    }
+    if let Some(rest) = words.strip_prefix("> ") {
+        return (Block::Quote, rest.into());
+    }
+    if let Some(rest) = words.strip_prefix("• ") {
+        return (Block::Bullet, rest.into());
+    }
+    (Block::Text, words.into())
+}
+
+/// How many letters at the start could be a sign.
+fn sign_of(words: &str) -> usize {
+    let Some(at) = words.find(' ') else { return 0 };
+    let sign = &words[..at];
+    let number = sign.strip_suffix('.').is_some_and(|n| {
+        !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+    });
+    let hashes = sign.chars().all(|c| c == '#') && !sign.is_empty();
+    if number || hashes || sign == ">" || sign == "•" {
+        sign.chars().count() + 1
+    } else {
+        0
+    }
+}
+
+/// Nothing but what a scene break can be made of.
+pub fn all_signs(words: &str) -> bool {
+    let sign = |c: char| c == ' ' || "#*~_§⁂•·-–—=".contains(c);
+    let some = words.contains('#') || grimoire_core::prose::is_scene_break(words);
+    (some || words.trim() == "•") && words.chars().all(sign)
+}
+
+/// Stars can't say that a word is half in italics, so there they stay on the
+/// page as signs until they can. Not a word is lost by it.
+pub fn half(p: &Para) -> bool {
+    let word = |l: &Letter| !l.c.is_whitespace() && !l.kind.whole();
+    p.letters.iter().any(|l| "*“”\\".contains(l.c))
+        || p.letters.windows(2).any(|two| {
+            word(&two[0]) && word(&two[1]) && {
+                let looks = (two[0].look, two[1].look);
+                match looks {
+                    (Some(a), Some(b)) => a != b,
+                    (Some(a), None) | (None, Some(a)) => a != [false; 2],
+                    (None, None) => false,
+                }
+            }
+        })
+}
+
+pub fn starless(p: &Para) -> String {
+    p.words().replace(['*', '\\'], "")
+}
+
+fn same_kind(a: Block, b: Block) -> bool {
+    matches!((a, b), (Block::Number(_), Block::Number(_))) || a == b
+}
+
+/// The page after an action, against what the model says. `before` is what the
+/// model said before it, for the lists.
+pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result<(), Fault> {
+    let both = |i: usize| {
+        let show = |t: &Text| t.get(i).map_or("nothing".into(), Para::say);
+        format!(
+            "line {i} should be\n    {}\nand it is\n    {}\nThe page:\n{}The model:\n{}Before:\n{}",
+            show(want),
+            show(page),
+            say(page),
+            say(want),
+            say(before)
+        )
+    };
+    let list = |b: Block| matches!(b, Block::Number(_));
+    let mut last = 0;
+    let mut continued = false;
+    for i in 0..page.len().max(want.len()) {
+        let (Some(p), Some(w)) = (page.get(i), want.get(i)) else {
+            return fault("a paragraph more or less", both(i));
+        };
+        let mut w = w.clone();
+        if touch[i] == Touch::Item
+            && matches!(p.block, Block::Number(_))
+            && let Some((_, rest)) = w.words().split_once(". ")
+            && rest == p.words()
+        {
+            let sign = w.words().chars().count() - rest.chars().count();
+            w.letters.drain(..sign);
+            w.block = p.block;
+        }
+        if !matches!(touch[i], Touch::No | Touch::Kept) && w.block == Block::Text {
+            let words = w.words();
+            let (mut block, mut rest) = interpret(&words, last, continued);
+            if touch[i] == Touch::Typed && matches!(block, Block::Heading(_) | Block::Quote) {
+                (block, rest) = (Block::Text, words.clone());
+            }
+            let sign = words.chars().count() - rest.chars().count();
+            // Letters typed at the start of a word in bold are bold, and a
+            // sign in bold is none.
+            let bold = p.letters.first().is_some_and(|l| l.look != Some([false; 2]));
+            let bold = bold || touch[i] == Touch::Either;
+            if !(bold && p.words() == words) {
+                w.block = block;
+                w.letters.drain(..sign);
+            }
+        }
+        // A dot that was in the middle of a line, and now stands at its start,
+        // is the sign of a list. A number there stays a number.
+        if touch[i] != Touch::No
+            && w.block == Block::Text
+            && p.block == Block::Bullet
+            && w.words().starts_with("• ")
+        {
+            w.block = Block::Bullet;
+            w.letters.drain(..2);
+        }
+        // Inside a paragraph there are no items.
+        if continued
+            && p.block == Block::Text
+            && matches!(w.block, Block::Number(_))
+            && let Some((n, rest)) = p.words().split_once(". ")
+            && n.chars().all(|c| c.is_ascii_digit())
+            && rest == w.words()
+        {
+            w.letters = p.letters.clone();
+            w.block = Block::Text;
+        }
+        // A line of nothing but signs is read as a scene break, and shows them.
+        let signs = format!("{}{}", w.block.sign(), w.words());
+        let bare = |s: &str| s.replace(['\\', '*'], "");
+        if p.block == Block::Text && all_signs(&signs) && bare(&p.words()) == bare(&signs) {
+            w.letters = p.letters.clone();
+            w.block = Block::Text;
+            w.goes_on = p.goes_on;
+        }
+        // Nor does one with no words go on in the next line.
+        if w.letters.is_empty() && w.goes_on && p.words() == "\\" {
+            w.letters = p.letters.clone();
+            w.goes_on = false;
+        }
+        let halved = touch[i] != Touch::No && (half(p) || half(&w));
+        let same = if halved {
+            starless(p) == starless(&w)
+        } else {
+            p.words() == w.words()
+        };
+        if !same {
+            let kind = match touch[i] {
+                Touch::No => "words changed in a paragraph nobody touched",
+                _ => "words aren't what was written",
+            };
+            return fault(kind, both(i));
+        }
+        let untouched = touch[i] == Touch::No;
+        if !same_kind(p.block, w.block) || p.side != w.side {
+            return fault(
+                match (untouched, w.block, p.block) {
+                    (true, Block::Number(_), _) | (true, _, Block::Number(_)) => {
+                        "a list changed in a paragraph nobody touched"
+                    }
+                    (true, ..) => "the format changed in a paragraph nobody touched",
+                    (_, Block::Number(_), _) | (_, _, Block::Number(_)) => {
+                        "a line isn't the list item it should be"
+                    }
+                    _ => "a line isn't the kind it should be",
+                },
+                both(i),
+            );
+        }
+        let slashes = halved && (p.words() + &w.words()).contains('\\');
+        if p.goes_on != w.goes_on && !slashes {
+            return fault("a line break inside a paragraph changed", both(i));
+        }
+        let pairs = p.letters.iter().zip(&w.letters);
+        for (a, b) in pairs.filter(|_| !halved) {
+            if a.kind != b.kind {
+                return fault("a letter isn't the kind of thing it was", both(i));
+            }
+            let shows = a.c.is_alphanumeric() && !a.kind.whole();
+            if shows && b.look.is_some_and(|look| Some(look) != a.look) {
+                return fault(
+                    if untouched {
+                        "italics or bold changed in a paragraph nobody touched"
+                    } else {
+                        "italics or bold changed in words nobody asked for"
+                    },
+                    both(i),
+                );
+            }
+        }
+        // The rule for lists.
+        if let Block::Number(n) = p.block {
+            if n != 1 && Some(n) != last.checked_add(1) {
+                return fault("an item has a number that doesn't follow", both(i));
+            }
+            let above = (0..i).any(|j| touch[j] != Touch::No && list(page[j].block));
+            if untouched && w.block == Block::Number(1) && n != 1 && !above {
+                return fault("the first item of a list isn't first any more", both(i));
+            }
+            last = n;
+        } else if !continued && (matches!(p.block, Block::Heading(_)) || is_break(p)) {
+            last = 0;
+        }
+        continued = p.goes_on;
+    }
+    // A list that nobody parted goes on.
+    let parts = |p: &Para| matches!(p.block, Block::Heading(_)) || is_break(p) || list(p.block);
+    let quiet = !page.iter().zip(touch).any(|(p, t)| *t != Touch::No && parts(p));
+    let gone = |i: usize| {
+        // How many above it were there before, and aren't any more.
+        let shift = want.len() as isize - before.len() as isize;
+        before.get((i as isize - shift).max(0) as usize)
+    };
+    if quiet && want.len() == before.len() {
+        for i in 0..page.len() {
+            if touch[i] == Touch::No
+                && let Some(Block::Number(n)) = gone(i).map(|p| p.block)
+                && page[i].block != Block::Number(n)
+                && !(0..page.len()).any(|j| touch[j] != Touch::No && parts(&before[j]))
+            {
+                return fault("an item got another number and no list was touched", both(i));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A piece of a line that's nothing but signs, and would be read as such.
+pub fn signs_alone(letters: &[Letter]) -> bool {
+    let words: String = letters.iter().map(|l| l.c).collect();
+    words.trim() != "" && all_signs(&words.replace('\\', ""))
+}
+
+impl Edit {
+    /// Would it leave a heading without words?
+    pub fn hollow(&self) -> bool {
+        let blank = |p: &Para| p.letters.iter().all(|l| l.c.is_whitespace());
+        let rows = self.text.iter().zip(&self.touch);
+        rows.filter(|(_, t)| **t != Touch::No)
+            .any(|(p, _)| matches!(p.block, Block::Heading(_)) && blank(p))
+    }
+}
+
+/// A place between two letters: the line, and how many letters before it.
+pub type Place = (usize, usize);
+
+/// A text on its way through one action.
+#[derive(Clone)]
+pub struct Edit {
+    pub text: Text,
+    pub touch: Vec<Touch>,
+    pub caret: Place,
+}
+
+impl Edit {
+    pub fn new(text: &Text, caret: Place) -> Edit {
+        Edit {
+            text: text.clone(),
+            touch: vec![Touch::No; text.len()],
+            caret,
+        }
+    }
+
+    fn put(&mut self, rows: std::ops::Range<usize>, new: Vec<(Para, Touch)>) {
+        let (text, touch): (Vec<_>, Vec<_>) = new.into_iter().unzip();
+        self.text.splice(rows.clone(), text);
+        self.touch.splice(rows, touch);
+    }
+
+    fn mark(&mut self, y: usize) {
+        if self.touch[y] == Touch::No {
+            self.touch[y] = Touch::Kept;
+        }
+    }
+
+    /// Letters typed or pasted within one line.
+    pub fn insert(&mut self, words: &str) {
+        let (y, k) = self.caret;
+        let n = words.chars().count();
+        let p = &mut self.text[y];
+        // In the middle of a note's words they belong to the note.
+        let kind = match (k.checked_sub(1).and_then(|k| p.letters.get(k)), p.letters.get(k)) {
+            (Some(a), Some(b)) if a.kind == b.kind && !a.kind.whole() => a.kind,
+            _ => Kind::Word,
+        };
+        let known = is_hashes(&p.words());
+        let was = sign_of(&p.words());
+        let new = words.chars().map(|c| Letter {
+            kind,
+            ..Letter::new(c)
+        });
+        p.letters.splice(k..k, new);
+        // Only what stands at the start says what a line is.
+        let sign = sign_of(&p.words());
+        self.touch[y] = if !known && p.block == Block::Text && k < sign {
+            // Something typed in the middle of what looks like one can go
+            // either way.
+            if k < was || k + n < sign && n == 1 {
+                Touch::Either
+            } else {
+                Touch::Typed
+            }
+        } else {
+            Touch::Kept
+        };
+        self.caret = (y, k + n);
+    }
+
+    /// Enter.
+    pub fn newline(&mut self) {
+        let (y, k) = self.caret;
+        let p = self.text[y].clone();
+        let listed = matches!(p.block, Block::Quote | Block::Bullet | Block::Number(_));
+        if listed && p.letters.is_empty() {
+            self.put(y..y + 1, vec![(p.empty_beside(), Touch::Kept)]);
+            self.caret = (y, 0);
+            return;
+        }
+        let (start, end) = (k == 0, k == p.letters.len());
+        let mut head = y;
+        while head > 0 && self.text[head - 1].goes_on {
+            head -= 1;
+        }
+        let (one, two) = match p.block {
+            Block::Heading(_) if start && !end => (Block::Text, p.block),
+            Block::Heading(_) if end => (p.block, Block::Text),
+            Block::Text if matches!(self.text[head].block, Block::Number(_)) => {
+                (Block::Text, self.text[head].block)
+            }
+            b => (b, b),
+        };
+        let rest = p.letters[k..].to_vec();
+        let new = vec![
+            (
+                Para {
+                    block: one,
+                    side: p.side,
+                    goes_on: false,
+                    letters: p.letters[..k].to_vec(),
+                },
+                Touch::Kept,
+            ),
+            (
+                Para {
+                    block: two,
+                    side: p.side,
+                    goes_on: p.goes_on && !rest.is_empty(),
+                    letters: rest,
+                },
+                Touch::Kept,
+            ),
+        ];
+        self.put(y..y + 1, new);
+        self.caret = (y + 1, 0);
+    }
+
+    /// Shift-Enter.
+    pub fn line_break(&mut self) {
+        let (y, k) = self.caret;
+        if self.text[y].block == Block::Quote || k == 0 {
+            return self.newline();
+        }
+        let p = self.text[y].clone();
+        let rest = p.letters[k..].to_vec();
+        let new = vec![
+            (
+                Para {
+                    goes_on: true,
+                    letters: p.letters[..k].to_vec(),
+                    ..p
+                },
+                Touch::Kept,
+            ),
+            (
+                Para {
+                    goes_on: p.goes_on && !rest.is_empty(),
+                    letters: rest,
+                    ..Para::default()
+                },
+                Touch::Kept,
+            ),
+        ];
+        self.put(y..y + 1, new);
+        self.caret = (y + 1, 0);
+    }
+
+    fn joined(a: Para, b: Para) -> (Para, usize) {
+        let k = a.letters.len();
+        if b.letters.is_empty() {
+            let goes_on = false;
+            return (Para { goes_on, ..a }, k);
+        }
+        if a.letters.is_empty() {
+            return (b, 0);
+        }
+        let mut one = a;
+        one.goes_on = b.goes_on;
+        one.letters.extend(b.letters);
+        (one, k)
+    }
+
+    fn join_next(&mut self, y: usize) {
+        let (p, k) = Self::joined(self.text[y].clone(), self.text[y + 1].clone());
+        self.put(y..y + 2, vec![(p, Touch::Kept)]);
+        self.caret = (y, k);
+    }
+
+    /// Backspace. `false`: it only selects a thing that isn't a letter.
+    pub fn backspace(&mut self) -> bool {
+        let (y, k) = self.caret;
+        if k == 0 {
+            let p = &mut self.text[y];
+            if p.block != Block::Text {
+                p.block = Block::Text;
+                self.mark(y);
+            } else if p.side != Side::Left {
+                p.side = Side::Left;
+                self.mark(y);
+            } else if y > 0 {
+                self.join_next(y - 1);
+            }
+            return true;
+        }
+        let p = &self.text[y];
+        if p.letters[k - 1].kind.whole() {
+            return false;
+        }
+        let from = letters::rubbed_out(&p.chars(), k);
+        self.cut((y, from), (y, k));
+        true
+    }
+
+    pub fn delete(&mut self) -> bool {
+        let (y, k) = self.caret;
+        let p = &self.text[y];
+        if k == p.letters.len() {
+            if y + 1 < self.text.len() {
+                self.join_next(y);
+            }
+            return true;
+        }
+        if p.letters[k].kind.whole() {
+            return false;
+        }
+        let to = letters::after(&p.chars(), k);
+        self.cut((y, k), (y, to));
+        true
+    }
+
+    /// What is selected goes.
+    pub fn cut(&mut self, from: Place, to: Place) {
+        let ((y0, k0), (y1, k1)) = (from, to);
+        if y0 == y1 {
+            let p = &mut self.text[y0];
+            p.letters.drain(k0..k1);
+            p.goes_on &= !p.letters.is_empty();
+            self.mark(y0);
+            self.caret = from;
+            return;
+        }
+        let (mut a, mut b) = (self.text[y0].clone(), self.text[y1].clone());
+        if k0 > 0 {
+            a.letters.truncate(k0);
+        } else {
+            a = a.empty_beside();
+        }
+        b.letters.drain(..k1);
+        let (p, k) = Self::joined(a, b);
+        self.put(y0..y1 + 1, vec![(p, Touch::Kept)]);
+        self.caret = (y0, k);
+    }
+
+    /// Lines from somewhere else, or from a cut.
+    pub fn paste(&mut self, lines: &[(Para, Touch)]) {
+        let (y, k) = self.caret;
+        let end = lines.len() - 1;
+        let old = self.text[y].clone();
+        if end == 0 {
+            let mut new = lines[0].0.clone();
+            // Plain words take on the look of the place.
+            for l in &mut new.letters {
+                l.look = l.look.filter(|look| *look != [false; 2]);
+            }
+            let n = new.letters.len();
+            if k == 0 && old.block == Block::Text && old.side == Side::Left {
+                // At the start of a line it's what it was.
+                new.goes_on = old.goes_on;
+                new.letters.extend(old.letters);
+                self.put(y..y + 1, vec![(new, Touch::Kept)]);
+                if lines[0].1 != Touch::Kept {
+                    self.touch[y] = Touch::Typed;
+                }
+                self.caret = (y, n);
+                return;
+            }
+            // Anywhere else it's words.
+            self.insert(&new.words());
+            self.text[y].letters[k..k + n].clone_from_slice(&new.letters);
+            return;
+        }
+        let mut new = lines.to_vec();
+        let alone: Vec<String> = lines.iter().map(|l| l.0.words()).collect();
+        for (l, own) in new.iter_mut().zip(read_afresh(&alone.join("\n"))) {
+            if l.1 == Touch::Fresh && matches!(own.block, Block::Number(_)) {
+                l.1 = Touch::Item;
+            }
+        }
+        let last = &lines[end].0;
+        let whole = k == 0 && *last == Para::default();
+        if whole {
+            // Whole paragraphs before this one.
+            new[end] = (old, self.touch[y]);
+            self.put(y..y + 1, new);
+            self.caret = (y + end, 0);
+            return;
+        }
+        let first = lines[0].0.clone();
+        if k == 0 && old.block == Block::Text && first.side == Side::Left {
+            new[0].0.side = old.side;
+            if old.side != Side::Left && new[0].1 != Touch::Kept {
+                new[0].1 = Touch::Either;
+            }
+        } else {
+            let mut one = old.clone();
+            one.letters.truncate(k);
+            one.letters.extend(first.letters);
+            one.goes_on = first.goes_on;
+            new[0] = (one, Touch::Kept);
+        }
+        let at = new[end].0.letters.len();
+        let rest = old.letters[k..].to_vec();
+        if at == 0 && new[end].0.block == Block::Text {
+            new[end].1 = Touch::Kept;
+        }
+        new[end].0.goes_on = old.goes_on && !rest.is_empty();
+        if !rest.is_empty() && new[end].1 == Touch::Fresh {
+            new[end].1 = Touch::Either;
+        }
+        new[end].0.letters.extend(rest);
+        self.put(y..y + 1, new);
+        self.caret = (y + end, at);
+    }
+
+    /// What is selected as lines, the way they'd be pasted.
+    pub fn copy(text: &Text, from: Place, to: Place) -> Text {
+        let ((y0, k0), (y1, k1)) = (from, to);
+        let mut out = Vec::new();
+        for y in y0..=y1 {
+            let mut p = text[y].clone();
+            if y == y1 && k1 == 0 {
+                // It ends before the first letter of a line, and that line
+                // isn't in it.
+                p = Para::default();
+            } else if y == y1 {
+                p.letters.truncate(k1);
+                p.goes_on = false;
+            }
+            if y == y0 && k0 > 0 {
+                p.letters.drain(..k0);
+                p.block = Block::Text;
+                p.side = Side::Left;
+            }
+            out.push(p);
+        }
+        out
+    }
+
+    fn head(&self, mut y: usize) -> usize {
+        while y > 0 && self.text[y - 1].goes_on {
+            y -= 1;
+        }
+        y
+    }
+
+    /// *Edit › Format*, for the lines from `a` to `b`.
+    pub fn format(&mut self, a: usize, b: usize, side: Option<Side>, block: Option<Block>) {
+        let rows = self.head(a)..=b;
+        let heads: Vec<usize> = rows
+            .filter(|&y| y == 0 || !self.text[y - 1].goes_on)
+            .collect();
+        if let Some(s) = side {
+            let has = heads.iter().all(|&y| self.text[y].side == s);
+            for &y in &heads {
+                self.text[y].side = if has { Side::Left } else { s };
+            }
+        }
+        if let Some(b) = block {
+            let has = heads.iter().all(|&y| same_kind(self.text[y].block, b));
+            for &y in &heads {
+                self.text[y].block = if has { Block::Text } else { b };
+            }
+        }
+        for y in heads {
+            self.mark(y);
+        }
+    }
+
+    /// Italics (0) or bold (1) for the letters from `from` to `to`, or not any
+    /// more if all have it. `false` if there is nothing to change.
+    pub fn look(&mut self, from: Place, to: Place, which: usize) -> bool {
+        let mut found = Vec::new();
+        for y in from.0..=to.0 {
+            let p = &self.text[y];
+            let mut a = if y == from.0 { from.1 } else { 0 };
+            let mut b = if y == to.0 { to.1 } else { p.letters.len() };
+            let space = |k: usize| p.letters[k].c.is_whitespace();
+            while a < b && space(a) {
+                a += 1;
+            }
+            while a < b && space(b - 1) {
+                b -= 1;
+            }
+            if a < b {
+                found.push((y, a, b));
+            }
+        }
+        if found.is_empty() {
+            return false;
+        }
+        let shows = |l: &&Letter| !l.kind.whole() && l.c.is_alphanumeric();
+        let has = found.iter().all(|&(y, a, b)| {
+            let mut all = self.text[y].letters[a..b].iter().filter(shows).peekable();
+            all.peek().is_some() && all.all(|l| l.look.is_some_and(|look| look[which]))
+        });
+        for (y, a, b) in found {
+            for l in &mut self.text[y].letters[a..b] {
+                if let Some(look) = &mut l.look {
+                    look[which] = !has;
+                }
+            }
+            self.mark(y);
+        }
+        true
+    }
+}
