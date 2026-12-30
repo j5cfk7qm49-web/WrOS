@@ -1,0 +1,69 @@
+//! What the random projects of `play_exports.rs` found, each in its fewest
+//! steps. Every test here fails until its fault is fixed.
+
+use grimoire_core::clean::{Block, Side};
+use grimoire_core::editor::Editor;
+use grimoire_core::export::{ExportOptions, export};
+use grimoire_core::import;
+use grimoire_core::project::Project;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+/// A project with that one scene, and its file of that kind.
+fn exported(home: &Path, scene: &str, kind: &str) -> PathBuf {
+    let chapter = home.join("book/manuscript/01-Rain");
+    std::fs::create_dir_all(&chapter).unwrap();
+    std::fs::write(chapter.join("01-Scene.md"), scene).unwrap();
+    let options = ExportOptions {
+        docx: kind == "docx",
+        epub: kind == "epub",
+        markdown: kind == "md",
+        ..ExportOptions::default()
+    };
+    let project = Project::load(&home.join("book")).unwrap();
+    let files = export(&project, &options).unwrap().files;
+    let mut files = files.into_iter();
+    files
+        .find(|f| f.extension().is_some_and(|e| e == kind))
+        .unwrap()
+}
+
+/// The paragraphs of a Word file.
+fn paragraphs(file: &Path) -> Vec<String> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
+    let mut xml = String::new();
+    let mut part = zip.by_name("word/document.xml").unwrap();
+    part.read_to_string(&mut xml).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let all = doc.descendants().filter(|n| n.tag_name().name() == "p");
+    let words = |p: roxmltree::Node| -> String {
+        let runs = p.descendants().filter(|n| n.tag_name().name() == "t");
+        runs.filter_map(|t| t.text()).collect()
+    };
+    all.map(words).collect()
+}
+
+fn write(e: &mut Editor, words: &str) {
+    for c in words.chars() {
+        e.insert(c);
+    }
+}
+
+/// A poem is a quotation, set to the right, with an empty line between two
+/// verses. Export panics, whatever it goes out as. In the app that's a crash.
+#[test]
+fn a_poem_on_the_right_can_have_a_gap() {
+    let mut e = Editor::from_scene("");
+    e.clean = true;
+    write(&mut e, "The lamp is out");
+    e.newline();
+    e.newline();
+    write(&mut e, "The sea is in");
+    e.select_all();
+    e.set_paragraph(Some(Side::Right), Some(Block::Quote));
+    let home = tempfile::tempdir().unwrap();
+    let file = exported(home.path(), &e.text(), "docx");
+    let words = paragraphs(&file).join(" ");
+    assert!(words.contains("The lamp is out"), "{words}");
+    assert!(words.contains("The sea is in"), "{words}");
+}
