@@ -27,7 +27,7 @@ If a newer WrOS saved the book file, an older one leaves it alone and asks you t
 
 `typst/` in the project's folder has a plain copy of each chapter and note, in Typst. Typst is a way of writing pages as plain text, a bit like Markdown. Any editor can read the copies, and the free Typst program can make a PDF from them. WrOS writes them again when your words change. They stay on this laptop: Google Drive sync takes your scenes and notes, and leaves the copies out.
 
-If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name. If your answer can't be carried out, for example because another WrOS window has the project's book file, WrOS says so and asks again.
+If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name. If either version changes while the list is open, WrOS asks you to review it again. If your answer can't be carried out, for example because another WrOS window has the project's book file, WrOS says so and asks again.
 
 If emphasis is nested too deeply, WrOS keeps the paragraph as written in `#md`. The plain copy prints the signs too.
 

@@ -7,7 +7,7 @@
 
 use anyhow::Result;
 use grimoire_book::Newer;
-use grimoire_book::store::{Busy, Edited, Store, had_one, is_there};
+use grimoire_book::store::{Busy, Edited, StaleCopy, Store, had_one, is_there};
 use grimoire_copy::Trouble;
 use grimoire_core::{atomic, history, project};
 use std::path::Path;
@@ -251,6 +251,14 @@ fn keep_up(root: &Path, work: &Receiver<Job>, say: &Sender<Note>) {
                         "{file} is as it was: another WrOS window has this project's book file. Close it and answer again."
                     )));
                 }
+            }
+            Err(e) if e.is::<StaleCopy>() => {
+                if let Some(store) = &store
+                    && let Ok(copies) = store.edited_copies()
+                {
+                    asked = copies;
+                }
+                let _ = say.send(Note::Say(e.to_string()));
             }
             Err(e) => {
                 // What it has in mind may be half of something. The disk isn't.

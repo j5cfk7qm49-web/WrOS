@@ -106,6 +106,18 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+/// The scene or changed copy no longer matches the offer.
+#[derive(Debug)]
+pub struct StaleCopy;
+
+impl std::fmt::Display for StaleCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The scene or its plain copy changed. Review it again.")
+    }
+}
+
+impl std::error::Error for StaleCopy {}
+
 /// A plain copy that somebody changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edited {
@@ -115,6 +127,7 @@ pub struct Edited {
     pub file: String,
     /// What it says now.
     pub typst: String,
+    original: String,
 }
 
 /// An open book file.
@@ -740,7 +753,8 @@ impl Store {
     /// Every plain copy that isn't what WrOS wrote there.
     pub fn edited_copies(&self) -> Result<Vec<Edited>> {
         let mut out = Vec::new();
-        let current = copies(&self.book.state());
+        let state = self.book.state();
+        let current = copies(&state);
         for (at, text) in &self.seen.copy_texts {
             let Some((place, wrote)) = current.get(text).filter(|_| !text.is_empty()) else {
                 continue;
@@ -760,6 +774,7 @@ impl Store {
                     text: text.clone(),
                     file: at.clone(),
                     typst: now,
+                    original: mark_of(state.texts[text].typst.as_bytes()),
                 });
             }
         }
@@ -849,6 +864,22 @@ impl Store {
         Ok(seen)
     }
 
+    fn check_offer(&self, edited: &Edited) -> Result<()> {
+        no_copy_link(&self.root, &edited.file)?;
+        let state = self.book.state();
+        let same_text = self.seen.copy_texts.get(&edited.file) == Some(&edited.text)
+            && state.texts.get(&edited.text).is_some_and(|text| {
+                !text.gone && mark_of(text.typst.as_bytes()) == edited.original
+            });
+        if !same_text
+            || !bytes_at(&self.root.join(&edited.file))?
+                .is_some_and(|bytes| bytes == edited.typst.as_bytes())
+        {
+            return Err(StaleCopy.into());
+        }
+        Ok(())
+    }
+
     /// The changed copy goes into the book and into the project's folder. The
     /// folder must hold what the book has: take it in first. If this fails,
     /// open the book file again; the copy is still there to ask about.
@@ -866,7 +897,7 @@ impl Store {
         edited: &Edited,
         write: impl FnMut(&Path, Option<&str>, Option<&str>) -> Result<()>,
     ) -> Result<Vec<String>> {
-        no_copy_link(&self.root, &edited.file)?;
+        self.check_offer(edited)?;
         let words = without_head(&edited.typst, &edited.file);
         self.book.take_copy(&edited.text, words)?;
         // From here on it's the book's own words, so it may be written over.
@@ -877,7 +908,7 @@ impl Store {
 
     /// The changed copy stays out of the book. It's kept beside the new one.
     pub fn leave_copy(&mut self, edited: &Edited) -> Result<()> {
-        no_copy_link(&self.root, &edited.file)?;
+        self.check_offer(edited)?;
         for (at, _) in copies(&self.book.state()).into_values() {
             no_copy_link(&self.root, &at)?;
         }
