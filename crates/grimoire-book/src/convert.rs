@@ -387,6 +387,8 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     stopped()?;
     book_copy::rename_new(at, &moved.new)?;
     atomic::sync_parent(&moved.new);
+    #[cfg(test)]
+    tests::AFTER_PUBLISH.with(|flag| assert!(!flag.replace(false), "interrupted after publishing"));
     Ok(())
 }
 

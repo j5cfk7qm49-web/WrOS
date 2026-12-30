@@ -290,6 +290,23 @@ fn r2_two_windows_converting_one_project() {
     assert!(first.is_ok() && other.unwrap().is_err());
 }
 
+thread_local! {
+    pub(super) static AFTER_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn the_sync_guard_survives_an_interruption_after_publication() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    AFTER_PUBLISH.with(|flag| flag.set(true));
+    assert!(std::panic::catch_unwind(|| go(&old)).is_err());
+    assert!(moved_to(&old).unwrap().is_dir());
+    // This is the path used by both the app and the installed sync helper.
+    assert!(old.join(NOTE).is_file());
+    assert!(has_moved(&old));
+}
+
 #[test]
 fn r2_a_move_without_a_sync_guard_is_reported() {
     let _data = own_data();
