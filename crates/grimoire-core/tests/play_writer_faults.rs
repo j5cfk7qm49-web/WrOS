@@ -169,3 +169,17 @@ fn a_scene_break_shows_no_backslash() {
     e.line_break();
     assert!(!shown(&e)[0].1.contains('\\'), "{:?}", shown(&e));
 }
+
+/// Two lines are joined, and what they make looks like an item, so its number
+/// is protected with a backslash. The cursor is left between the backslash and
+/// the dot. `Enter` there makes a line break in the paragraph, not a paragraph.
+#[test]
+fn enter_after_a_protected_number_parts_the_paragraph() {
+    let mut e = page("1\n. one");
+    go(&mut e, 1, 0);
+    e.backspace();
+    assert_eq!(shown(&e), [text("1. one")]);
+    e.newline();
+    assert_eq!(shown(&e), [text("1"), text(". one")]);
+    assert_eq!(e.text(), "1\n. one");
+}
