@@ -308,7 +308,7 @@ fn the_sync_guard_survives_an_interruption_after_publication() {
 }
 
 #[test]
-fn r2_a_move_without_a_sync_guard_is_reported() {
+fn a_move_cannot_publish_without_a_sync_guard() {
     let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
@@ -318,7 +318,8 @@ fn r2_a_move_without_a_sync_guard_is_reported() {
         }
     });
     assert!(result.is_err());
-    assert!(moved_to(&old).unwrap().is_dir());
+    assert!(moved_to(&old).is_none());
+    assert_eq!(beside(&old), ["The Lamp"]);
 }
 
 #[test]

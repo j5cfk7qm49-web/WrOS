@@ -52,7 +52,7 @@ fn words_for(step: Step) -> String {
 
 impl App {
     pub(crate) fn can_move_format(&self) -> bool {
-        convert::is_old(&self.project.root) && !convert::has_moved(&self.project.root)
+        convert::can_move(&self.project.root)
     }
 
     pub(crate) fn changed_copies(&self) -> usize {

@@ -9,6 +9,7 @@ use grimoire_core::paths::data_dir;
 use grimoire_core::{atomic, book_copy, project::Project, projects_shelf, recovery};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
+use std::io::{ErrorKind, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(test)]
@@ -138,6 +139,20 @@ impl Moved {
         Ok(())
     }
 
+    fn clear_unpublished_note(&self, old: &Path) -> Result<()> {
+        if self.token.is_some()
+            && note(old).is_some_and(|pending| pending.trying && pending.token == self.token)
+        {
+            let path = old.join(NOTE);
+            match fs::remove_file(&path) {
+                Ok(()) => atomic::sync_parent(&path),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
     fn happened(&self) -> bool {
         if !self.trying {
             return true;
@@ -185,11 +200,21 @@ pub fn has_moved(old: &Path) -> bool {
     old.join(NOTE).is_file()
 }
 
+fn note(old: &Path) -> Option<Moved> {
+    serde_json::from_slice(&read_regular(&old.join(NOTE)).ok()?).ok()
+}
+
+/// Can the same computer resume a move that stopped before publishing?
+pub fn can_move(old: &Path) -> bool {
+    is_old(old)
+        && (!has_moved(old)
+            || note(old).is_some_and(|pending| pending.is_a_try_at(old) && !pending.happened()))
+}
+
 /// Where this project went, if it was moved before.
 pub fn moved_to(old: &Path) -> Option<PathBuf> {
-    let note = read_regular(&old.join(NOTE)).ok();
-    if let Some(m) = note.and_then(|b| serde_json::from_slice::<Moved>(&b).ok()) {
-        return Some(m.new);
+    if let Some(moved) = note(old).filter(Moved::happened) {
+        return Some(moved.new);
     }
     let id = projects_shelf::project_id_of(old);
     let same = |m: &Moved| m.same_source(old, id.as_deref()) && m.happened();
@@ -294,6 +319,7 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     let before = list()?.1.into_iter().filter(|m| m.is_a_try_at(old));
     for pending in before {
         pending.clear_staging()?;
+        pending.clear_unpublished_note(old)?;
     }
     let new = place_for(old)?;
     let mut moved = Moved {
@@ -310,24 +336,23 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     remember(&moved)?;
     if let Err(e) = make(&mut moved, stop, step) {
         moved.clear_staging()?;
+        moved.clear_unpublished_note(old)?;
         give_up(&moved)?;
         return Err(e);
     }
     moved.trying = false;
+    let ours = note(old).is_some_and(|pending| pending.trying && pending.token == moved.token);
     if moved.clear_staging().is_ok() {
         moved.hidden = None;
         moved.token = None;
         moved.staging = None;
     }
-    // It's there now, and the list says so already. The old folder's note is
-    // for other computers, and it may be a folder nobody can write in.
+    // The pending note already blocks sync. The finished note also remembers
+    // the destination if the new project is moved away later.
     let _ = remember(&moved);
-    leave_note(&moved).with_context(|| {
-        format!(
-            "The new project is in {}. The old project may still sync. Turn off sync there.",
-            moved.new.display()
-        )
-    })?;
+    if ours {
+        let _ = atomic::write(&old.join(NOTE), &serde_json::to_vec_pretty(&moved)?);
+    }
     Ok(moved.new)
 }
 
@@ -385,6 +410,8 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     // A window whose save had to wait may leave a recovery copy during the checks.
     require_settled(unsettled_recovery(&source).next())?;
     stopped()?;
+    leave_pending_note(moved)?;
+    stopped()?;
     book_copy::rename_new(at, &moved.new)?;
     atomic::sync_parent(&moved.new);
     #[cfg(test)]
@@ -392,9 +419,18 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     Ok(())
 }
 
-fn leave_note(moved: &Moved) -> Result<()> {
-    fs::create_dir_all(moved.old.join(".grimoire"))?;
-    atomic::write(&moved.old.join(NOTE), &serde_json::to_vec_pretty(moved)?)
+fn leave_pending_note(moved: &Moved) -> Result<()> {
+    let (held, folder) = book_copy::create_project_folder(&moved.old, Path::new(".grimoire"))?;
+    let path = folder.join("moved-to-new-format.json");
+    let mut stage = tempfile::NamedTempFile::new_in(&folder)?;
+    stage.write_all(&serde_json::to_vec_pretty(moved)?)?;
+    stage.as_file().sync_all()?;
+    stage.persist_noclobber(&path)?;
+    #[cfg(target_os = "linux")]
+    held.sync_all()?;
+    #[cfg(not(target_os = "linux"))]
+    drop(held);
+    Ok(())
 }
 
 /// Hold the list while it's read, changed and written back: two projects can

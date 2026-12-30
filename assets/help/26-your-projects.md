@@ -60,6 +60,8 @@ A copy can hold up to 100,000 files and folders. Past that, WrOS won't save it o
 
 To open one, choose *File › Open another project…*, then *Open a copy…* and enter the ZIP's path. From a terminal, run `grimoire "The Long Night 2026-11-16.zip"`. WrOS unpacks the archive into the projects folder and opens it as a project of its own. The ZIP stays intact and WrOS adds a number if the folder name is taken. The opened project starts local, with its own Google Drive setup. You can also unpack it by hand and open the resulting folder.
 
+If a move stops just before the new project appears, try the move again on this laptop. The old folder stops syncing at that stage. If the new project is already there, open it instead.
+
 ## Starting a project
 
 *File › New project…* (or type *new project* in `Ctrl-K`).

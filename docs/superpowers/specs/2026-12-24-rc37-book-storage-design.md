@@ -126,12 +126,10 @@ Built and tested with simulated devices. The screens stay simple, as decided.
    and one in the old project say so.
 3. Copy into a hidden folder beside the old one, make the book, write it, open it again, and compare every word of every
    scene in order. Stop on any difference.
-4. Write in the list where the new project will be, then rename the finished folder into place in one step, then write the note
-   in the old project. Stopped before the rename, only a hidden folder is left, and the next try clears it because the list
-   names it. Stopped right after it, the list already leads to the new project, so there is never a second one.
-   The list of moved projects in the data folder is changed under a file lock, because two windows can move two
-   projects at once. Moving the same project in two windows at once isn't handled: one can disturb the other's hidden
-   folder, but nothing of the old project is lost.
+4. Record the destination in the list and write a sync guard in the old folder before publishing the new one.
+   A stop before publication leaves the old folder intact. Retrying on the same laptop clears its unfinished copy
+   and guard. A stop right after publication leaves the guard in place and the list leads to the new project.
+   The old project cannot sync during that gap. The list and each source conversion are serialized on Linux.
 5. The new project has a new identity, so it gets a new Drive folder. The old one stops syncing and stays until the
    writer deletes it.
 
