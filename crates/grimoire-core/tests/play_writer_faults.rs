@@ -183,3 +183,14 @@ fn enter_after_a_protected_number_parts_the_paragraph() {
     assert_eq!(shown(&e), [text("1"), text(". one")]);
     assert_eq!(e.text(), "1\n. one");
 }
+
+/// A backslash that's typed isn't on the page. It goes to the end of the line,
+/// where it says that the paragraph goes on, so the next one is joined to it.
+#[test]
+fn a_backslash_that_is_typed_stays() {
+    let mut e = page("\nThe lamp went out.");
+    write(&mut e, "either\\or");
+    let one = shown(&e);
+    assert!(!e.face(0).goes_on, "{:?}", e.text());
+    assert_eq!(one[0], text("either\\or"));
+}
