@@ -324,6 +324,48 @@ fn a_copy_changed_outside_is_offered_and_never_written_over() {
     assert!(!store.edited_copies().unwrap().is_empty(), "still offered");
 }
 
+#[test]
+fn a_changed_copy_must_still_match_what_was_offered() {
+    for take in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        change(&root, HARBOUR, "Nobody came.", "Everybody came.");
+        let offered = store.edited_copies().unwrap().remove(0);
+        change(&root, HARBOUR, "Everybody came.", "Somebody came.");
+        let current = fs::read_to_string(root.join(HARBOUR)).unwrap();
+        let before = own(&root);
+        let result = if take {
+            store.take_copy(&offered, guarded).map(drop)
+        } else {
+            store.leave_copy(&offered)
+        };
+        assert!(result.is_err());
+        assert_eq!(own(&root), before);
+        assert_eq!(fs::read_to_string(root.join(HARBOUR)).unwrap(), current);
+        assert_eq!(store.edited_copies().unwrap()[0].typst, current);
+    }
+}
+
+#[test]
+fn a_changed_copy_cannot_take_the_place_of_newer_scene_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    change(&root, HARBOUR, "Nobody came.", "Everybody came.");
+    let offered = store.edited_copies().unwrap().remove(0);
+    change(&root, WREN, "went out", "burned");
+    store.take_in(false).unwrap();
+    assert!(store.take_copy(&offered, guarded).is_err());
+    assert!(
+        fs::read_to_string(root.join(WREN))
+            .unwrap()
+            .contains("burned")
+    );
+    let up_to_date = store.edited_copies().unwrap().remove(0);
+    store.take_copy(&up_to_date, guarded).unwrap();
+}
+
 const STORM: &str = "typst/manuscript/01-Part/02-Storm.typ";
 
 /// The first scene of a chapter's copy, with the line that begins it.
