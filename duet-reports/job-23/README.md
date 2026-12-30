@@ -58,7 +58,7 @@ The phone keeps the Tauri shell with new screens. The desktop gets WrOS's own ap
 
 One set of web screens in Tauri for Android, Windows, and later macOS and Linux. The Rust below is shared.
 
-- **To build:** every screen of WrOS again. That's what about 160,000 lines in `src/` do today, without the test files. First the core has to be taken out of `App`, steps 4 and 6 of report 13.
+- **To build:** every screen of WrOS again. That's what about 160,000 lines in `src/` do today, without the test files. First `App` has to come apart, and that goes further than steps 4 and 6 of report 13.
 - **For it:** free in its look, screen readers work, and phone and desktop look alike. But a phone and a tiling desk share few screens, so the gain is smaller than it sounds.
 
 ### C. A native app for each
