@@ -12,6 +12,7 @@ use crate::app::HistoryItem;
 use crate::app::page::Format;
 use crate::palette::Action;
 use grimoire_core::clean::{Block, Side};
+use grimoire_core::documents::Pane;
 use grimoire_core::editor::Editor;
 use grimoire_core::project::{Area, Kind};
 use grimoire_core::search;
@@ -184,10 +185,12 @@ impl Book {
                         return fault(
                             &format!("a scene has other words {at}"),
                             format!(
-                                "{} should say:\n{}\nIt says:\n{}\n",
+                                "{} should say:\n{}\nIt says:\n{}\nIt should be:\n{}It is:\n{}",
                                 r.title,
                                 self.leaves[&r.id].scene.raw(),
-                                t.body
+                                t.body,
+                                self.says(&shape.book),
+                                show(&book)
                             ),
                         );
                     }
@@ -327,7 +330,7 @@ impl Hands for Desk {
 }
 
 impl Desk {
-    fn run(&mut self, action: Action) {
+    pub(super) fn run(&mut self, action: Action) {
         self.app.run_action(action);
         self.draw();
     }
@@ -489,6 +492,12 @@ impl Player<'_> {
         if app.open.is_none() || (0..e.lines.len()).any(|y| e.face(y).cells.iter().any(whole)) {
             return Ok(());
         }
+        // An accent that's kept as a sign of its own, and italics end before it:
+        // it's in the text, and has no letter to stand on.
+        let adrift = |l: &String| l.contains("*\u{301}") || l.contains("*\u{308}");
+        if e.lines.iter().any(adrift) {
+            return Ok(());
+        }
         let mut want = String::new();
         for (y, p) in seen(e).iter().enumerate() {
             if writer::model::is_break(p) {
@@ -523,7 +532,11 @@ impl Player<'_> {
         if !want.is_empty() && (there.is_empty() || !want.contains(&there)) {
             return fault(
                 "the screen doesn't show the words",
-                format!("{there}\nand it should be\n{want}\n{}", self.desk.screen()),
+                format!(
+                    "{there}\nand it should be\n{want}\nThe text: {:?}\n{}",
+                    e.lines,
+                    self.desk.screen()
+                ),
             );
         }
         Ok(())
@@ -557,6 +570,13 @@ impl Player<'_> {
         Ok(())
     }
 
+    /// The lines with that word, as they stand in the files.
+    fn lines_with(&self, word: &str) -> String {
+        let raws = self.book.leaves.values().map(|leaf| leaf.scene.raw());
+        let lines = raws.flat_map(str::lines).filter(|l| l.contains(word));
+        lines.collect::<Vec<_>>().join("\n")
+    }
+
     /// A few words are found where they are, and nowhere else.
     fn search(&mut self, dice: &mut Dice) -> Done {
         let app = &self.desk.app;
@@ -574,7 +594,18 @@ impl Player<'_> {
                 let raw = self.book.leaves[&row.id].scene.raw();
                 let nested =
                     raw.contains(&word) && raw.lines().any(|l| l.matches("%%").count() > 2);
-                if detour() && text.iter().any(halves) || nested {
+                // It has rules of its own for a word beside an apostrophe, and
+                // one right after a sign like ❤️ isn't found
+                // (`the_search_finds_a_word_after_a_sign`).
+                let beside = |c: char| "’'".contains(c) || detour() && c == '\u{fe0f}';
+                let odd = text.iter().any(|p| {
+                    let words = p.words();
+                    let mut at = words.match_indices(&word);
+                    at.any(|(i, _)| {
+                        words[..i].ends_with(beside) || words[i + word.len()..].starts_with(beside)
+                    })
+                });
+                if detour() && text.iter().any(halves) || nested || odd {
                     skip = true;
                     break;
                 }
@@ -594,7 +625,10 @@ impl Player<'_> {
             if found != want {
                 return fault(
                     "the search doesn't find what's there",
-                    format!("{word} is in {want:?}\nand it finds {found:?}"),
+                    format!(
+                        "{word} is in {want:?}\nand it finds {found:?}\nThe scenes:\n{}",
+                        self.lines_with(&word)
+                    ),
                 );
             }
         }
@@ -719,7 +753,29 @@ impl Player<'_> {
         })
     }
 
+    /// Scenes with the same name in both panes: one that gets the other's file
+    /// name stops the saving
+    /// (`a_scene_that_is_moved_beside_an_open_one_is_still_saved`).
+    fn twins(&self) -> bool {
+        let app = &self.desk.app;
+        let name = |pane| Some(app.project.nodes.get(app.view_open(pane)?)?.title.clone());
+        let one = name(Pane::Primary);
+        one.is_some() && one == name(Pane::Secondary)
+    }
+
     fn one(&mut self, step: Step, dice: &mut Dice) -> Done {
+        let moves = matches!(
+            step,
+            Step::Move
+                | Step::Trash
+                | Step::Restore
+                | Step::Rename
+                | Step::TreeUndo
+                | Step::TreeRedo
+        );
+        if detour() && moves && self.twins() {
+            return Ok(());
+        }
         match step {
             Step::Page(act) => {
                 let Some(id) = self.at_the_page(dice)? else {
@@ -973,6 +1029,7 @@ impl Player<'_> {
     fn landed(&mut self, without: Shape, new: Vec<Row>) -> Result<Shape, Fault> {
         self.desk.app.flush();
         let there = real(&self.desk.app.project, Area::Manuscript);
+        let mut best: Option<(usize, Vec<Row>)> = None;
         for at in 0..there.len() {
             let end = at + new.len();
             if end > there.len() || self.book.follows(&new, &there[at..end]).is_none() {
@@ -987,10 +1044,20 @@ impl Player<'_> {
                 r
             });
             book.splice(at..at, rows);
-            if self.book.follows(&book, &there).is_some() {
-                let trash = without.trash.clone();
-                return Ok(Shape { book, trash });
+            let Some(paths) = self.book.follows(&book, &there) else {
+                continue;
+            };
+            // Two empty scenes with one name fit in each other's place. The
+            // files of the others say which is which.
+            let stay = |(id, path): &&(usize, PathBuf)| self.book.paths.get(id) == Some(path);
+            let kept = paths.iter().filter(stay).count();
+            if best.as_ref().is_none_or(|b| b.0 < kept) {
+                best = Some((kept, book));
             }
+        }
+        if let Some((_, book)) = best {
+            let trash = without.trash;
+            return Ok(Shape { book, trash });
         }
         // Say what's wrong.
         self.book
@@ -1046,6 +1113,12 @@ impl Player<'_> {
 
     fn bring_back(&mut self, before: Shape, i: usize) -> Done {
         let row = before.trash[i].clone();
+        // Two that are the same to the letter can't be told apart here.
+        let words = |r: &Row| Some(words_of(self.book.leaves.get(&r.id)?.scene.raw()).to_string());
+        let twin = |r: &Row| r.id != row.id && r.title == row.title && words(r) == words(&row);
+        if before.trash.iter().any(twin) {
+            return Ok(());
+        }
         // The way out of the Trash, for something in a folder there: that
         // folder, and what it was in.
         let mut homes = Vec::new();

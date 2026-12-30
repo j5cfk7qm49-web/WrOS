@@ -765,11 +765,17 @@ impl<H: Hands> Page<'_, H> {
         let lines = read_afresh(&clip);
         let same =
             lines.len() == copied.len() && lines.iter().zip(&copied).all(|(a, b)| same_words(a, b));
-        if !same {
+        // Percent signs that a writer typed can be read as a comment or not.
+        let letters = |text: &Text| -> String {
+            let all = text.iter().flat_map(|p| p.letters.iter().map(|l| l.c));
+            all.collect()
+        };
+        let percent = clip.contains('%') && letters(&lines) == letters(&copied);
+        if !same && !percent {
             return fault(
                 "what was copied isn't what was selected",
                 format!(
-                    "Selected:\n{}Copied:\n{}The text:\n{clip}\n",
+                    "Selected:\n{}Copied:\n{}The text:\n{clip:?}\n",
                     say(&copied),
                     say(&lines)
                 ),

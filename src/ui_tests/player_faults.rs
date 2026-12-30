@@ -120,6 +120,17 @@ impl Desk {
     }
 }
 
+/// A heart, and a word right after it without a space.
+#[test]
+fn the_search_finds_a_word_after_a_sign() {
+    let mut d = small("heart-search", &[("Lamp", "She wrote ❤️Kestrel on it.")]);
+    d.run_find("Kestrel");
+    let Overlay::FindBook { hits, .. } = &d.app.overlay else {
+        panic!("{}", d.screen());
+    };
+    assert_eq!(hits.len(), 1);
+}
+
 /// A line begins with a number and is no item, like a date. The writer opens
 /// Source and types a word before it. On the page the whole paragraph is a
 /// piece of code now, with the signs of Typst in it.
@@ -158,4 +169,32 @@ fn exporting_a_poem_on_the_right_leaves_the_desk_open() {
     d.draw();
     d.key(KeyCode::Char('x'));
     assert!(d.root.join("exports").is_dir(), "{}", d.screen());
+}
+
+/// Every chapter has a scene with the name Lamp. One is on the page, the one of
+/// the next chapter in the second pane. The first is moved into that chapter:
+/// both get the file name the other pane had. From then on nothing is saved.
+#[test]
+fn a_scene_that_is_moved_beside_an_open_one_is_still_saved() {
+    let d = small("two-lamps", &[("Lamp", "It burned.")]);
+    let root = d.app.project.root.clone();
+    let next = root.join("manuscript/01-Part-One/02-Storm");
+    fs::create_dir_all(&next).unwrap();
+    let words = "---\ntitle: \"Lamp\"\n---\n\nIt blew.\n";
+    fs::write(next.join("01-Lamp.md"), words).unwrap();
+    let mut w = Desk::open(root.clone(), 100, 40);
+    let nodes = &mut w.app.project.nodes;
+    nodes.iter_mut().for_each(|n| n.expanded = true);
+    w.app.refresh_visible();
+    w.run(Action::EditSecondary(next.join("01-Lamp.md")));
+    pick(&mut w, "Lamp", 0);
+    w.key(KeyCode::Enter);
+    w.app.focus = Focus::Tree;
+    w.key(KeyCode::Char('J'));
+    assert_eq!(outline(&w), ["Part One", "Rain", "Storm", "Lamp", "Lamp"]);
+    w.app.focus = Focus::Editor;
+    w.typed("Suddenly ");
+    assert!(w.app.commit_saves(), "{}", w.app.msg);
+    let disk = fs::read_to_string(next.join("01-Lamp.md")).unwrap();
+    assert!(disk.contains("Suddenly It burned."), "{disk}");
 }
