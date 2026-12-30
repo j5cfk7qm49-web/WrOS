@@ -957,3 +957,21 @@ fn a_project_that_moved_right_before_the_power_went_opens_again() {
     assert!(look["folders"]["Documents/The Lamp"]["scenes"].is_array());
     assert_eq!(look["open"]["root"], "home/Documents/The Lamp");
 }
+
+/// *Merge* a project from a USB stick. The power goes when everything is
+/// there, but before WrOS says so, and the writer merges once more.
+#[test]
+fn a_merge_that_is_done_again_adds_the_same_scene_once() {
+    let l = Laptop::new("import-merge");
+    assert!(l.work(Some(("unlink .wros-import-", 1))));
+    assert!(!l.work(None));
+    let look = l.look();
+    let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
+        .as_array()
+        .unwrap();
+    let theirs = scenes
+        .iter()
+        .filter(|s| s["text"].as_str().unwrap().contains("on931"));
+    let files: Vec<_> = theirs.map(|s| s["file"].as_str().unwrap()).collect();
+    assert_eq!(files.len(), 1, "{files:#?}");
+}
