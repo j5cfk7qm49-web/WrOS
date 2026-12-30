@@ -110,3 +110,22 @@ fn a_word_from_a_heading_is_pasted_as_a_word() {
         assert_eq!(shown(&e)[1], text("The Storm came."), "{line}");
     }
 }
+
+/// Cut a heading or a quotation and paste it on an empty line. With another
+/// line in the same cut it stays what it was. Alone, it's words with a sign.
+#[test]
+fn a_heading_that_is_pasted_alone_is_one() {
+    let mut e = page("# Storm\nIt rained.\n");
+    choose(&mut e, (0, 0), (0, 5));
+    let clip = e.selected_text().unwrap();
+    go(&mut e, 2, 0);
+    e.insert_str(&clip);
+    assert_eq!(shown(&e)[2], heading("Storm"));
+
+    let mut e = page("> Storm\nIt rained.\n");
+    choose(&mut e, (0, 0), (0, 5));
+    let clip = e.selected_text().unwrap();
+    go(&mut e, 2, 0);
+    e.insert_str(&clip);
+    assert_eq!(shown(&e)[2], (Block::Quote, "Storm".into()));
+}
