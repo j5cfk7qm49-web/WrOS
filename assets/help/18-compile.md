@@ -9,7 +9,7 @@ When the project is ready to send, *Export…* in the menu (*Export for readers*
 - **A title page**: your contact block top left, "about 82,000 words" top right (rounded the way publishers expect), the title halfway down, and your byline under it.
 - **Every page after it**: Times New Roman 12, double-spaced, one-inch margins, half-inch indents, and `Surname / KEYWORD / page` in the top right corner.
 - **Chapters** start a third of the way down a new page; a part shares its first chapter's page. A Prologue or Epilogue keeps its own heading.
-- **Scene breaks** are a centred `#`, and the manuscript ends with END. A break you typed inside a scene counts too: `***`, `* * *`, `---`, `#`, `~` or `⁂`, alone on its line.
+- **Scene breaks** are a centred `#`, and the manuscript ends with END. A break you typed inside a scene counts too: `***`, `* * *`, `---`, `#`, `~` or `⁂`, alone on its line. An empty heading adds no break.
 - **Letters and verses**, the lines that start with `>`, are set in from both sides, here and in every other export. Lines that follow each other stay together, so a poem keeps its lines, and an empty `>` line between them is the gap between two verses.
 - **Links** to your notebook come out as their words: `[[Vess]]` is Vess in the book.
 - **Stars inside a word** that you'd rather not spell out (`d**n`) stay stars.

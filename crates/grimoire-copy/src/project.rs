@@ -11,6 +11,8 @@ use grimoire_book::store::{BOOK, COPIES, DIR, Store, to_file};
 use grimoire_book::working::{Reader, working};
 use grimoire_book::{Newer, Working};
 use grimoire_core::atomic;
+use grimoire_core::book_copy::open_regular;
+use grimoire_core::project::DEFAULT_GITIGNORE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read as _};
@@ -108,9 +110,10 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
 pub fn stamp(root: &Path) -> String {
     let mut all = Vec::new();
     let mut chapters = Vec::new();
-    walk(root, "", &mut all, &mut chapters, &mut Vec::new());
+    let mut left = Vec::new();
+    walk(root, "", &mut all, &mut chapters, &mut left);
     let files = stamp_files(all.into_iter().map(|(at, _)| (root.join(&at), at)));
-    let contents = Mark::of_bytes(format!("{files} {chapters:?}").as_bytes()).sha256;
+    let contents = Mark::of_bytes(format!("{files} {chapters:?} {left:?}").as_bytes()).sha256;
     match forget::count(root) {
         0 => contents,
         n => format!("{contents} {n}"),
@@ -153,11 +156,11 @@ fn walk(
             continue;
         };
         let at = format!("{dir}{name}");
-        if is_passing(&at) {
+        if is_passing(&at) || (at == ".gitignore" && default_gitignore(&entry.path())) {
             continue;
         }
         if name.starts_with('.') && !at.starts_with(HIDDEN) && at != ".grimoire" {
-            leave(&at, "it's hidden, and WrOS didn't make it".into());
+            leave(&at, "it's a hidden file outside WrOS's own data".into());
             continue;
         }
         match fs::symlink_metadata(entry.path()) {
@@ -177,6 +180,18 @@ fn walk(
     for folder in folders {
         walk(root, &folder, out, chapters, left);
     }
+}
+
+fn default_gitignore(path: &Path) -> bool {
+    let expected = DEFAULT_GITIGNORE.as_bytes();
+    let Ok(file) = open_regular(path) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && bytes == expected
 }
 
 /// Is it only for now, or only for this computer? The link to the readable
@@ -397,7 +412,9 @@ mod tests {
         let store = Store::create(&root).unwrap();
         let ignore = root.join(".gitignore");
         let includes_ignore = |copy: &Project| {
-            copy.files.iter().any(|file| file.name.ends_with(".gitignore"))
+            copy.files
+                .iter()
+                .any(|file| file.name.ends_with(".gitignore"))
         };
         fs::write(&ignore, ".grimoire/\n").unwrap();
         let made = project(&store, &stage, "2026-12-25").unwrap();

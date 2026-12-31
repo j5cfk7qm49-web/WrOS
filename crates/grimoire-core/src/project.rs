@@ -31,6 +31,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use toml::Value;
 
+/// The local Git rule created when WrOS starts a project.
+pub const DEFAULT_GITIGNORE: &str = ".grimoire/\n";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProjectMeta {
     pub title: String,
@@ -2266,7 +2269,7 @@ fn scaffold_sections(root: &Path, title: Option<&str>, shape: &Shape, mla: bool)
             if mla { "Essay" } else { "Article" }
         ),
     )?;
-    write_new(&root.join(".gitignore"), ".grimoire/\n")?;
+    write_new(&root.join(".gitignore"), DEFAULT_GITIGNORE)?;
     crate::sessions::assign_id(root, false)?;
 
     fs::create_dir(&manuscript).with_context(|| format!("creating {}", manuscript.display()))?;
@@ -2381,7 +2384,7 @@ fn scaffold_kind(
     }
 
     add_sections(root, true)?;
-    write_new(&root.join(".gitignore"), ".grimoire/\n")?;
+    write_new(&root.join(".gitignore"), DEFAULT_GITIGNORE)?;
     Ok(())
 }
 

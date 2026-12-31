@@ -1,5 +1,5 @@
 //! Bounded, public-source footnote parsing shared by native publishing adapters.
-use super::{Side, side_alone, signs};
+use super::{Side, empty_sign, side_alone, signs};
 use crate::notes;
 use anyhow::{Result, ensure};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
@@ -201,21 +201,28 @@ pub(super) fn code_lines(text: &str, all: bool) -> impl Iterator<Item = (&str, b
 /// middle. A scene without footnotes leaves them out too.
 fn tidy(text: &str) -> String {
     let lines: Vec<&str> = text.split('\n').collect();
+    let paragraphs = crate::clean::paragraphs(&lines);
     let mut out: Vec<&str> = Vec::with_capacity(lines.len());
-    for (i, (line, fence)) in code_lines(text, true).enumerate() {
+    for (i, ((line, fence), at)) in code_lines(text, true).zip(paragraphs).enumerate() {
         let said = line.trim_end();
         let slashes = said.bytes().rev().take_while(|&b| b == b'\\').count();
         let last = lines.get(i + 1).is_none_or(|next| next.trim().is_empty());
+        let dangling = last && slashes % 2 == 1 && slashes < said.len();
+        let words = if dangling {
+            &said[..said.len() - 1]
+        } else {
+            said
+        };
         out.push(if fence {
             line
-        } else if side_alone(said) {
+        } else if side_alone(said) || empty_sign(words, at.kind(line)) {
             ""
         } else if let (Side::Centre | Side::Right, words) = Side::of(said)
             && crate::pictures::alone(words).is_some()
         {
             words
-        } else if last && slashes % 2 == 1 && slashes < said.len() {
-            &said[..said.len() - 1]
+        } else if dangling {
+            words
         } else {
             line
         });

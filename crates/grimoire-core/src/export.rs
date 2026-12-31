@@ -1570,6 +1570,15 @@ fn side_alone(line: &str) -> bool {
         .any(|side| line == side.sign().trim_end())
 }
 
+/// The sign was read before trimming, so `# ` is still a heading rather
+/// than a scene break. An aligned quotation can also end with just its sign.
+fn empty_sign(line: &str, (kind, sign): (crate::clean::Block, usize)) -> bool {
+    use crate::clean::Block as Sign;
+    let (side, words) = Side::of(line);
+    (matches!(kind, Sign::Heading(_)) || (kind == Sign::Quote && side != Side::Left))
+        && words.get(sign..).is_none_or(|s| s.trim().is_empty())
+}
+
 /// The first paragraph of `text`, and what comes after it. That is a line,
 /// and the next one too where a backslash ends it.
 fn paragraph(text: &str) -> (&str, &str) {
@@ -1624,11 +1633,12 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
         }
         y += count;
         rest = after.strip_prefix('\n').unwrap_or(after);
-        let (side, mark, words) = signs(l, kind);
-        let block = if l.is_empty() || side_alone(l) {
+        if l.is_empty() || side_alone(l) || empty_sign(l, kind) {
             gap = true;
             continue;
-        } else if let Some(found) = alone(words) {
+        }
+        let (side, mark, words) = signs(l, kind);
+        let block = if let Some(found) = alone(words) {
             if code.as_mut().is_some_and(|inside| inside(offset)) {
                 Block::Para(l)
             } else {
@@ -3647,7 +3657,10 @@ mod tests {
     fn assert_one_scene_break(notes: bool) {
         let (markdown, word, ebook) = exports_with_empty_paragraphs("# ", notes);
         let md = markdown.lines().filter(|line| *line == "\\#").count();
-        let docx = word.iter().filter(|(style, _)| style == "SceneBreak").count();
+        let docx = word
+            .iter()
+            .filter(|(style, _)| style == "SceneBreak")
+            .count();
         let epub = ebook.matches("class=\"break\"").count();
         assert_eq!([md, docx, epub], [1; 3], "Markdown, Word and EPUB");
     }

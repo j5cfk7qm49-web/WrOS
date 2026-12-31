@@ -456,6 +456,7 @@ impl Kept {
     fn line(&self) -> String {
         let all = || self.things.values();
         let behind: Vec<&Thing> = all().filter(|t| t.behind.is_some()).collect();
+        let left: usize = all().map(|t| t.left).sum();
         let mut line = if let Some(first) = behind.iter().find(|t| t.why.is_some()) {
             let why = first.why.as_deref().unwrap_or_default();
             format!("Not complete: {}: {why}", names(&behind))
@@ -466,11 +467,15 @@ impl Kept {
             let made = made.with_timezone(&Local);
             let today = made.date_naive() == Local::now().date_naive();
             let made = made.format(if today { "%H:%M" } else { "%-d %B, %H:%M" });
-            format!("Complete · last copy {made}")
+            let status = if left == 0 {
+                "Complete"
+            } else {
+                "Not complete"
+            };
+            format!("{status} · last copy {made}")
         } else {
             "No complete copy yet".into()
         };
-        let left: usize = all().map(|t| t.left).sum();
         if left > 0 {
             line.push_str(&format!(" · {} can't be copied", files(left)));
         }
