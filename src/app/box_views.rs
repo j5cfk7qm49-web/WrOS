@@ -207,6 +207,17 @@ impl App {
         });
     }
 
+    pub(crate) fn box_view_takes_text(&self) -> bool {
+        let state = match self.desk_view {
+            DeskView::Help => &self.box_views.help,
+            DeskView::Tutorial => &self.box_views.tutorial,
+            DeskView::Music => &self.box_views.music,
+            DeskView::Pins => &self.box_views.pins,
+            _ => return false,
+        };
+        state.as_ref().is_some_and(Overlay::takes_text)
+    }
+
     pub(crate) fn draw_box_view(&mut self, f: &mut Frame, area: Rect, t: &Theme) {
         let state = self.box_state(self.desk_view);
         let over = std::mem::replace(&mut self.overlay, state);

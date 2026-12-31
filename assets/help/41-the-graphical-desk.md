@@ -41,6 +41,8 @@ editor below**.
 Each works as it does in its box, with the same keys, and it keeps its place
 while you write. Esc closes it when the box would have closed. With Help open
 beside the page, F1 goes to it and shows the topic for where you were.
+You can use **Paste** from the menu or **Find anything** while a text field
+in one of these views has focus.
 
 F11 gives the second editor a view of its own. From Write, F11 goes there. In
 it, F11 closes it and keeps the document, the selection and undo. Tab goes back

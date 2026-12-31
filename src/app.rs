@@ -2464,7 +2464,12 @@ impl App {
     /// if session history is on. False (with a message) if something couldn't
     /// be saved; its words are in recovery either way.
     pub fn try_quit(&mut self) -> bool {
-        self.save_before_leaving() && self.sync_before_leave() && self.copy_before_leave()
+        self.project_settings_are_safe() && self.finish_quit()
+    }
+
+    /// The save pass also used when the session is already closing.
+    pub(crate) fn finish_quit(&mut self) -> bool {
+        self.save_for_exit() && self.sync_before_leave() && self.copy_before_leave()
     }
 
     /// The same as [`App::sync_tick`], without the wait.
@@ -2474,7 +2479,19 @@ impl App {
         self.sync_tick();
     }
 
+    pub(crate) fn project_settings_are_safe(&mut self) -> bool {
+        if self.stuck_on.is_some() {
+            self.msg = "Finish with the project settings box before leaving.".into();
+            return false;
+        }
+        true
+    }
+
     fn save_before_leaving(&mut self) -> bool {
+        self.project_settings_are_safe() && self.save_for_exit()
+    }
+
+    fn save_for_exit(&mut self) -> bool {
         // Outline is independent of the missing project.
         if self.folder_is_away() {
             return self.words_are_safe() && self.save_outline_panes();
@@ -3129,7 +3146,10 @@ impl App {
             return None;
         }
         match action {
-            Action::Undo | Action::Redo | Action::Paste if !self.has_active_desk_editor() => {
+            Action::Undo | Action::Redo if !self.has_active_desk_editor() => {
+                Some("Open a note or text field first.")
+            }
+            Action::Paste if !self.has_active_desk_editor() && !self.box_view_takes_text() => {
                 Some("Open a note or text field first.")
             }
             Action::Save if !self.has_active_outline_draft() => {
@@ -5614,19 +5634,34 @@ impl App {
         }
         let mut next = Project::load(&root)?;
         self.project.hand_over(&mut next);
-        // Gone from where it was: its words are kept where the next start
-        // looks for them, out of the way of a new scene with its name. If
-        // they can't be, nothing is given up: the project stays as it is.
-        let mut gone = None;
-        for old in &unsaved {
-            if !next.nodes.iter().any(|n| n.path == old.path) {
-                recovery::keep(&root, &old.path, &old.file_text())?;
-                recovery::keep_unlisted(&root, &old.path, &[])?;
-                gone = Some(format!(
+        // Keep unsaved words separately if we can't carry them into the new
+        // tree. If recovery fails, leave the project as it is.
+        let mut kept_for_recovery = None;
+        let mut carry = Vec::new();
+        for old in unsaved {
+            let notice = match next
+                .nodes
+                .iter()
+                .enumerate()
+                .find(|(_, n)| n.path == old.path)
+            {
+                Some((i, n)) if n.kind == Kind::Scene && !n.read_only => {
+                    carry.push((i, old));
+                    continue;
+                }
+                Some(_) => format!(
+                    "WrOS can't read {}. Its unsaved words are kept for recovery.",
+                    old.title
+                ),
+                None => format!(
                     "{} isn't in the project any more · its unsaved words are kept, and offered next time",
                     old.title
-                ));
-            }
+                ),
+            };
+            recovery::keep_unlisted(&root, &old.path, &[])?;
+            recovery::keep(&root, &old.path, &old.file_text())?;
+            recovery::keep_unlisted(&root, &old.path, &[])?;
+            kept_for_recovery = Some(notice);
         }
         self.project = next;
         for n in &mut self.project.nodes {
@@ -5640,17 +5675,15 @@ impl App {
             other.open =
                 other_path.and_then(|p| self.project.nodes.iter().position(|n| n.path == p));
         }
-        for old in unsaved {
-            if let Some(i) = self.project.nodes.iter().position(|n| n.path == old.path) {
-                let n = &mut self.project.nodes[i];
-                // The title and other fields follow the kept front matter,
-                // not what's on disk.
-                Self::apply_frontmatter(n, old.front);
-                n.body = old.body;
-                n.seen = old.seen;
-                n.stat = None;
-                self.mark_changed(i);
-            }
+        for (i, old) in carry {
+            let n = &mut self.project.nodes[i];
+            // The title and other fields follow the kept front matter,
+            // not what's on disk.
+            Self::apply_frontmatter(n, old.front);
+            n.body = old.body;
+            n.seen = old.seen;
+            n.stat = None;
+            self.mark_changed(i);
         }
         // Nothing unsaved in the editor, and the file says something else (a
         // link rewritten by a move or its undo, a change from elsewhere): show
@@ -5682,11 +5715,11 @@ impl App {
         if self.view_open(Pane::Secondary).is_none() {
             self.swap_editor_context(Pane::Primary);
         }
-        if let Some(gone) = gone {
+        if let Some(kept) = kept_for_recovery {
             // Whatever made the project be read again says its own piece
             // next, over this one. The notices keep it.
-            self.deck.shell.notices.push(&gone);
-            self.msg = gone;
+            self.deck.shell.notices.push(&kept);
+            self.msg = kept;
         }
         // Whatever changed the outline changed the folder.
         if let Some(book) = &mut self.book_file {

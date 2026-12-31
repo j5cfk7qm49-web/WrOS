@@ -8,6 +8,7 @@ use crate::page_worker::{Ask, Letters, Press, Told};
 use grimoire_core::settings::Headings;
 use ratatui::style::{Color, Modifier, Style};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::mpsc::TryRecvError;
 use wros_graphics::unifont;
 use wros_wayland::image::{Bitmap, Placement};
 
@@ -100,15 +101,12 @@ impl BigLetters {
             }
             return;
         };
-        for told in press.told.try_iter().collect::<Vec<_>>() {
-            match told {
-                Told::Letters(letters) => self.letters = Some(letters),
-                _ => self.failed = self.letters.is_none(),
-            }
+        match press.told.try_recv() {
+            Ok(Told::Letters(letters)) => self.letters = Some(letters),
+            Ok(_) | Err(TryRecvError::Disconnected) => self.failed = true,
+            Err(TryRecvError::Empty) => return,
         }
-        if self.letters.is_some() || self.failed {
-            self.press = None;
-        }
+        self.press = None;
     }
 
     /// A heading's row at `area`. `edges` are the chars of the line the cursor

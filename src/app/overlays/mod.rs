@@ -69,19 +69,13 @@ pub(super) use sources::catalogue_row;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use sources::quote::AFTER_QUOTE_SOURCE_SAVE;
 
-impl App {
-    /// Whether the box that's up lies over the whole desk. What the corkboard
-    /// asks (a name, a yes) does too, as the board did.
-    pub(crate) fn box_over_the_desk(&self) -> bool {
-        self.overlay.over_the_desk() || (self.cork_back.is_some() && self.overlay != Overlay::None)
-    }
-
-    /// Whether the box that's up has somewhere for typed words to go. A
+impl Overlay {
+    /// Whether this box has somewhere for typed words to go. A
     /// paste only ever goes into one of those: pasted over a list, every
     /// letter would run as a key ("Tuesday" on the corkboard sends a scene
     /// to the Trash and answers yes).
-    pub fn overlay_takes_text(&self) -> bool {
-        match &self.overlay {
+    pub(super) fn takes_text(&self) -> bool {
+        match self {
             Overlay::NewBook { .. }
             | Overlay::ExportWrosLibrary { .. }
             | Overlay::CopyPath { .. }
@@ -111,6 +105,18 @@ impl App {
             Overlay::Player { typing, .. } => *typing,
             _ => false,
         }
+    }
+}
+
+impl App {
+    /// Whether the box that's up lies over the whole desk. What the corkboard
+    /// asks (a name, a yes) does too, as the board did.
+    pub(crate) fn box_over_the_desk(&self) -> bool {
+        self.overlay.over_the_desk() || (self.cork_back.is_some() && self.overlay != Overlay::None)
+    }
+
+    pub fn overlay_takes_text(&self) -> bool {
+        self.overlay.takes_text()
     }
 
     /// Paste into the box that's up. Its rows are one line each, so a line

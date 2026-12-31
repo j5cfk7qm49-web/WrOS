@@ -2071,6 +2071,10 @@ fn on_key_inner(app: &mut App, k: KeyEvent, confirm_quit: &mut bool) -> bool {
 const NO_QUIT: &str = "Saved as you go. To stop, lock or shut down in Battery and power.";
 
 fn quit_or_arm(app: &mut App, armed: &mut bool) -> bool {
+    if !app.project_settings_are_safe() {
+        *armed = false;
+        return false;
+    }
     if *armed {
         // Whatever is still unsaved has to be safe somewhere first.
         app.commit_saves();
@@ -2111,7 +2115,7 @@ fn save_on_the_way_out(app: &mut App) -> bool {
 /// Leaving for any reason but a key (the window closed, the terminal broke):
 /// save what can be saved and keep the rest in recovery.
 fn save_or_rescue(app: &mut App) {
-    if !app.try_quit() {
+    if !app.finish_quit() {
         app.rescue();
     }
 }

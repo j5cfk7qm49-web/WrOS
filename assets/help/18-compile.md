@@ -113,7 +113,7 @@ The header keyword is typed or pasted. Leave it empty and it's the title's first
 
 Also in *Settings › Writing › Manuscript* and `Ctrl-K`: your byline (a pen name is fine), your legal name, address, phone, email, and your agent if you have one. They go on the title page. `Enter` goes to the next row, and `Esc` saves. Rows you leave alone keep their spacing. Until there's a name and an email, the export box says so.
 
-These boxes write to the project's `project.toml` and change only the lines they need to. If that file has a mistake in it, WrOS says which line, leaves the file alone and keeps your box open. A second `Esc` closes it without saving.
+These boxes write to the project's `project.toml` and change only the lines they need to. If that file has a mistake in it, WrOS says which line, leaves the file alone and keeps your box open. A second `Esc` closes it without saving. If a save fails, finish with the settings box before leaving the project.
 
 ## PDF
 
