@@ -106,6 +106,24 @@ struct Entry<'a> {
     at: Range<usize>,
 }
 
+#[test]
+fn r7_hashes_in_a_delayed_quoted_scalar_are_not_comments() {
+    let front = "title:\n  # Keep this remark.\n  \"Room\n  #3\n  under stairs\"\nother: Still here\n";
+    assert_eq!(get(front, "title").as_deref(), Some("Room #3 under stairs"));
+    let changed = set(Some(front), "title", "A new title");
+    assert!(changed.contains("# Keep this remark."));
+    assert!(!changed.contains("#3"));
+    assert_eq!(get(&changed, "other").as_deref(), Some("Still here"));
+}
+
+#[test]
+fn r7_multiline_metadata_items_are_read_by_both_accessors() {
+    let front = "aliases:\n  - Kae\n    the Ferryman\n  # Keep.\n  - \"Room\n    #3\"\n  - Lake\n";
+    let items = ["Kae the Ferryman", "Room #3", "Lake"];
+    assert_eq!(list(front, "aliases"), items);
+    assert_eq!(get(front, "aliases").as_deref(), Some(items.join(", ").as_str()));
+}
+
 impl<'a> Entry<'a> {
     /// Whether each continuation line begins inside a quoted scalar.
     fn under_with_quotes(&self) -> impl Iterator<Item = (&'a str, bool)> + use<'a> {

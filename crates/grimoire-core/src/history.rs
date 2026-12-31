@@ -575,6 +575,33 @@ mod passage_tests {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[cfg(target_os = "linux")]
+    fn r7_interrupted_publication_leaves_no_truncated_history_version() {
+        use crate::atomic::drive::{Cant, FILL_AT, that_cant};
+        let d = root("short-history");
+        let scene = d.join("manuscript/01-Lamp.md");
+        fs::write(&scene, "A whole revision.").unwrap();
+        let when = Local::now();
+        let _cant = that_cant(Cant {
+            claim: true,
+            link: true,
+            ..Default::default()
+        });
+        let err = snapshot_at_with_hook(&d, &scene, "A whole revision.", None, when, &|path| {
+            FILL_AT.set(Some(path.to_owned()));
+        })
+        .unwrap_err();
+        FILL_AT.take();
+        assert!(versions(&d, &scene).is_empty());
+        let recovery = fs::read_dir(dir_for(&d, &scene))
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .find(|path| fs::read_to_string(path).ok().as_deref() == Some("A whole revision."))
+            .unwrap();
+        assert!(format!("{err:#}").contains(&recovery.display().to_string()));
+    }
+
+    #[test]
     fn review_simultaneous_history_entries_survive() {
         let d = root("race");
         let scene = d.join("chapter.md");

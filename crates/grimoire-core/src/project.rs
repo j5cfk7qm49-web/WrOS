@@ -7527,6 +7527,37 @@ sections = [\"nested-keep\"]
         fs::remove_dir_all(&root_in).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7_outline_moves_never_leave_a_linked_scene_pointing_at_other_words() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let first = root.join("manuscript/01-Prologue");
+        let next = root.join("manuscript/02-Part/01-Chapter");
+        let target = root.join("characters");
+        let other = root.join("manuscript/characters");
+        for dir in [&first, &next, &target, &other] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(target.join("Lamp.md"), "The first words.").unwrap();
+        fs::write(other.join("Lamp.md"), "Other words.").unwrap();
+        let link = first.join("01-Scene.md");
+        symlink("../../characters/Lamp.md", &link).unwrap();
+        let moved = crate::moving::move_to(
+            root,
+            &link,
+            &crate::moving::Spot::First(next.clone()),
+        );
+        assert!(moved.is_err());
+        assert_eq!(fs::read_to_string(&link).unwrap(), "The first words.");
+        assert!(fs::read_dir(&next).unwrap().next().is_none());
+
+        let same = first.join("02-Lamp.md");
+        apply_moves(root, &[(link, same.clone())], true).unwrap();
+        assert_eq!(fs::read_to_string(same).unwrap(), "The first words.");
+    }
+
     #[cfg(unix)]
     #[test]
     fn cr264_4974106389_blocks_export_when_chapter_lists_but_cannot_stat_scene() {

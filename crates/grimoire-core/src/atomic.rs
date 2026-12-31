@@ -455,8 +455,13 @@ fn no_wider(source: &fs::File, copy: &fs::File) -> io::Result<()> {
         unix::fs::{MetadataExt, PermissionsExt},
     };
     let old = source.metadata()?;
-    let same_group = old.gid() == copy.metadata()?.gid()
-        || unsafe { libc::fchown(copy.as_raw_fd(), libc::uid_t::MAX, old.gid()) } == 0;
+    #[cfg(test)]
+    let refused_group = drive::cant().own;
+    #[cfg(not(test))]
+    let refused_group = false;
+    let same_group = !refused_group
+        && (old.gid() == copy.metadata()?.gid()
+            || unsafe { libc::fchown(copy.as_raw_fd(), libc::uid_t::MAX, old.gid()) } == 0);
     copy_access_list(source, copy)?;
     let mut mode = old.mode() & 0o666;
     if !same_group {
@@ -1326,6 +1331,23 @@ pub(crate) mod drive {
         #[cfg(not(unix))]
         return io::Error::from_raw_os_error(50);
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn r7_a_copy_with_a_group_it_cannot_keep_stays_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = drive::scratch("group-rights");
+    let source = dir.join("scene.md");
+    fs::write(&source, "Lamplight.").unwrap();
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o606)).unwrap();
+    let _cant = drive::that_cant(drive::Cant {
+        own: true,
+        ..Default::default()
+    });
+    let copy = stage_like(&dir.join("history.md"), b"Lamplight.", &source).unwrap();
+    assert_eq!(fs::read_to_string(&copy).unwrap(), "Lamplight.");
+    assert_eq!(copy.metadata().unwrap().permissions().mode() & 0o777, 0o600);
 }
 
 #[cfg(test)]

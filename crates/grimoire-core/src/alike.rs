@@ -92,6 +92,16 @@ mod tests {
     use crate::dice::{Dice, many};
 
     #[test]
+    fn r7_a_match_needs_an_occurrence_for_each_repeated_run() {
+        let repeated = "a".repeat(100);
+        let distinct = "a".repeat(16) + &"b".repeat(85);
+        for (a, b) in [(&repeated, &distinct), (&distinct, &repeated)] {
+            assert!(!same_scene(a, b));
+        }
+        assert!(same_scene(&repeated, &(repeated.clone() + "Next came rain.")));
+    }
+
+    #[test]
     fn r6_equal_length_comparisons_are_symmetric() {
         let repeated = "a".repeat(100);
         let distinct = "a".repeat(16) + &"b".repeat(84);

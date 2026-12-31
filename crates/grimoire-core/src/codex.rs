@@ -561,6 +561,27 @@ mod r2_tests {
     use super::*;
 
     #[test]
+    fn r7_an_ambiguous_filename_link_keeps_its_own_label() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::create_dir(root.join("manuscript")).unwrap();
+        std::fs::create_dir(root.join("places")).unwrap();
+        std::fs::write(
+            root.join("places/01-Lamp.md"),
+            "---\ntitle: The tower\n---\nLight.",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("places/02-Room.md"),
+            "---\ntitle: The room\naliases: [01-Lamp.md]\n---\nDark.",
+        )
+        .unwrap();
+        let p = Project::load(root).unwrap();
+        assert_eq!(link_name(&p, "01-Lamp.md"), "01-Lamp.md");
+        assert_eq!(link_name(&p, "places/01-Lamp.md"), "The tower");
+    }
+
+    #[test]
     fn r2_a_filename_link_shows_the_title() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();

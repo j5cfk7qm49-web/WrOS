@@ -973,6 +973,123 @@ mod tests {
     use crate::clean::{BOLD, ITALIC};
 
     #[test]
+    fn r7_empty_paragraph_starts_do_not_keep_a_continuation_marker() {
+        for (before, after, edit) in [
+            ("a\\\ntwo", "\ntwo", 0),
+            ("one\\\ntwo", "one\n\ntwo", 1),
+            ("one\\\ntwo\\\nthree", "\nthree", 2),
+            ("one\\\ntwo", "onenew\n\ntwo", 3),
+        ] {
+            let mut e = page(before);
+            match edit {
+                0 => {
+                    e.place(0, 1);
+                    e.backspace();
+                }
+                1 => {
+                    e.place(0, 3);
+                    e.newline();
+                }
+                2 => {
+                    e.select((0, 0), (1, 3));
+                    e.delete_selection();
+                }
+                _ => {
+                    e.place(0, 3);
+                    e.insert_str("new\n");
+                }
+            }
+            assert_eq!(e.text(), after, "edit {edit}");
+            assert!(e.undo());
+            assert_eq!(e.text(), before);
+        }
+        let mut e = page("one\\\na\\\nthree");
+        e.place(1, 1);
+        e.backspace();
+        assert_eq!(e.text(), "one\\\n\\\nthree");
+        assert!(e.face(1).goes_on);
+    }
+
+    #[test]
+    fn r7_enter_on_a_continued_bullet_starts_another_bullet() {
+        let mut e = page("• milk\\\ntwo pints");
+        e.scene_end();
+        e.newline();
+        e.insert_str("Bread");
+        assert_eq!(e.text(), "• milk\\\ntwo pints\n• Bread");
+    }
+
+    #[test]
+    fn r7_removing_a_paragraph_sign_counts_through_undo_and_redo() {
+        use crate::measure::Origin;
+        for (text, enter) in [
+            ("• ", true),
+            ("1. ", true),
+            ("> ", true),
+            ("# The lamp", false),
+            ("1. The lamp", false),
+            ("• The lamp", false),
+            ("> The lamp", false),
+        ] {
+            let mut e = page(text);
+            e.measure_operations(true);
+            e.place(0, e.line_start(0));
+            if enter {
+                e.newline();
+            } else {
+                e.backspace();
+            }
+            let n = text.chars().take_while(|&c| c != ' ').count() as u64 + 1;
+            let check = |e: &mut Editor, origin, added, removed| {
+                let changes = e.take_mutations();
+                assert_eq!(changes.len(), 1, "{text:?}");
+                assert_eq!(changes[0].origin, origin);
+                assert_eq!(changes[0].counts.inserted_chars, added);
+                assert_eq!(changes[0].counts.deleted_chars, removed);
+            };
+            check(&mut e, Origin::Formatting, 0, n);
+            assert!(e.undo());
+            assert_eq!(e.text(), text);
+            check(&mut e, Origin::Undo, n, 0);
+            assert!(e.redo());
+            check(&mut e, Origin::Redo, 0, n);
+        }
+    }
+
+    #[test]
+    fn r7_emphasis_with_signs_visible_leaves_numbering_intact() {
+        let original = "1. First\\\nwith more\n2. Second\n3. Third";
+        let mut e = Editor::from_scene(original);
+        e.select((0, 0), (0, e.line_len(0)));
+        assert!(e.toggle_wrap("*"));
+        assert_eq!(e.text(), "1. *First*\\\nwith more\n2. Second\n3. Third");
+        assert!(e.toggle_wrap("*"));
+        assert_eq!(e.text(), original);
+        assert!(e.undo());
+        assert_eq!(e.text(), "1. *First*\\\nwith more\n2. Second\n3. Third");
+    }
+
+    #[test]
+    fn r7_styling_a_passage_keeps_its_blank_separator() {
+        for (kind, expected) in [
+            (Block::Number(1), "1. One\n\n2. Two"),
+            (Block::Bullet, "• One\n\n• Two"),
+            (Block::Heading(1), "# One\n\n# Two"),
+            (Block::Quote, "> One\n\n> Two"),
+        ] {
+            let mut e = page("One\n\nTwo");
+            e.select((0, 0), (2, 3));
+            assert!(e.set_paragraph(None, Some(kind)));
+            assert_eq!(e.text(), expected);
+            assert!(e.undo());
+            assert_eq!(e.text(), "One\n\nTwo");
+            e.place(1, 0);
+            assert!(e.set_paragraph(None, Some(kind)));
+            assert_eq!(e.face(1).block, kind);
+        }
+    }
+
+    #[test]
     fn r5_double_click_uses_the_word_on_the_page() {
         let mut e = page("It was un*real*ly cold.");
         e.place(0, 12);
