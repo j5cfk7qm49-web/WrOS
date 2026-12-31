@@ -695,7 +695,7 @@ impl<H: Hands> Page<'_, H> {
     pub fn take(&mut self, a: Place, b: Place, cuts: bool) -> Done {
         let mut copied = Edit::copy(&self.scene.now, a, b);
         let full_line = a.1 == 0 && b.1 == self.scene.now[b.0].letters.len();
-        if a.0 == b.0 && !(cuts && full_line) {
+        if a.0 == b.0 && !(full_line && (cuts || self.scene.now.len() == 1)) {
             copied[0].block = Block::Text;
             copied[0].side = Side::Left;
         }

@@ -34,6 +34,12 @@ fn words(n: i64) -> String {
 
 /// The book's words when today began: what a day's share is worked out from,
 /// so it holds still while the words come.
+fn progress_for_goal(app: &App) -> impl Fn(usize) -> usize + use<> {
+    let morning = at_day_start(app);
+    let current = app.daily_progress().total;
+    move |goal| if morning >= goal { current } else { morning }
+}
+
 fn at_day_start(app: &App) -> usize {
     let now = app.daily_progress();
     let change = now.written.unsigned_abs() as usize;
@@ -200,7 +206,7 @@ fn facts(app: &App, record: &[days::Day], today: NaiveDate, t: &Theme) -> Vec<Li
         });
     }
     if let Some(by) = meta.finish_by {
-        let (figure, rest) = match days::a_day(at_day_start(app), goal, by, today) {
+        let (figure, rest) = match days::a_day(progress_for_goal(app)(goal), goal, by, today) {
             Some(n) => (
                 format!("{} a day", words(n as i64)),
                 format!(" gets you there by {}", short_date(by, today)),
@@ -380,7 +386,7 @@ impl App {
 
     pub(super) fn on_goals_key(&mut self, key: Key) {
         let today = chrono::Local::now().date_naive();
-        let written = at_day_start(self);
+        let written = progress_for_goal(self);
         let kept = self.project.meta.daily_target;
         let Overlay::Goals {
             sel,
@@ -450,7 +456,7 @@ impl App {
         if *sel == BY && by.trim().is_empty() {
             *day = thousands(kept);
         } else if let Some(date) = days::read_date(by, today)
-            && let Some(n) = days::a_day(written, goal, date, today)
+            && let Some(n) = days::a_day(written(goal), goal, date, today)
         {
             *day = thousands(n);
         }
@@ -527,7 +533,7 @@ fn about_the_date(app: &App, by: &str, book: &str) -> String {
     };
     let whole = date.format("%A, %B %-d, %Y");
     let goal = line::figure(book).unwrap_or(0);
-    match days::a_day(at_day_start(app), goal, date, today) {
+    match days::a_day(progress_for_goal(app)(goal), goal, date, today) {
         Some(n) => format!("{whole}. From today that's {} a day.", count(n, "word")),
         None if date < today => format!("{whole}. That day has gone by."),
         None => format!("{whole}. The words are there already."),

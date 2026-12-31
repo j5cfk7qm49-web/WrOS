@@ -205,7 +205,15 @@ fn counted(p: &Project, chapter: usize) -> (Option<usize>, usize) {
                     .map(|s| s.words())
                     .sum();
                 let here = at == chapter;
-                if (here || words > 0) && !is_unnumbered(&n.title) {
+                if (here
+                    || n.children.iter().any(|&c| {
+                        let s = &p.nodes[c];
+                        s.kind == Kind::Scene
+                            && s.compile
+                            && !super::printable(p, &s.body).is_empty()
+                    }))
+                    && !is_unnumbered(&n.title)
+                {
                     *number += 1;
                 }
                 if !here {
@@ -940,7 +948,11 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         std::fs::write(root.join("novel.toml"), "title = 'The Lantern'\n").unwrap();
-        for (chapter, text) in [("01-Harbour", "First."), ("02-Mill", "TK"), ("03-Hill", "Third.")] {
+        for (chapter, text) in [
+            ("01-Harbour", "First."),
+            ("02-Mill", "TK"),
+            ("03-Hill", "Third."),
+        ] {
             let dir = root.join("manuscript").join(chapter);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("01-Scene.md"), text).unwrap();

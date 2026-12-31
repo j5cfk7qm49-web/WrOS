@@ -288,7 +288,10 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             if touch[i] == Touch::Typed {
                 (block, rest) = (Block::Text, words.clone());
             }
-            if touch[i] == Touch::Fresh && let Some(after) = words.strip_prefix("- ") {
+            if touch[i] == Touch::Fresh
+                && words != p.words()
+                && let Some(after) = words.strip_prefix("- ")
+            {
                 (block, rest) = (Block::Bullet, after.into());
             }
             let sign = words.chars().count() - rest.chars().count();
@@ -526,7 +529,12 @@ impl Edit {
         let (one, two) = match p.block {
             Block::Heading(_) if start && !end => (Block::Text, p.block),
             Block::Heading(_) if end => (p.block, Block::Text),
-            Block::Text if matches!(self.text[head].block, Block::Number(_)) => {
+            Block::Text
+                if matches!(
+                    self.text[head].block,
+                    Block::Number(_) | Block::Bullet | Block::Quote
+                ) =>
+            {
                 (Block::Text, self.text[head].block)
             }
             b => (b, b),
@@ -575,7 +583,7 @@ impl Edit {
             ),
             (
                 Para {
-                    goes_on: p.goes_on && !rest.is_empty(),
+                    goes_on: p.goes_on,
                     letters: rest,
                     ..Para::default()
                 },
@@ -656,9 +664,10 @@ impl Edit {
     pub fn cut(&mut self, from: Place, to: Place) {
         let ((y0, k0), (y1, k1)) = (from, to);
         if y0 == y1 {
+            let continued = y0 > 0 && self.text[y0 - 1].goes_on;
             let p = &mut self.text[y0];
             p.letters.drain(k0..k1);
-            p.goes_on &= !p.letters.is_empty();
+            p.goes_on &= continued || !p.letters.is_empty();
             self.mark(y0);
             self.caret = from;
             return;
@@ -670,7 +679,9 @@ impl Edit {
             a = a.empty_beside();
         }
         b.letters.drain(..k1);
-        let (p, k) = Self::joined(a, b);
+        let carry = b.goes_on;
+        let (mut p, k) = Self::joined(a, b);
+        p.goes_on = carry && (!p.letters.is_empty() || y0 > 0 && self.text[y0 - 1].goes_on);
         self.put(y0..y1 + 1, vec![(p, Touch::Kept)]);
         self.caret = (y0, k);
     }
@@ -738,7 +749,7 @@ impl Edit {
         if at == 0 && new[end].0.block == Block::Text {
             new[end].1 = Touch::Kept;
         }
-        new[end].0.goes_on = old.goes_on && !rest.is_empty();
+        new[end].0.goes_on = old.goes_on && (at > 0 || !rest.is_empty() || new[end - 1].0.goes_on);
         if !rest.is_empty() && new[end].1 == Touch::Fresh {
             new[end].1 = Touch::Either;
         }
@@ -781,13 +792,15 @@ impl Edit {
     /// *Edit › Format*, for the lines from `a` to `b`.
     pub fn format(&mut self, a: usize, b: usize, side: Option<Side>, block: Option<Block>) {
         let rows = self.head(a)..=b;
-        let heads: Vec<usize> = rows
+        let mut heads: Vec<usize> = rows
             .filter(|&y| y == 0 || !self.text[y - 1].goes_on)
             .collect();
+        if heads.iter().any(|&y| self.text[y] != Para::default()) {
+            heads.retain(|&y| self.text[y] != Para::default());
+        }
         if let Some(s) = side {
             let has = heads.iter().all(|&y| self.text[y].side == s);
             for &y in &heads {
-                if self.text[y].letters.is_empty() && self.text[y].block == Block::Text { continue; }
                 self.text[y].side = if has { Side::Left } else { s };
             }
         }

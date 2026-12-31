@@ -727,13 +727,24 @@ impl Run {
             explain(&self.shelf)?;
             kept.explained = true;
         }
+        let device = Device::here(&self.state, &resume::machine_name())?;
         let mut id = own_id(kept, root, &ready.id, &[]);
         if thing.id != id {
             // After losing the local map even a matching device and project
             // ID cannot distinguish two folders copied by hand.
             if ready.kind == Kind::Project {
                 let remote = self.shelf.list("projects")?;
-                id = own_id(kept, root, &ready.id, &remote);
+                let here: Vec<_> = remote
+                    .into_iter()
+                    .filter(|entry| {
+                        entry
+                            .name
+                            .split_once('/')
+                            .and_then(|(_, path)| path.split_once('/'))
+                            .is_some_and(|(of, _)| of == device.id)
+                    })
+                    .collect();
+                id = own_id(kept, root, &ready.id, &here);
             }
             (thing.id, thing.number, thing.reserved) = (id, 0, 0);
             // A stopped first upload can already have put history on Drive.
@@ -746,7 +757,7 @@ impl Run {
             kind: ready.kind,
             id: thing.id.clone(),
             title: ready.title,
-            device: Device::here(&self.state, &resume::machine_name())?,
+            device,
             book: ready.book,
             time: Utc::now().to_rfc3339(),
             wros: env!("CARGO_PKG_VERSION").into(),
@@ -1284,7 +1295,8 @@ mod tests {
         assert!(
             !sent
                 .iter()
-                .any(|a| a.starts_with("copy-put projects/") && !a.contains(&format!("projects/{id}/"))),
+                .any(|a| a.starts_with("copy-put projects/")
+                    && !a.contains(&format!("projects/{id}/"))),
             "{sent:?}"
         );
         let (script, env) = drive(&red.dir.path().join("drive"));
@@ -1292,7 +1304,10 @@ mod tests {
         let found = look(&shelf).unwrap().found;
         assert_eq!(found.len(), 2);
         let times: Vec<_> = found.iter().map(|f| f.manifest.time.clone()).collect();
-        assert!(times[0] > times[1], "the newest copy comes first: {times:?}");
+        assert!(
+            times[0] > times[1],
+            "the newest copy comes first: {times:?}"
+        );
     }
 
     #[test]

@@ -709,13 +709,15 @@ impl Node {
 
     /// Set a list in the frontmatter (`aliases`), Obsidian's way.
     pub fn set_meta_list(&mut self, key: &str, items: &[String]) {
-        self.front = Some(set_front_list(self.front.as_deref(), key, items));
+        self.front = Some(set_front_list(self.front.as_deref(), key, items))
+            .filter(|f| !f.trim().is_empty());
     }
 
     /// Change one frontmatter value, leaving every other line of the block
     /// exactly as it was, and keep the fields read from it in step.
     pub fn set_meta(&mut self, key: &str, value: &str) {
-        self.front = Some(set_front(self.front.as_deref(), key, value));
+        self.front =
+            Some(set_front(self.front.as_deref(), key, value)).filter(|f| !f.trim().is_empty());
         let v = one_line(value);
         let v = (!v.is_empty()).then_some(v);
         match key {
@@ -3003,7 +3005,7 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
         return Some(warning.into());
     }
     let mut seen = std::collections::HashSet::new();
-    let mut changed = std::collections::HashSet::new();
+    let mut changed = std::collections::HashMap::new();
     let mut changes = String::new();
     for (name, was) in origins
         .text
@@ -3022,7 +3024,7 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
         {
             use std::fmt::Write;
             let _ = writeln!(changes, "{name}\t{}", now.display());
-            changed.insert(name);
+            changed.insert(name, format!("{name}\t{}", now.display()));
         }
     }
     if changes.is_empty() {
@@ -3031,14 +3033,19 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
     if queue_origins(&trash, origins.last, &changes).is_ok() {
         let settled = read_origins(&trash);
         if settled.whole && settled.complete {
+            // Keep the last entry in its original slot, including across undo.
             let mut kept = std::collections::HashSet::new();
-            let mut lines: Vec<_> = settled
+            let mut lines: Vec<_> = origins
                 .text
                 .lines()
                 .rev()
-                .filter(|line| {
-                    line.split_once('\t')
-                        .is_none_or(|(name, _)| !changed.contains(name) || kept.insert(name))
+                .filter_map(|line| {
+                    if let Some((name, _)) = line.split_once('\t')
+                        && let Some(update) = changed.get(name)
+                    {
+                        return kept.insert(name).then_some(update.as_str());
+                    }
+                    Some(line)
                 })
                 .collect();
             lines.reverse();

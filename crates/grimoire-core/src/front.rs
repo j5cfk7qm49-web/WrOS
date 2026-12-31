@@ -55,7 +55,7 @@ fn is_front_matter(front: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
         small |= key.starts_with(char::is_lowercase);
     }
-    keys > 0 && (!words || small)
+    front.trim().is_empty() || keys > 0 && (!words || small)
 }
 
 /// The key at the left edge of a line, and what stands after its colon.
@@ -1058,7 +1058,7 @@ mod tests {
             let body = *d.pick(&BODIES);
             let raw = format!("---{eol}{front}---{eol}{body}");
             let (read, below) = split(&raw);
-            if !entries.iter().any(|(k, _)| k.is_some()) {
+            if !front.trim().is_empty() && !entries.iter().any(|(k, _)| k.is_some()) {
                 assert_eq!((read, below), (None, raw.as_str()), "seed {seed}");
                 return;
             }

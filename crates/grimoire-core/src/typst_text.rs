@@ -835,7 +835,8 @@ fn source_without_redundant_signs(piece: &str) -> String {
             && *has_words
             && piece[end..]
                 .trim_start_matches(|c: char| c.is_ascii_digit())
-                .starts_with(". ")
+                .strip_prefix('.')
+                .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with(r"\u{20}"))
         {
             out.push_str(&leaf[1..]);
         } else {

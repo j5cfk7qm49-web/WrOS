@@ -921,9 +921,9 @@ pub fn bring_cover(root: &Path, from: &Path) -> Result<String> {
 /// (see [`Book::tks`]), links as the words a reader sees, trimmed, and book
 /// typography done. Footnoted source retains its syntax until the publishing
 /// adapters typeset parsed text runs.
-pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphen) -> Cow<'t, str> {
+fn printable<'t>(p: &Project, body: &'t str) -> Cow<'t, str> {
     let noted = notes::strip_notes(body);
-    let trimmed: Cow<'_, str> = match noted {
+    match noted {
         Cow::Borrowed(b) => match without_links(b, |target| codex::link_name(p, target)) {
             Cow::Borrowed(b) => Cow::Borrowed(b.trim()),
             Cow::Owned(o) => Cow::Owned(o.trim().to_string()),
@@ -932,7 +932,11 @@ pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphe
             let linked = without_links(&o, |target| codex::link_name(p, target));
             Cow::Owned(linked.trim().to_string())
         }
-    };
+    }
+}
+
+pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphen) -> Cow<'t, str> {
+    let trimmed = printable(p, body);
     let trimmed = match continuation_words(&trimmed) {
         Some(words) => Cow::Owned(words),
         None => trimmed,
@@ -1822,7 +1826,7 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                 Block::Quote(lines) => quoted(lines.clone()),
                 Block::Item(mark, text) => {
                     if *mark == "•" {
-                        format!("- {text}")
+                        format!("- {}", md_literal_starts(text))
                     } else {
                         if !matches!(above, Some(Block::Item(last, _)) if last.ends_with('.')) {
                             alternate = false;

@@ -322,6 +322,7 @@ pub struct SyncState {
     done: VecDeque<(Option<Sync>, SyncResult)>,
     /// Leaving saved files that the running worker may already have scanned.
     follow_up: bool,
+    deferred: VecDeque<Sync>,
     /// The book file's work that the next run waits for.
     book: Option<Turn>,
     /// The shelved run's outcome was said, if it needed saying.
@@ -503,7 +504,7 @@ impl SyncState {
     }
 
     pub(crate) fn has_work(&self) -> bool {
-        self.job.is_some() || self.follow_up
+        self.job.is_some() || self.follow_up || !self.deferred.is_empty()
     }
     /// One line on where sync stands, for the Backups screen.
     pub fn line(&self) -> String {
@@ -911,7 +912,18 @@ impl App {
     pub(crate) fn sync_enabled(&self) -> bool {
         sync_enabled(&self.project.root)
     }
+    pub(super) fn changing_project_files(&self) -> bool {
+        self.moving.is_some() || self.forgetting.is_some()
+    }
+
     pub(crate) fn request_sync_run(&mut self, allow_deletes: bool) {
+        if self.changing_project_files() {
+            self.deck.shell.backup.sync.deferred.push_back(Sync::Sync {
+                project: self.project.root.to_string_lossy().into_owned(),
+                allow_deletes,
+            });
+            return;
+        }
         self.deck.shell.backup.sync.request_run(
             &self.project.root,
             allow_deletes,
@@ -930,11 +942,19 @@ impl App {
         } else {
             Sync::Disable { project }
         };
-        self.deck.shell.backup.sync.request(request, None);
+        if self.changing_project_files() {
+            self.deck.shell.backup.sync.deferred.push_back(request);
+        } else {
+            self.deck.shell.backup.sync.request(request, None);
+        }
     }
     /// Start one last sync without waiting for it (before sleep: a lock never waits).
     pub(crate) fn start_final_sync(&mut self) {
         if self.sync_enabled() && self.deck.shell.backup.sync.job.is_none() {
+            if self.changing_project_files() {
+                self.deck.shell.backup.sync.follow_up = true;
+                return;
+            }
             self.deck.shell.backup.sync.book = take_in_first(&mut self.book_file);
             self.request_sync_run(false);
         }
@@ -980,6 +1000,10 @@ impl App {
     /// True once a final sync has run since the last save (or sync is off). Otherwise starts
     /// or queues one and returns false; ask again when it finishes.
     pub(crate) fn final_sync_done(&mut self) -> bool {
+        if self.changing_project_files() {
+            self.start_final_sync();
+            return false;
+        }
         let enabled = self.sync_enabled();
         let sync = &mut self.deck.shell.backup.sync;
         if !enabled && !matches!(sync.running, Some(Sync::Enable { .. })) {
@@ -1048,6 +1072,9 @@ impl App {
 
     /// Collect replies and start any queued final pass. True if a reply was handled.
     pub(crate) fn poll_sync(&mut self, enabled: bool) -> bool {
+        if self.changing_project_files() {
+            return true;
+        }
         let dirty = enabled && self.project.dirty_count() > 0;
         if enabled {
             self.deck
@@ -1121,6 +1148,12 @@ impl App {
         }
         let sync = &mut self.deck.shell.backup.sync;
         if !dirty && sync.done.is_empty() {
+            if sync.job.is_none()
+                && let Some(request) = sync.deferred.pop_front()
+            {
+                sync.request(request, self.timeline.as_ref());
+                return true;
+            }
             if sync.follow_up && sync.job.is_none() && self.book_file.is_some() {
                 // The run before this one may have changed the folder again.
                 sync.book = take_in_first(&mut self.book_file);
@@ -1135,7 +1168,7 @@ impl App {
     pub(crate) fn tick_sync(&mut self) {
         let enabled = self.sync_enabled();
         // Nothing may change in a project that's being moved to the new format.
-        if self.poll_sync(enabled) || self.moving.is_some() {
+        if self.poll_sync(enabled) {
             return;
         }
         self.merge_pending();
@@ -1243,6 +1276,9 @@ impl App {
     }
     /// Start an automatic backup of the open book when one is due (see `AutoBackup`).
     pub(crate) fn tick_auto_backup(&mut self) {
+        if self.changing_project_files() {
+            return;
+        }
         let now = std::time::Instant::now();
         let dirty = self.project.dirty_count() > 0;
         let auto = &mut self.deck.shell.backup.auto;

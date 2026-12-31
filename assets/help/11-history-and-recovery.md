@@ -25,7 +25,7 @@ If your drive cannot publish a complete history file in one step, WrOS tells you
 
 ## Forget history
 
-Maybe a deleted sentence is nobody's business, not even in the past of your project. *Project › This project › Forget history…* clears what the project said before. What it says now stays, word for word. The project's history begins again from there. Undo cannot bring the old words back, even if WrOS has trouble reopening the project.
+Maybe a deleted sentence is nobody's business, not even in the past of your project. *Project › This project › Forget history…* clears what the project said before. What it says now stays, word for word. The project's history begins again from there. Backups and sync wait until this finishes. Undo cannot bring the old words back, even if WrOS has trouble reopening the project.
 
 The box lists what goes and what stays. Type the name of the project's folder, as the box shows it, and press `Enter`. It can't be undone.
 

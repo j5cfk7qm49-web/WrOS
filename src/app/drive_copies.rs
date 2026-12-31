@@ -27,6 +27,7 @@ impl App {
 
     /// Take in a run that ended, and start one when it's time.
     pub(crate) fn tick_copies(&mut self) {
+        let busy = self.changing_project_files();
         let backup = &mut self.deck.shell.backup;
         if let Some(line) = backup.copies.tick() {
             self.msg = line;
@@ -35,7 +36,6 @@ impl App {
             backup.copies.stay();
         }
         let low = self.deck.gauges.battery.is_some_and(|p| p <= BATTERY);
-        let busy = self.moving.is_some() || self.forgetting.is_some();
         if low || busy || backup.sync.job.is_some() {
             return;
         }

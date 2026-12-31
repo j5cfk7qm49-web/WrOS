@@ -215,7 +215,7 @@ fn tidy(text: &str) -> String {
         };
         out.push(if fence {
             line
-        } else if side_alone(said) || empty_sign(words, at.kind(line)) {
+        } else if side_alone(words.trim_end()) || empty_sign(words, at.kind(line)) {
             ""
         } else if let (Side::Centre | Side::Right, words) = Side::of(said)
             && crate::pictures::alone(words).is_some()
