@@ -330,10 +330,13 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             w.block = Block::Text;
             w.goes_on = p.goes_on;
         }
-        // Nor does one with no words go on in the next line.
-        if w.letters.is_empty() && w.goes_on && p.words() == "\\" {
-            w.letters = p.letters.clone();
+        // Nor does one with no words go on in the next line, and what was pasted
+        // there as a break is a backslash.
+        if w.letters.is_empty() && w.goes_on && !continued && !p.goes_on {
             w.goes_on = false;
+            if touch[i] != Touch::No && p.words() == "\\" {
+                w.letters = p.letters.clone();
+            }
         }
         let halved = touch[i] != Touch::No && (half(p) || half(&w));
         let same = if halved {
@@ -446,6 +449,9 @@ pub struct Edit {
     pub text: Text,
     pub touch: Vec<Touch>,
     pub caret: Place,
+    /// All the words before a line break were cut. What comes in their place
+    /// has the break behind it again.
+    pub broke: bool,
 }
 
 impl Edit {
@@ -454,6 +460,7 @@ impl Edit {
             text: text.clone(),
             touch: vec![Touch::No; text.len()],
             caret,
+            broke: false,
         }
     }
 
@@ -489,6 +496,7 @@ impl Edit {
             ..Letter::new(c)
         });
         p.letters.splice(k..k, new);
+        p.goes_on |= std::mem::take(&mut self.broke);
         // Only what stands at the start says what a line is.
         let sign = sign_of(&p.words());
         self.touch[y] = if !known && p.block == Block::Text && k < sign {
@@ -661,7 +669,9 @@ impl Edit {
             let continued = y0 > 0 && self.text[y0 - 1].goes_on;
             let p = &mut self.text[y0];
             p.letters.drain(k0..k1);
-            p.goes_on &= continued || !p.letters.is_empty();
+            let stays = continued || !p.letters.is_empty();
+            self.broke = p.goes_on && !stays;
+            p.goes_on &= stays;
             self.mark(y0);
             self.caret = from;
             return;
@@ -676,6 +686,7 @@ impl Edit {
         let carry = b.goes_on;
         let (mut p, k) = Self::joined(a, b);
         p.goes_on = carry && (!p.letters.is_empty() || y0 > 0 && self.text[y0 - 1].goes_on);
+        self.broke = carry && !p.goes_on;
         self.put(y0..y1 + 1, vec![(p, Touch::Kept)]);
         self.caret = (y0, k);
     }
@@ -684,7 +695,9 @@ impl Edit {
     pub fn paste(&mut self, lines: &[(Para, Touch)]) {
         let (y, k) = self.caret;
         let end = lines.len() - 1;
-        let old = self.text[y].clone();
+        let mut old = self.text[y].clone();
+        let whole = k == 0 && lines[end].0 == Para::default();
+        old.goes_on |= std::mem::take(&mut self.broke) && !whole;
         // The desk receives plain text from either clipboard. A dash starts
         // an item only when the pasted line stands on its own.
         let mut lines = lines.to_vec();
@@ -707,8 +720,8 @@ impl Edit {
             let n = new.letters.len();
             if k == 0 && old.block == Block::Text && old.side == Side::Left {
                 // At the start of a line it's what it was.
-                new.goes_on = old.goes_on;
                 let empty = old.letters.is_empty();
+                new.goes_on = old.goes_on && !(empty && is_break(&new));
                 new.letters.extend(old.letters);
                 self.put(y..y + 1, vec![(new, Touch::Kept)]);
                 if lines[0].1 != Touch::Kept {
@@ -718,19 +731,24 @@ impl Edit {
                 return;
             }
             // Anywhere else it's words.
+            self.broke = old.goes_on;
             self.insert(&new.words());
             self.text[y].letters[k..k + n].clone_from_slice(&new.letters);
             return;
         }
         let mut new = lines.clone();
         let alone: Vec<String> = lines.iter().map(|l| l.0.words()).collect();
+        let mut listed = false;
         for (l, own) in new.iter_mut().zip(read_afresh(&alone.join("\n"))) {
             if l.1 == Touch::Fresh && matches!(own.block, Block::Number(_)) {
                 l.1 = Touch::Item;
+                listed = true;
+            } else if l.1 == Touch::Fresh && listed && own.block == Block::Text {
+                // "3." after "1." is no item. Pasted into a list, where the
+                // "1." becomes 2, it may stay as it was or be the next one.
+                l.1 = Touch::Either;
             }
         }
-        let last = &lines[end].0;
-        let whole = k == 0 && *last == Para::default();
         if whole {
             // Whole paragraphs before this one.
             new[end] = (old, self.touch[y]);
@@ -749,18 +767,26 @@ impl Edit {
             one.letters.truncate(k);
             one.letters.extend(first.letters);
             one.goes_on = first.goes_on;
-            new[0] = (one, Touch::Kept);
+            // Nothing but signs shows them until there are words.
+            let bare = old.block == Block::Text && all_signs(&old.words());
+            new[0] = (one, if bare { Touch::Either } else { Touch::Kept });
         }
         let at = new[end].0.letters.len();
         let rest = old.letters[k..].to_vec();
         if at == 0 && new[end].0.block == Block::Text {
             new[end].1 = Touch::Kept;
         }
-        new[end].0.goes_on = old.goes_on && (at > 0 || !rest.is_empty() || new[end - 1].0.goes_on);
-        if !rest.is_empty() && new[end].1 == Touch::Fresh {
+        // A scene break stands alone.
+        let alone = rest.is_empty() && is_break(&new[end].0);
+        new[end].0.goes_on =
+            old.goes_on && !alone && (at > 0 || !rest.is_empty() || new[end - 1].0.goes_on);
+        let fresh = !rest.is_empty() && new[end].1 == Touch::Fresh;
+        new[end].0.letters.extend(rest);
+        // Half a sign can meet the other half: "1" before ". ".
+        let met = new[end].0.block == Block::Text && at > 0 && at < sign_of(&new[end].0.words());
+        if fresh || met {
             new[end].1 = Touch::Either;
         }
-        new[end].0.letters.extend(rest);
         self.put(y..y + 1, new);
         self.caret = (y + end, at);
     }

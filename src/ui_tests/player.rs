@@ -442,6 +442,16 @@ impl Player<'_> {
             step => format!("{step:?}"),
         };
         let done = self.one(step, dice).and_then(|()| self.look(dice));
+        // The help: from the page if you haven't typed since. In any scene.
+        let same = |all: &BTreeMap<usize, String>| {
+            let mut leaves = self.book.leaves.iter();
+            leaves.all(|(id, leaf)| {
+                all.get(id).map(|raw| words_of(raw)) == Some(words_of(leaf.scene.raw()))
+            })
+        };
+        if !self.replaced.as_ref().is_some_and(same) {
+            self.replaced = None;
+        }
         // What a comment in a comment is, or half of one, isn't said anywhere.
         let halves = |l: &str| l.matches("%%").count() % 2 == 1 || l.matches("%%").count() > 2;
         let lines = &self.desk.app.editor.lines;
@@ -767,8 +777,9 @@ impl Player<'_> {
                     return Ok(());
                 };
                 let raw = self.book.leaves[&id].scene.raw();
-                let fresh = (self.replaced.as_ref())
-                    .is_some_and(|all| all.get(&id).map(String::as_str) == Some(raw));
+                let fresh = (self.replaced.as_ref()).is_some_and(|all| {
+                    all.get(&id).map(|raw| words_of(raw)) == Some(words_of(raw))
+                });
                 match act {
                     Act::Undo | Act::Redo | Act::UndoAll if fresh => {
                         self.tree_undo(!matches!(act, Act::Redo), false)
@@ -1495,6 +1506,12 @@ impl Player<'_> {
     /// A word becomes another one in the whole project.
     fn replace(&mut self, dice: &mut Dice) -> Done {
         let old = format!("w{}", 1 + dice.below(self.words.0.max(1)));
+        // Where one comment ends and the next begins isn't seen on the page.
+        let mut leaves = self.book.leaves.values().map(|leaf| leaf.scene.raw());
+        if leaves.any(|raw| raw.contains(&old) && raw.lines().any(|l| l.matches("%%").count() > 2))
+        {
+            return Ok(());
+        }
         self.words.0 += 1;
         let new = format!("w{}", self.words.0);
         let mut scenes = Vec::new();

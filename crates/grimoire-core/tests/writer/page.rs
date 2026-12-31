@@ -255,9 +255,10 @@ impl<H: Hands> Page<'_, H> {
     fn half_way(&mut self, want: Edit) -> Result<Edit, Fault> {
         let mut trial = self.hands.editor().clone();
         trial.delete_selection();
-        let wish = want.text.get(trial.cy).cloned();
+        let (wish, broke) = (want.text.get(trial.cy).cloned(), want.broke);
         self.scene.settle(&trial, want)?;
         let mut now = self.edit((trial.cy, slot(&trial, trial.cy, trial.cx)));
+        now.broke = broke;
         if let (Some(wish), Some(is)) = (wish, now.text.get_mut(trial.cy))
             && half(&wish)
             && wish.words() == is.words()
@@ -744,6 +745,13 @@ impl<H: Hands> Page<'_, H> {
             );
         }
         *self.clip = lines;
+        // Read alone, a line break is only its sign. Pasted behind words it's
+        // the line break that was copied.
+        for (line, copied) in self.clip.iter_mut().zip(copied) {
+            if copied.letters.is_empty() && copied.goes_on && line.words() == "\\" {
+                *line = copied;
+            }
+        }
         Ok(())
     }
 
