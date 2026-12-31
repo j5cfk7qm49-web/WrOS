@@ -270,6 +270,9 @@ pub(super) fn markdown_lists(source: &str) -> String {
         } else if at.source {
             out.push_str(line);
         } else {
+            // CommonMark treats two trailing spaces as a hard break. Only
+            // a backslash has that meaning in the scene.
+            let line = line.trim_end_matches(' ');
             let words = line.trim_start_matches(|c: char| c.is_whitespace() || c == '>');
             if let Some(dot) = super::md_number_escape(words) {
                 let dot = line.len() - words.len() + dot;

@@ -1070,6 +1070,14 @@ pub fn copies_of(path: &Path) -> Vec<(PathBuf, CopyOf)> {
     out
 }
 
+/// A conflict copy made here: "<scene> (from <machine>, <when>)", perhaps
+/// with a counter after the parentheses.
+pub(crate) fn own_copy_stem(stem: &str) -> Option<&str> {
+    let (base, tail) = stem.rsplit_once(" (from ")?;
+    let tail = tail.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+    (!base.is_empty() && tail.ends_with(')') && tail.contains(", ")).then_some(base)
+}
+
 /// One layer of copy-naming taken off the end of `stem`, if there is one.
 /// `beside` settles the names that could be a title: is this shorter one the
 /// original?
@@ -1078,13 +1086,8 @@ fn strip_once<'a>(
     beside: &dyn Fn(&str) -> bool,
     hint: Option<Source>,
 ) -> Option<(Source, &'a str)> {
-    // Grimoire's own: "<scene> (from <machine>, <when>)", maybe " 2" after.
-    if let Some(i) = stem.rfind(" (from ") {
-        let tail = stem[i + 7..].trim_end_matches(|c: char| c.is_ascii_digit());
-        let tail = tail.trim_end();
-        if tail.ends_with(')') && tail.contains(", ") && i > 0 {
-            return Some((Source::Grimoire, &stem[..i]));
-        }
+    if let Some(base) = own_copy_stem(stem) {
+        return Some((Source::Grimoire, base));
     }
     // Syncthing: "<name>.sync-conflict-20260925-140233-ABCDEFG".
     if let Some(i) = stem.rfind(".sync-conflict-") {

@@ -191,6 +191,7 @@ enum TreeStep {
     /// so one Ctrl-Z takes the whole thing back.
     Replaced {
         what: String,
+        id: u64,
         scenes: Vec<(PathBuf, String, String)>,
         metrics: HashMap<PathBuf, grimoire_core::measure::Counts>,
     },
@@ -3980,8 +3981,11 @@ impl App {
         let mut changed = Vec::with_capacity(planned.len());
         let mut metrics = HashMap::with_capacity(planned.len());
         let mut total = 0;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_REPLACE: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_REPLACE.fetch_add(1, Ordering::Relaxed);
         for (i, path, before, text, counts, n) in planned {
-            self.adopt_measured_source(i, &text, grimoire_core::measure::Origin::Replace, counts);
+            self.adopt_project_replace(i, &text, id, grimoire_core::measure::Origin::Replace, counts);
             self.project.nodes[i].body = text.clone();
             self.mark_changed(i);
             metrics.insert(path.clone(), counts);
@@ -3993,6 +3997,7 @@ impl App {
         if scenes > 0 {
             self.record(TreeStep::Replaced {
                 what,
+                id,
                 scenes: changed,
                 metrics,
             });
@@ -4215,6 +4220,7 @@ impl App {
     fn swap_replaced(
         &mut self,
         scenes: &[(PathBuf, String, String)],
+        id: u64,
         back: bool,
         metrics: &HashMap<PathBuf, grimoire_core::measure::Counts>,
     ) -> usize {
@@ -4242,16 +4248,20 @@ impl App {
                     ..Default::default()
                 });
             let counts = if back { counts.inverse() } else { counts };
-            self.adopt_measured_source(
+            if !self.adopt_project_replace(
                 i,
                 to,
+                id,
                 if back {
                     grimoire_core::measure::Origin::Undo
                 } else {
                     grimoire_core::measure::Origin::Redo
                 },
                 counts,
-            );
+            ) {
+                skipped += 1;
+                continue;
+            }
             self.project.nodes[i].body = to.clone();
             self.mark_changed(i);
         }
@@ -5987,10 +5997,11 @@ impl App {
             }
             TreeStep::Replaced {
                 what,
+                id,
                 scenes,
                 metrics,
             } => {
-                let skipped = self.swap_replaced(&scenes, back, &metrics);
+                let skipped = self.swap_replaced(&scenes, id, back, &metrics);
                 let result = if self.commit_saves() {
                     Ok(())
                 } else {
@@ -6011,6 +6022,7 @@ impl App {
                     result,
                     TreeStep::Replaced {
                         what,
+                        id,
                         scenes,
                         metrics,
                     },

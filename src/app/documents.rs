@@ -183,30 +183,22 @@ impl App {
         }
     }
     pub fn ensure_document_claims(&mut self) -> Result<()> {
-        for pane in [Pane::Primary, Pane::Secondary] {
-            let path = self
+        let claim = |pane| -> Result<_> {
+            self
                 .view_open(pane)
                 .and_then(|i| self.project.nodes.get(i))
-                .map(|n| (n.path.clone(), n.read_only, n.never_read()));
-            let Some((path, read_only, never_read)) = path else {
-                self.views.registry.release(pane);
-                continue;
-            };
-            let relative = path.strip_prefix(&self.project.root)?;
-            let was_owned = self.views.registry.path(pane).is_some();
-            match self.views.registry.assign(pane, relative) {
-                Ok(Assignment::Assigned) => {}
-                Ok(Assignment::OwnedBy(owner)) => anyhow::bail!(
-                    "document already belongs to {owner:?}; both buffers retained, saving paused"
-                ),
-                // A never-readable/outside read-only viewer must not prevent
-                // unrelated saves. Claim its identity whenever it CAN be
-                // verified, including while its bytes are still read-only.
-                Err(_) if (read_only || never_read) && !was_owned => {}
-                Err(e) => return Err(e),
-            }
-        }
-        self.views.registry.validate()
+                .map(|n| {
+                    Ok((
+                        n.path.strip_prefix(&self.project.root)?.to_path_buf(),
+                        n.read_only || n.never_read(),
+                    ))
+                })
+                .transpose()
+        };
+        let claims = [claim(Pane::Primary)?, claim(Pane::Secondary)?];
+        self.views
+            .registry
+            .refresh(claims.each_ref().map(|c| c.as_ref().map(|(p, view)| (p.as_path(), *view))))
     }
     pub fn update_document_editor(&mut self, i: usize) {
         self.capture_productivity();

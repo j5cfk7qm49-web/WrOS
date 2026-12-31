@@ -933,6 +933,10 @@ pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphe
             Cow::Owned(linked.trim().to_string())
         }
     };
+    let trimmed = match continuation_words(&trimmed) {
+        Some(words) => Cow::Owned(words),
+        None => trimmed,
+    };
     // Footnote labels, link targets and table delimiters must reach the
     // Markdown parser intact. Publishing adapters typeset parsed prose runs;
     // Markdown preserves this source; every rich format sets real notes.
@@ -953,6 +957,31 @@ pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphe
         Some(o) => Cow::Owned(o),
         None => trimmed,
     }
+}
+
+/// An export sets alignment once per paragraph. Read later side signs
+/// as formatting too, so they never become words in a continuation.
+fn continuation_words(body: &str) -> Option<String> {
+    if !body.contains("\\\n{.") {
+        return None;
+    }
+    let lines: Vec<_> = body.split('\n').collect();
+    let at = crate::clean::paragraphs(&lines);
+    let mut changed = false;
+    let words: Vec<_> = lines
+        .into_iter()
+        .zip(at)
+        .map(|(line, at)| {
+            if !at.source && at.scan.is_continued() {
+                let (side, words) = Side::of(line);
+                changed |= side != Side::Left;
+                words
+            } else {
+                line
+            }
+        })
+        .collect();
+    changed.then(|| words.join("\n"))
 }
 
 /// Curly quotes, dashes and ellipses in a scene's text.

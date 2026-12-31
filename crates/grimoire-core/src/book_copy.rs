@@ -4,7 +4,7 @@ use crate::projects_shelf::{free_destination, is_book, merge_copy_name};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, NaiveDateTime};
 use sha2::{Digest, Sha256};
-use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, hash_map::RandomState};
 use std::fs;
 use std::hash::BuildHasher;
 use std::io::{self, Read, Write};
@@ -289,6 +289,7 @@ pub fn merge_into(
     let mut report = MergeReport::default();
     let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut directories = Vec::new();
+    let mut conflicts = HashMap::new();
     for entry in &entries {
         let from = source.join(&entry.path);
         let to = local.join(&entry.path);
@@ -303,7 +304,8 @@ pub fn merge_into(
         }
         let target = if let Some(meta) = existing {
             ensure!(meta.is_file(), "not a regular file: {}", to.display());
-            if fingerprint(&from, cancel)? == fingerprint(&to, cancel)? {
+            let incoming = fingerprint(&from, cancel)?;
+            if incoming == fingerprint(&to, cancel)? {
                 continue;
             }
             if entry.path.extension().and_then(|ext| ext.to_str()) != Some("md") {
@@ -315,6 +317,23 @@ pub fn merge_into(
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .with_context(|| format!("the scene needs a UTF-8 name: {}", from.display()))?;
+            let parent = to.parent().context("the scene has no folder")?;
+            let by_stem = match conflicts.entry(parent.to_path_buf()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(existing_conflicts(parent, cancel)?)
+                }
+            };
+            let mut already_here = false;
+            for path in by_stem.get(stem).into_iter().flatten() {
+                if fingerprint(path, cancel)? == incoming {
+                    already_here = true;
+                    break;
+                }
+            }
+            if already_here {
+                continue;
+            }
             let base = merge_copy_name(stem, source_label, when);
             ensure!(
                 Path::new(&base).file_name() == Some(std::ffi::OsStr::new(&base)),
@@ -374,6 +393,23 @@ pub fn merge_into(
     check_cancel(cancel, local)?;
     added.committed = true;
     Ok(report)
+}
+
+fn existing_conflicts(dir: &Path, cancel: &AtomicBool) -> Result<HashMap<String, Vec<PathBuf>>> {
+    let mut by_stem = HashMap::<String, Vec<PathBuf>>::new();
+    for entry in fs::read_dir(dir)? {
+        check_cancel(cancel, dir)?;
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "md")
+            && let Some(stem) = path.file_stem().and_then(|name| name.to_str())
+            && let Some(base) = crate::sync::own_copy_stem(stem)
+            && entry.file_type()?.is_file()
+        {
+            by_stem.entry(base.to_owned()).or_default().push(path);
+        }
+    }
+    Ok(by_stem)
 }
 
 fn check_cancel(cancel: &AtomicBool, path: &Path) -> Result<()> {

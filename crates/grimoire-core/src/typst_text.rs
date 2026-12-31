@@ -769,7 +769,7 @@ pub fn to_working(typst: &str) -> String {
             out.push_str(&waits);
             let _ = write!(back, "#md({})", string(&waits));
         } else {
-            let text = shown(piece, piece.len() == inner.len(), scan);
+            let (text, said) = shown(piece, piece.len() == inner.len(), scan);
             if clean::fence(text.lines().next().unwrap_or_default()) > 0 && text.contains('\n') {
                 scan.end_line();
             } else {
@@ -779,7 +779,7 @@ pub fn to_working(typst: &str) -> String {
                 }
             }
             out.push_str(&text);
-            back.push_str(piece);
+            back.push_str(said.as_deref().unwrap_or(piece));
         }
     }
     out.push_str(after);
@@ -792,15 +792,66 @@ pub fn to_working(typst: &str) -> String {
 }
 
 /// One paragraph of Typst as working text.
-fn shown(piece: &str, whole_scene: bool, scan: Scan) -> String {
+fn shown(piece: &str, whole_scene: bool, scan: Scan) -> (String, Option<String>) {
     if let Some(text) = hear(piece)
         && !text.is_empty()
         && unit(&text, None) == text.len()
-        && turn_in(&text, whole_scene, scan).typst == piece
     {
-        return text;
+        let said = turn_in(&text, whole_scene, scan).typst;
+        if said == piece {
+            return (text, None);
+        }
+        if said == source_without_redundant_signs(piece) {
+            return (text, Some(said));
+        }
     }
-    source(piece)
+    (source(piece), None)
+}
+
+/// A list shield can be left in the middle of a paragraph by typing before
+/// it in Source. Source also trims the indentation of blank verse lines.
+/// Accept these two spellings when the rest is exactly what we generate.
+fn source_without_redundant_signs(piece: &str) -> String {
+    let mut out = String::with_capacity(piece.len());
+    let mut has_words = false;
+    fn copy(node: &SyntaxNode, piece: &str, at: &mut usize, out: &mut String, has_words: &mut bool) {
+        if node.children().next().is_some() {
+            for child in node.children() {
+                copy(child, piece, at, out, has_words);
+            }
+            return;
+        }
+        let end = *at + node.len();
+        let leaf = &piece[*at..end];
+        if node.kind() == SyntaxKind::Escape
+            && leaf.len() == 2
+            && leaf.as_bytes()[1].is_ascii_digit()
+            && *has_words
+            && piece[end..].trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(". ")
+        {
+            out.push_str(&leaf[1..]);
+        } else {
+            out.push_str(leaf);
+        }
+        if let Some((_, tail)) = leaf.rsplit_once('\n') {
+            *has_words = !tail.trim().is_empty();
+        } else {
+            *has_words |= !leaf.trim().is_empty();
+        }
+        *at = end;
+    }
+    if piece.as_bytes().windows(2).any(|w| w[0] == b'\\' && w[1].is_ascii_digit()) {
+        copy(&typst_syntax::parse(piece), piece, &mut 0, &mut out, &mut has_words);
+    } else {
+        out.push_str(piece);
+    }
+    let quote = out.starts_with("#quote(block: true)[\n")
+        || out.starts_with("#align(center)[#quote(block: true)[\n")
+        || out.starts_with("#align(right)[#quote(block: true)[\n");
+    if quote {
+        out = out.replace("\n\n]", "\n  \n]");
+    }
+    out
 }
 
 /// A block of Typst source, with a fence that nothing in it closes.
@@ -865,7 +916,7 @@ fn hear_block(typst: &str) -> Option<String> {
     if let Some(rest) = typst.strip_prefix("#quote(block: true)[\n") {
         let mut out = Vec::new();
         for line in rest.strip_suffix("\n]")?.split('\n') {
-            let line = line.strip_prefix("  ")?;
+            let line = line.strip_prefix("  ").or_else(|| line.is_empty().then_some(line))?;
             if line == "\\" {
                 out.push(">".to_string());
                 continue;

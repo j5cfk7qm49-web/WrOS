@@ -436,13 +436,16 @@ fn split_frontmatter(text: &str) -> (Option<String>, &str) {
 /// paragraph are joined back with spaces; otherwise each line stays its own
 /// paragraph, as it is in a scene.
 fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
+    use crate::clean::Side;
     use pulldown_cmark::{Event, Parser, Tag};
 
     let wrapped = is_hard_wrapped(text);
     let mut items = HashSet::new();
     let mut code = Vec::new();
     let mut hard_breaks = HashMap::new();
+    let mut alignment = HashMap::new();
     if markdown {
+        let mut opening = None;
         for (event, range) in Parser::new(text).into_offset_iter() {
             match event {
                 Event::Start(Tag::Item) => {
@@ -453,6 +456,23 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
                     let end = text[..range.end].trim_end_matches(['\r', '\n']).len();
                     hard_breaks.insert(end, text.as_bytes()[range.start] == b'\\');
                 }
+                Event::Html(_) => match text[range.clone()].trim_end_matches(['\r', '\n']) {
+                    "<div align=\"center\">" if opening.is_none() => {
+                        opening = Some((range.start, Side::Centre));
+                    }
+                    "<div align=\"right\">" if opening.is_none() => {
+                        opening = Some((range.start, Side::Right));
+                    }
+                    "</div>" => {
+                        if let Some((start, side)) = opening.take() {
+                            alignment.insert(start, Some(side));
+                            alignment.insert(range.start, None);
+                        }
+                    }
+                    // Leave other HTML, including nested containers, as it
+                    // was. Only the exact containers our export makes count.
+                    _ => opening = None,
+                },
                 _ => {}
             }
         }
@@ -487,6 +507,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     };
     let offset_of = |line: &str| line.as_ptr() as usize - text.as_ptr() as usize;
     let mut lines = text.lines().peekable();
+    let mut side = None;
     while let Some(line) = lines.next() {
         let offset = offset_of(line);
         let hard = hard_breaks.get(&(offset + line.len())).copied();
@@ -503,6 +524,14 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             out.push(Block::Code(text[offset..end].to_string()));
             continue;
         }
+        if let Some(&aligned) = alignment.get(&offset) {
+            if std::mem::take(&mut under_a_heading) {
+                name_the_heading(&mut out, &mut para);
+            }
+            flush(&mut para, &mut out);
+            side = aligned;
+            continue;
+        }
         // A page break of an old file is no sign of the story's.
         let line = line.trim_matches(['\u{b}', '\u{c}']);
         let t = line.trim();
@@ -511,6 +540,15 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
                 name_the_heading(&mut out, &mut para);
             }
             flush(&mut para, &mut out);
+            continue;
+        }
+        if let Some(side) = side {
+            let words = if t == "&nbsp;" {
+                String::new()
+            } else {
+                typed(line.trim_end(), hard == Some(true))
+            };
+            out.push(Block::Para(format!("{}{words}", side.sign())));
             continue;
         }
         let above = heading.or(only);

@@ -44,6 +44,7 @@ struct Snap {
     /// Optional (before, after) document metadata (e.g. YAML front matter)
     /// tied to a whole-scene restore step.
     meta: Option<(Option<String>, Option<String>)>,
+    project_replace: Option<u64>,
 }
 
 /// A scene's undo and redo, kept when you switch to another scene so coming
@@ -310,6 +311,7 @@ impl Editor {
             counts: Counts::default(),
             measured: self.measuring,
             meta: None,
+            project_replace: None,
         }
     }
 
@@ -377,6 +379,7 @@ impl Editor {
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
+        cur.project_replace = s.project_replace;
         cur.meta = s.meta.as_ref().map(|(before, after)| {
             let latest = current_meta.unwrap_or_else(|| after.clone());
             (before.clone(), latest)
@@ -421,6 +424,7 @@ impl Editor {
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
+        cur.project_replace = s.project_replace;
         cur.meta = s.meta.as_ref().map(|(before, after)| {
             let latest = current_meta.unwrap_or_else(|| before.clone());
             (latest, after.clone())
@@ -520,6 +524,11 @@ impl Editor {
         self.remember(Edit::Whole);
         let last = self.lines.len() - 1;
         self.measure_range((0, 0), (last, self.line_len(last)), text, origin);
+        self.adopt_text(text);
+        self.hist.last = Some((Edit::Whole, Instant::now()));
+    }
+
+    fn adopt_text(&mut self, text: &str) {
         *self.paragraphs.get_mut() = None;
         self.lines = text.split('\n').map(|l| l.to_string()).collect();
         if self.lines.is_empty() {
@@ -529,7 +538,6 @@ impl Editor {
         self.cx = self.cx.min(self.line_len(self.cy));
         self.settle();
         self.anchor = None;
-        self.hist.last = Some((Edit::Whole, Instant::now()));
     }
 
     /// Adopt a result whose counts came from actual replacement ranges (or
@@ -544,6 +552,33 @@ impl Editor {
             }
             self.enqueue(origin, counts);
         }
+    }
+
+    /// Replay a tree-level replacement and its shadow in the scene's own
+    /// history. Undo removes that shadow step, leaving earlier typing next
+    /// on the undo stack. The tree retains the redo.
+    pub fn adopt_project_replace(&mut self, text: &str, step: u64, origin: Origin, counts: Counts) -> bool {
+        if origin == Origin::Undo {
+            if self.hist.undo.last().is_some_and(|s| s.project_replace == Some(step)) {
+                self.hist.undo.pop();
+            } else if self.hist.undo.iter().any(|s| s.project_replace == Some(step)) {
+                // Somebody edited this scene since the replacement.
+                return false;
+            }
+            self.hist.redo.clear();
+            self.hist.last = None;
+            self.revision = self.revision.saturating_add(1);
+            self.adopt_text(text);
+            if self.measuring {
+                self.enqueue(origin, counts);
+            }
+        } else {
+            self.set_text_from_measured_operation(text, origin, counts);
+            if let Some(last) = self.hist.undo.last_mut() {
+                last.project_replace = Some(step);
+            }
+        }
+        true
     }
 
     /// Char ranges that find can select in a scene row.
