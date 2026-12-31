@@ -254,7 +254,6 @@ fn a_whole_heading_or_quotation_can_be_cut_and_pasted() {
         pick(&mut d, "Lamp", 0);
         d.key(KeyCode::Enter);
         d.app.focus = Focus::Editor;
-        d.app.background = false;
         let face = d.app.editor.face(0);
         d.app.editor.select((0, face.place(0)), (0, face.end()));
         d.app.cut();
