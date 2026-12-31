@@ -815,12 +815,19 @@ impl<'a, 'i> Reader<'a, 'i> {
             if at >= 9 {
                 return None;
             }
-            let has_number = level.is_some()
-                || self
-                    .lists
-                    .level(&id, at)
-                    .is_some_and(|plan| !matches!(plan.kind.as_str(), "bullet" | "none"));
-            has_number.then(|| self.count(id, at))
+            let kind = self.lists.level(&id, at).map(|plan| plan.kind.as_str());
+            if level.is_some() {
+                return Some(self.count(id, at));
+            }
+            match kind {
+                Some("bullet") => {
+                    // Advance Word's list state even when WrOS shows a plain bullet.
+                    self.count(id, at);
+                    Some("•".to_owned())
+                }
+                Some(kind) if kind != "none" => Some(self.count(id, at)),
+                _ => None,
+            }
         });
         let heading = level.map(|level| {
             (
@@ -1268,9 +1275,17 @@ impl<'a, 'i> Reader<'a, 'i> {
         std::mem::replace(&mut self.out, out)
             .into_iter()
             .filter_map(|b| match b {
+                Block::Title(t) | Block::Heading(_, t) if self.in_a_comment => {
+                    Some(marked(&[Run {
+                        text: t,
+                        italic: false,
+                        bold: false,
+                    }]))
+                }
                 Block::Title(t)
                 | Block::Heading(_, t)
                 | Block::Para(t)
+                | Block::Code(t)
                 | Block::Noted(t, _)
                 | Block::HeadingNote(t, _) => Some(t),
                 Block::Break => None,

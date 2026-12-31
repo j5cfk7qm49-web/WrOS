@@ -28,11 +28,8 @@ impl Pictures {
             if !text.contains("![") {
                 continue;
             }
-            for (line, code) in footnote_source::code_lines(text, false) {
-                if code || !line.contains("![") {
-                    continue;
-                }
-                let Some(found) = pictures::alone(Side::of(line).1) else {
+            for block in blocks(text) {
+                let Block::Picture(found, _) = block else {
                     continue;
                 };
                 if all.iter().any(|(file, _)| file == found.file) {

@@ -125,6 +125,8 @@ On other installations, a manuscript PDF needs Typst and its fonts or LibreOffic
 
 A long project can take a minute on a small laptop, and you can go on writing meanwhile. The classic format is set in Liberation Mono and the modern one in Liberation Serif, which are as wide as Courier New and Times New Roman. If some of your words can't be put on its pages, WrOS makes no PDF and says so. The Word file still has them all.
 
+A picture takes its own paragraph. If you type a picture example in the middle of a paragraph, it stays as text. Put footnotes about a picture in the text below it.
+
 From the command line: `grimoire export --docx --pdf --chapters 1-3` (or `--words 10000`, `--parts 1,3`, `--epub`, `--md`).
 
 ## EPUB footnotes

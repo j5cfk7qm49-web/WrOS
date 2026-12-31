@@ -191,8 +191,6 @@ fn compile(
         }
     }
     let missing = left_out(&said);
-    #[cfg(test)]
-    let missing = missing.or_else(|| said.lines().find(|l| l.starts_with("warning")));
     if let Some(why) = missing {
         bail!("some of your words would be missing from it, so it wasn't made ({why})");
     }

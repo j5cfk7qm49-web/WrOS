@@ -237,18 +237,20 @@ impl Notes {
     /// A picture and the words under it.
     fn picture(&mut self, found: crate::pictures::Alone, typed: &str) -> Vec<Para> {
         let Some(shown) = self.pictures.find(found.file) else {
-            return vec![Para::text(Style::Centred, typed)];
+            return vec![Para::new(Style::Centred, with_notes(plain_span(typed)))];
         };
         let size = shown.picture.fit(self.room.0, self.room.1);
         let words = self.pictures.words(found.words);
+        let caption = with_notes(plain_span(&words));
+        let alt: String = caption.iter().map(|span| span.text.as_str()).collect();
         let mut out = vec![Para::new(Style::Picture, Vec::new())];
         out[0].picture = Some(Drawn {
-            word: shown.word(&words, size, &mut self.drawings),
+            word: shown.word(&alt, size, &mut self.drawings),
             typst: shown.typst(size),
             office: (shown.name(), size.0, size.1),
         });
         if !words.is_empty() {
-            out.push(Para::text(Style::Caption, &words));
+            out.push(Para::new(Style::Caption, caption));
         }
         out
     }

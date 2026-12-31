@@ -79,6 +79,8 @@ enum Block {
     /// `***`, `* * *`, `#`, `~`, `§`, `⁂`: the end of a scene.
     Break,
     Para(String),
+    /// Literal Markdown source, never a candidate for the outline.
+    Code(String),
     /// A Word paragraph and the actual references in it.
     Noted(String, Vec<String>),
     /// References or comments attached to a Word heading.
@@ -439,6 +441,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     let wrapped = is_hard_wrapped(text);
     let mut items = HashSet::new();
     let mut code = Vec::new();
+    let mut hard_breaks = HashMap::new();
     if markdown {
         for (event, range) in Parser::new(text).into_offset_iter() {
             match event {
@@ -446,6 +449,10 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
                     items.insert(range.start);
                 }
                 Event::Start(Tag::CodeBlock(_)) => code.push(range),
+                Event::HardBreak => {
+                    let end = text[..range.end].trim_end_matches(['\r', '\n']).len();
+                    hard_breaks.insert(end, text.as_bytes()[range.start] == b'\\');
+                }
                 _ => {}
             }
         }
@@ -456,9 +463,9 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     // In Markdown, a heading's marks are how it looks and a backslash says
     // how to read the next sign. In plain text everything is what it is.
     let said = |t: &str| if markdown { plain(t) } else { t.to_string() };
-    let typed = |t: &str| {
+    let typed = |t: &str, slash| {
         if markdown {
-            without_backslashes(t)
+            without_backslashes(t, slash)
         } else {
             t.to_string()
         }
@@ -482,6 +489,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     let mut lines = text.lines().peekable();
     while let Some(line) = lines.next() {
         let offset = offset_of(line);
+        let hard = hard_breaks.get(&(offset + line.len())).copied();
         let (heading, only) = (headed.take(), alone.take());
         if let Some(range) = code.next_if(|range| range.start <= offset + line.len()) {
             if std::mem::take(&mut under_a_heading) {
@@ -492,7 +500,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             while let Some(raw) = lines.next_if(|line| offset_of(line) < range.end) {
                 end = offset_of(raw) + raw.len();
             }
-            out.push(Block::Para(text[offset..end].to_string()));
+            out.push(Block::Code(text[offset..end].to_string()));
             continue;
         }
         // A page break of an old file is no sign of the story's.
@@ -523,7 +531,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         // starts with "Chapter Nine" is only the next piece of it.
         if (!wrapped || para.is_empty()) && one_line(t).is_some_and(|t| is_heading_line(&t)) {
             flush(&mut para, &mut out);
-            out.push(Block::Para(typed(t)));
+            out.push(Block::Para(typed(t, hard == Some(true))));
             headed = Some(t);
             continue;
         }
@@ -535,7 +543,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         // CommonMark also uses a closing parenthesis after a number. Bring
         // that mark into the scene's syntax without changing the digits.
         // Keep a list item's boundary even in a hard-wrapped file.
-        let mut words = typed(line.trim_end());
+        let mut words = typed(line.trim_end(), hard == Some(true));
         if items.contains(&offset) {
             if wrapped {
                 flush(&mut para, &mut out);
@@ -549,7 +557,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         if para.is_empty() {
             under_a_heading = heading.is_some();
         }
-        if wrapped && markdown && breaks_here(line) {
+        if wrapped && hard.is_some() {
             words.push('\n');
         }
         para.push(words);
@@ -559,13 +567,6 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     }
     flush(&mut para, &mut out);
     out
-}
-
-/// Whether Markdown starts a new line after `line`, in a file where the end
-/// of a line says nothing: it ends in two spaces or in a backslash.
-fn breaks_here(line: &str) -> bool {
-    let backslashes = line.len() - line.trim_end_matches('\\').len();
-    line.ends_with("  ") || backslashes % 2 == 1
 }
 
 /// The paragraph that these lines of a hard-wrapped file make. A quote has a
@@ -603,14 +604,22 @@ fn quote_signs(line: &str) -> usize {
 
 /// A line of Markdown as Grimoire writes it. Web word processors put a
 /// backslash before many a sign that needs none, `1\.` and `\-`, and one at
-/// the end of a line that ends early.
-fn without_backslashes(line: &str) -> String {
+/// the end of a line that ends early. Remove that one only for a hard break.
+fn without_backslashes(line: &str, hard_slash: bool) -> String {
     if !line.contains('\\') {
         return line.to_string();
     }
-    let at_end = line.len() - line.trim_end_matches('\\').len();
-    let (signs, words) = line[..line.len() - at_end % 2].split_at(quote_signs(line));
+    let text = if hard_slash {
+        line.strip_suffix('\\').unwrap_or(line)
+    } else {
+        line
+    };
+    let (signs, words) = text.split_at(quote_signs(text));
     let mut saved = written(&inline(words));
+    // A literal backslash would otherwise be read as the scene's break sign.
+    if crate::clean::goes_on(&saved, true) {
+        saved.push('\\');
+    }
     if crate::clean::number_escape(words).is_some() {
         crate::clean::protect_number(&mut saved);
     }
@@ -1014,7 +1023,7 @@ fn titles_as_chapters(blocks: &mut [Block]) {
             Block::Title(_) => titles.push((i, 0)),
             Block::Break | Block::HeadingNote(..) => {}
             Block::Para(t) if heading_text(t).is_some_and(|t| is_typed_chapter(&t)) => return,
-            Block::Para(t) | Block::Noted(t, _) => {
+            Block::Para(t) | Block::Code(t) | Block::Noted(t, _) => {
                 if let Some(last) = titles.last_mut() {
                     last.1 += count_words(t);
                 }
@@ -1056,7 +1065,7 @@ fn contents_as_words(blocks: &mut [Block]) {
                     .collect(),
                 words: 0,
             }),
-            Block::Para(t) | Block::Noted(t, _) | Block::Title(t) => {
+            Block::Para(t) | Block::Code(t) | Block::Noted(t, _) | Block::Title(t) => {
                 if let Some(head) = heads.last_mut() {
                     head.words += count_words(t);
                 }
@@ -1275,7 +1284,9 @@ fn build(
         .map(|i| matches!(&blocks[i], Block::Heading(_, t) if is_part(t)) || named_part(i))
         .collect();
     let mut after_part = false;
+    let mut ends_in_code = false;
     for (b, heads_a_part) in blocks.into_iter().zip(parts_at) {
+        ends_in_code = matches!(b, Block::Code(_));
         // A part's own notes can start its first chapter. A standalone
         // comment or reference has a place of its own in the draft.
         let part_notes = after_part;
@@ -1287,7 +1298,7 @@ fn build(
         if !started && !heads_a_chapter {
             match b {
                 Block::Title(t) if is_the_title(&t, &title) => {}
-                Block::Title(t) | Block::Heading(_, t) | Block::Para(t) => {
+                Block::Title(t) | Block::Heading(_, t) | Block::Para(t) | Block::Code(t) => {
                     before.paragraphs.push(t);
                 }
                 Block::Noted(t, labels) | Block::HeadingNote(t, labels) => {
@@ -1356,7 +1367,7 @@ fn build(
                 let text = body.take(notes, &mut written)?;
                 close_scene(&mut chapter, &mut scene_title, text);
             }
-            Block::Para(t) => body.paragraphs.push(t),
+            Block::Para(t) | Block::Code(t) => body.paragraphs.push(t),
             Block::Noted(t, labels) | Block::HeadingNote(t, labels) => {
                 body.paragraphs.push(t);
                 body.references.extend(labels);
@@ -1365,12 +1376,14 @@ fn build(
     }
     // "END" or "THE END" closing a manuscript is a marker, and the export
     // adds its own; kept, it would print twice.
-    if body.paragraphs.last().is_some_and(|t| {
-        matches!(
-            t.trim().to_lowercase().trim_matches(['.', '*']),
-            "end" | "the end"
-        )
-    }) {
+    if !ends_in_code
+        && body.paragraphs.last().is_some_and(|t| {
+            matches!(
+                t.trim().to_lowercase().trim_matches(['.', '*']),
+                "end" | "the end"
+            )
+        })
+    {
         body.paragraphs.pop();
     }
     let text = body.take(notes, &mut written)?;
@@ -2572,11 +2585,14 @@ mod tests {
 
     #[test]
     fn r7_text_markdown_code_cannot_become_an_outline_heading() {
-        let d = md("Before.\n\n    Chapter One\n\nAfter.");
+        let d = md("Before.\n\n    Chapter Seven\n\nAfter.\n\n    THE END");
         assert!(d.before.is_empty(), "{:?}", d.before);
         let chapters = chapters_of(&d);
-        assert_ne!(chapters[0].0, "Chapter One");
-        assert_eq!(chapters[0].1, ["Before.\n\n    Chapter One\n\nAfter."]);
+        assert_ne!(chapters[0].0, "Chapter Seven");
+        assert_eq!(
+            chapters[0].1,
+            ["Before.\n\n    Chapter Seven\n\nAfter.\n\n    THE END"]
+        );
     }
 
     #[test]
@@ -2584,9 +2600,9 @@ mod tests {
         let d = md("Use C:\\\n\nThen D:\\\ncontinued here.\n\nNow E:\\");
         let chapters = chapters_of(&d);
         let scene = chapters[0].1[0];
-        assert!(scene.contains("Use C:\\\n\n"), "{scene}");
+        assert!(scene.contains("Use C:\\\\\n\n"), "{scene}");
         assert!(scene.contains("Then D:\ncontinued here."), "{scene}");
-        assert!(scene.trim_end().ends_with("Now E:\\"), "{scene}");
+        assert!(scene.trim_end().ends_with("Now E:\\\\"), "{scene}");
     }
 
     #[test]
