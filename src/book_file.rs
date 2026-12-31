@@ -391,7 +391,7 @@ pub(crate) fn pack_closed(root: &Path, last: &str) -> Option<Pack> {
 /// Change a file of the project for words that came from elsewhere. What it
 /// said goes into its history first, and a scene that goes, goes to the Trash.
 fn put(root: &Path, path: &Path, text: Option<&str>, old: Option<&str>) -> Result<()> {
-    use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
+    use grimoire_core::sync::{Fingerprint, SaveOutcome, save_regular_guarded};
 
     if path.extension().is_some_and(|e| e == "md")
         && let Some(old) = old
@@ -404,24 +404,22 @@ fn put(root: &Path, path: &Path, text: Option<&str>, old: Option<&str>) -> Resul
             run(path);
         }
     });
+    let (_held, file) = grimoire_core::book_copy::pin_project_file(root, path, text.is_some())?;
     match text {
         Some(text) => {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
             if matches!(
-                save_guarded(path, text, old.map(Fingerprint::of))?,
+                save_regular_guarded(&file, text, old.map(Fingerprint::of))?,
                 SaveOutcome::Written
             ) {
                 return Ok(());
             }
         }
         None => {
-            let kept = project::trash(root, path)?;
+            let kept = project::trash_pinned(root, path, &file)?;
             if old.is_some_and(|text| Fingerprint::read(&kept) == Some(Fingerprint::of(text))) {
                 return Ok(());
             }
-            atomic::publish_new(&kept, path)?;
+            atomic::publish_new(&kept, &file)?;
         }
     }
     anyhow::bail!("The file changed while WrOS was taking in the copy.")

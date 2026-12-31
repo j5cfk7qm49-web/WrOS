@@ -2203,8 +2203,8 @@ fn write_info_with_tree_shows_scene_details_not_path() {
     scene.set_meta("status", "draft");
     scene.set_meta("target", "2500");
     scene.stat = Some(grimoire_core::sync::Stat {
-        len: 0,
         modified: Some(std::time::SystemTime::now() - Duration::from_secs(14 * 60)),
+        ..Default::default()
     });
     d.draw();
     assert!(!d.app.rect_tree.is_empty());

@@ -961,10 +961,7 @@ impl Book {
                 let scene = fresh_id();
                 let mut fixed = t.clone();
                 fixed.place.clone_from(&place);
-                fixed.typst = format!(
-                    "\n\n#scene(\"{scene}\")\n\n{}",
-                    t.typst.trim_start_matches('\n')
-                );
+                fixed.typst = format!("\n\n#scene(\"{scene}\")\n\n{}", t.page());
                 fixed.ids.insert(0, fresh_id());
                 self.answer(id, &fixed)?;
                 self.describe(&scene, &crate::working::details(&s, &scene))?;

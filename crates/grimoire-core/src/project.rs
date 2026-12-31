@@ -2804,10 +2804,20 @@ pub(crate) fn own_dir(root: &Path, name: &str) -> Result<PathBuf> {
 /// gitignored, so the trash never reaches a commit — and with no undo in the
 /// editor yet, a delete key must not be the last word. Returns where it went.
 pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
-    trash_checked(root, path, || Ok(()))
+    trash_checked(root, path, path, || Ok(()))
 }
 
-fn trash_checked(root: &Path, path: &Path, check: impl FnOnce() -> Result<()>) -> Result<PathBuf> {
+/// Use the held source for the move and the original path for notes and Restore.
+pub fn trash_pinned(root: &Path, path: &Path, source: &Path) -> Result<PathBuf> {
+    trash_checked(root, path, source, || Ok(()))
+}
+
+fn trash_checked(
+    root: &Path,
+    path: &Path,
+    source: &Path,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<PathBuf> {
     let dir = own_dir(root, "trash")?;
     let name = path
         .file_name()
@@ -2849,7 +2859,7 @@ fn trash_checked(root: &Path, path: &Path, check: impl FnOnce() -> Result<()>) -
     let guard = crate::review_notes::MoveGuard::moving(&renames, || {
         check()?;
         // Never over something that took the name meanwhile.
-        Ok(atomic::publish_new(path, &target)?)
+        Ok(atomic::publish_new(source, &target)?)
     })
     .with_context(|| format!("moving {} to the trash", path.display()))?;
     crate::recovery::follow_from(root, &renames, &waiting);
@@ -2881,7 +2891,7 @@ fn trash_checked_with_note(
     path: &Path,
     check: impl FnOnce() -> Result<()>,
 ) -> Result<(PathBuf, Option<String>)> {
-    match trash_checked(root, path, check) {
+    match trash_checked(root, path, path, check) {
         Ok(to) => Ok((to, None)),
         Err(e) => match e.downcast_ref::<TrashedTo>() {
             Some(moved) => Ok((

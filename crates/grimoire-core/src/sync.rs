@@ -53,19 +53,31 @@ impl Fingerprint {
 /// `stat` rather than a read. When these match what was last seen, the file
 /// is taken as unchanged; when they don't, the [`Fingerprint`] decides (a
 /// sync client touches the time without changing a word more often than not).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Stat {
     pub len: u64,
     pub modified: Option<SystemTime>,
+    // A restored file can have its predecessor's size and modification time.
+    #[cfg(target_os = "linux")]
+    pub identity: (u64, u64, i64, i64),
 }
 
 impl Stat {
     pub fn of(path: &Path) -> Option<Stat> {
         let m = fs::metadata(path).ok()?;
-        m.is_file().then(|| Stat {
+        m.is_file().then(|| Self::from_metadata(&m))
+    }
+
+    pub fn from_metadata(m: &fs::Metadata) -> Self {
+        Self {
             len: m.len(),
             modified: m.modified().ok(),
-        })
+            #[cfg(target_os = "linux")]
+            identity: {
+                use std::os::unix::fs::MetadataExt;
+                (m.dev(), m.ino(), m.ctime(), m.ctime_nsec())
+            },
+        }
     }
 }
 
@@ -136,6 +148,19 @@ pub(crate) fn save_bytes_guarded(
     text: &[u8],
     seen: Option<Fingerprint>,
 ) -> Result<SaveOutcome> {
+    if !matches_seen(path, seen)? {
+        return Ok(conflict(path));
+    }
+    #[cfg(test)]
+    BEFORE_PUBLISH.with(|cb| {
+        if let Some(change) = cb.take() {
+            change(path);
+        }
+    });
+    publish_guarded(path, text, seen, &|| {}, &|| {})
+}
+
+fn matches_seen(path: &Path, seen: Option<Fingerprint>) -> Result<bool> {
     // A file that's there but can't be read can't be checked, so it isn't
     // written: it may be an online-only placeholder whose real words are
     // somewhere else. The caller keeps the text and tries again later.
@@ -146,16 +171,7 @@ pub(crate) fn save_bytes_guarded(
             return Err(e).with_context(|| format!("reading {} to check it", path.display()));
         }
     };
-    if now != seen {
-        return Ok(conflict(path));
-    }
-    #[cfg(test)]
-    BEFORE_PUBLISH.with(|cb| {
-        if let Some(change) = cb.take() {
-            change(path);
-        }
-    });
-    publish_guarded(path, text, seen, &|| {}, &|| {})
+    Ok(now == seen)
 }
 
 #[cfg(test)]
@@ -236,7 +252,35 @@ fn publish_guarded(
     staged: &dyn Fn(),
     swapped: &dyn Fn(),
 ) -> Result<SaveOutcome> {
-    let file = &atomic::real(path);
+    publish_at(path, &atomic::real(path), text, seen, staged, swapped)
+}
+
+/// A book file is always published at its held name, never through a link.
+pub fn save_regular_guarded(
+    path: &Path,
+    text: &str,
+    seen: Option<Fingerprint>,
+) -> Result<SaveOutcome> {
+    #[cfg(target_os = "linux")]
+    {
+        if path.is_symlink() || !matches_seen(path, seen)? {
+            return Ok(conflict(path));
+        }
+        publish_at(path, path, text, seen, &|| {}, &|| {})
+    }
+    #[cfg(not(target_os = "linux"))]
+    save_guarded(path, text, seen)
+}
+
+#[cfg(target_os = "linux")]
+fn publish_at(
+    path: &Path,
+    file: &Path,
+    text: impl AsRef<[u8]>,
+    seen: Option<Fingerprint>,
+    staged: &dyn Fn(),
+    swapped: &dyn Fn(),
+) -> Result<SaveOutcome> {
     let replacing = || format!("replacing {}", path.display());
     let Some(seen) = seen else {
         return publish_first(path, file, text, staged);

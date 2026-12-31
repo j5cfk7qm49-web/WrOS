@@ -248,14 +248,17 @@ pub fn unfold(got: &Path, to: &Path) -> Result<Vec<String>> {
     if store.notice.is_some() {
         return Err(Trouble::Damaged("the book file is damaged".into()));
     }
-    let write = |path: &Path, text: Option<&str>| match text {
-        Some(text) => {
-            if let Some(dir) = path.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            atomic::write_text(path, text)
-        }
-        None => Ok(fs::remove_file(path)?),
+    let write = |path: &Path, text: Option<&str>| {
+        use grimoire_core::sync::{SaveOutcome, save_regular_guarded};
+        let (_held, file) = grimoire_core::book_copy::pin_project_file(to, path, true)?;
+        let Some(text) = text else {
+            anyhow::bail!("Unexpected file in the new project.");
+        };
+        anyhow::ensure!(
+            save_regular_guarded(&file, text, None)? == SaveOutcome::Written,
+            "The new project changed during restore."
+        );
+        Ok(())
     };
     store.write_out(write).map_err(here)?;
 

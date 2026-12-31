@@ -195,7 +195,7 @@ pub struct Book {
     pub(crate) merged: bool,
     /// Paragraphs that went away since the book was opened, by their words: the
     /// ID and the text they were in. Undo and Paste bring them back.
-    lost: HashMap<String, (String, String)>,
+    lost: HashMap<String, Vec<(String, String)>>,
 }
 
 pub(crate) fn style(doc: &LoroDoc) {
@@ -576,7 +576,11 @@ impl Book {
     /// Take in a plain copy that somebody changed in another program.
     pub fn take_copy(&mut self, id: &str, typst: &str) -> Result<()> {
         let words = typst.replace("\r\n", "\n");
-        let words = format!("\n\n{}", words.trim_start_matches('\n'));
+        let words = if words.starts_with("\n\n") {
+            words
+        } else {
+            format!("\n\n{}", words.trim_start_matches('\n'))
+        };
         if typst_syntax::parse(&words).diagnosis().errors {
             return Err(anyhow!("Typst finds a mistake in it"));
         }
@@ -698,8 +702,7 @@ impl Book {
             for (s, e, pid) in &old_ids {
                 if !pid.is_empty() && !still.contains(pid) {
                     let words: String = old[*s..*e].iter().collect();
-                    just_lost.push((words.clone(), pid.clone(), id.clone()));
-                    self.lost.insert(words, (pid.clone(), id.clone()));
+                    just_lost.push((words, pid.clone(), id.clone()));
                 }
             }
             for e in &edits {
@@ -716,6 +719,13 @@ impl Book {
                 ids,
             });
         }
+        // Undo restores the latest cut first, in its original paragraph order.
+        for (words, pid, from) in just_lost.iter().rev() {
+            self.lost
+                .entry(words.clone())
+                .or_default()
+                .push((pid.clone(), from.clone()));
+        }
         // An ID lost in one text may be found in the next one.
         for c in &mut changes {
             for (k, (s, e)) in spans(&c.new).into_iter().enumerate() {
@@ -723,7 +733,12 @@ impl Book {
                     continue;
                 }
                 let words: String = c.new[s..e].iter().collect();
-                if let Some((pid, from)) = self.lost.remove(&words) {
+                if let Some(previous) = self.lost.get_mut(&words)
+                    && let Some((pid, from)) = previous.pop()
+                {
+                    if previous.is_empty() {
+                        self.lost.remove(&words);
+                    }
                     just_lost.retain(|l| l.1 != pid);
                     if from != c.id {
                         moves.insert((from, c.id.clone()));
@@ -741,7 +756,12 @@ impl Book {
                     && let Some(at) = just_lost.iter().position(|l| alike(&l.0, &words))
                 {
                     let (was, pid, from) = just_lost.remove(at);
-                    self.lost.remove(&was);
+                    if let Some(previous) = self.lost.get_mut(&was) {
+                        previous.retain(|(other, _)| *other != pid);
+                        if previous.is_empty() {
+                            self.lost.remove(&was);
+                        }
+                    }
                     if from != c.id {
                         moves.insert((from, c.id.clone()));
                     }

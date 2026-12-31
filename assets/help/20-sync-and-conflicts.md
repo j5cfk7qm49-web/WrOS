@@ -175,6 +175,10 @@ If you save at the very moment sync brings in a file, or sync is cut off partway
 can find words it can't safely put back. It keeps them beside the scene as
 *Scene (from WrOS, date)*, or *Recovered from an interrupted sync date* if it
 can't tell which scene they're from or that scene's name is very long. Read that copy before you delete it.
+
+WrOS checks for a replacement even when a scene keeps the same size and date.
+It checks pictures and the list of sources this way too.
+
 If another program saves a scene in the same instant as WrOS or sync, you can find an
 extra copy beside it. It can hold your own words, that program's, or the version from
 Drive. Its name says *from Drive*, *from WrOS* or *from* this computer's name, and the

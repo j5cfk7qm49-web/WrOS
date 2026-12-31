@@ -122,6 +122,7 @@ pub fn fetch(
     step: &mut dyn FnMut(&Held) -> bool,
 ) -> Result<Vec<(String, Trouble)>> {
     let here = |e: std::io::Error| Trouble::Here(format!("{}: {e}", into.display()));
+    crate::manifest::places(copy.files.iter().map(|file| file.name.as_str()))?;
     // A new one: nothing in it can lead anywhere else.
     fs::create_dir(into).map_err(here)?;
     let folder = copy.kind.folder(&copy.id)?;

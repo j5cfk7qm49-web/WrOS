@@ -109,6 +109,7 @@
     for a missing scene that turns up again, too.
   - Replacing across the project says how many scenes were saved and how many weren't. So does
     fixing links after a rename.
+  - WrOS notices when another program replaces a scene and keeps its size and date.
   - If another program empties a scene you have open, your words stay on the page.
   - Scene history works on USB sticks, and says when it can't keep an earlier version.
   - Private files stay private when they're saved.

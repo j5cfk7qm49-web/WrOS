@@ -29,6 +29,8 @@ If a newer WrOS saved the book file, an older one leaves it alone and asks you t
 
 If you change one of these copies in another program, WrOS never takes the change in by itself, and never writes over it. It tells you, and *Project › This project › Where this project is kept…* gets a row for it: press `p`. `Enter` takes the change in, and what the scene said before goes to its history. `n` leaves it out and keeps your version beside the new copy, with *changed* in its name. If either version changes while the list is open, WrOS asks you to review it again. If your answer can't be carried out, for example because another WrOS window has the project's book file, WrOS says so and asks again.
 
+WrOS keeps blank lines at the start of a note when you take in a changed copy. If a chapter folder changed while you were choosing, WrOS stops so you can check the project.
+
 If emphasis is nested too deeply, WrOS keeps the paragraph as written in `#md`. The plain copy prints the signs too.
 
 A Typst comment can mention `#scene(` without starting a scene. Keep the scene lines in their original order. To move scenes, use the outline. Words added after the opening commands on the first line come in with the rest. Keep the plain copies in the project folder. WrOS stops if a link leads elsewhere.

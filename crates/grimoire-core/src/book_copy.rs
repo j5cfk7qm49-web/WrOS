@@ -36,6 +36,19 @@ pub fn create_project_folder(root: &Path, relative: &Path) -> io::Result<(fs::Fi
     open_project_folder(root, relative, true)
 }
 
+/// Hold the destination parent through a project write or removal.
+pub fn pin_project_file(root: &Path, path: &Path, create: bool) -> Result<(fs::File, PathBuf)> {
+    let relative = path.strip_prefix(root)?;
+    let parent = relative.parent().context("missing project folder")?;
+    let name = relative.file_name().context("missing file name")?;
+    let (held, dir) = open_project_folder(root, parent, create)?;
+    let file = dir.join(name);
+    if file.is_symlink() {
+        bail!("The file is a link.");
+    }
+    Ok((held, file))
+}
+
 fn open_project_folder(
     root: &Path,
     relative: &Path,

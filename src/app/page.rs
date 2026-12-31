@@ -5,7 +5,6 @@ use super::*;
 use grimoire_core::clean::{Block, Side};
 use grimoire_core::sources;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// How often the sources are looked at for a changed name.
 const LOOK: Duration = Duration::from_secs(1);
@@ -70,7 +69,7 @@ impl Format {
 pub(super) struct CiteNames {
     names: Arc<HashMap<String, String>>,
     looked: Option<Instant>,
-    file: Option<(SystemTime, u64)>,
+    file: Option<grimoire_core::sync::Stat>,
 }
 
 fn cite_name(record: &sources::Record) -> Option<String> {
@@ -111,9 +110,7 @@ impl App {
         }
         self.cite_names.looked = Some(now);
         let path = self.project.root.join(sources::FILENAME);
-        let file = fs::metadata(path)
-            .ok()
-            .and_then(|m| Some((m.modified().ok()?, m.len())));
+        let file = grimoire_core::sync::Stat::of(&path);
         if file == self.cite_names.file {
             return;
         }

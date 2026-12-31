@@ -78,10 +78,7 @@ impl Source {
                     Some(Input {
                         member: Some(member.name.clone()),
                         path: member.root.join(&member.relative),
-                        stat: settled(Some(Stat {
-                            len: meta.len(),
-                            modified: meta.modified().ok(),
-                        }))?,
+                        stat: settled(Some(Stat::from_metadata(&meta)))?,
                     })
                 })
                 .collect(),

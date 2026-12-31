@@ -30,7 +30,7 @@ use crate::{Kind, Taken};
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
 use grimoire_core::book_copy::{create_project_folder, open_regular, project_folder};
-use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
+use grimoire_core::sync::{Fingerprint, SaveOutcome, save_regular_guarded};
 use loro::VersionVector;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -68,6 +68,8 @@ const TOGETHER: u64 = 512 * 1024;
 struct Seen {
     /// The working files.
     working: BTreeMap<String, String>,
+    #[serde(default)]
+    folders: BTreeSet<String>,
     /// The plain copies.
     copies: BTreeMap<String, String>,
     /// The text a copy came from, including edited copies at a former path.
@@ -478,7 +480,7 @@ impl Store {
                     };
                     let seen = now.as_deref().map(Fingerprint::of_bytes);
                     // `Conflict`: somebody wrote in it just now. Their words stay.
-                    save_guarded(&dir.join(name), text, seen)?;
+                    save_regular_guarded(&dir.join(name), text, seen)?;
                 }
                 None => {
                     // As above, for whoever writes in it just now.
@@ -552,7 +554,7 @@ impl Store {
             let there = self.look()?;
             let want = working(&self.book.state());
             let files = every_file(&there);
-            self.check_seen(&files)?;
+            self.check_seen(&files, &every_folder(&there))?;
             self.note_write(
                 &files,
                 &every_file(&want),
@@ -563,8 +565,13 @@ impl Store {
         Ok(())
     }
 
-    fn check_seen(&self, files: &BTreeMap<String, String>) -> Result<()> {
-        if files.len() != self.seen.working.len()
+    fn check_seen(
+        &self,
+        files: &BTreeMap<String, String>,
+        folders: &BTreeSet<String>,
+    ) -> Result<()> {
+        if folders != &self.seen.folders
+            || files.len() != self.seen.working.len()
             || files
                 .iter()
                 .any(|(at, text)| self.seen.working.get(at) != Some(&mark_of(text.as_bytes())))
@@ -652,6 +659,7 @@ impl Store {
         }
         let mut seen = self.write_copies()?;
         seen.working = working;
+        seen.folders = every_folder(now);
         if seen != self.seen {
             let path = self.storage_path().join(SEEN);
             atomic::write(&path, &serde_json::to_vec_pretty(&seen)?)?;
@@ -673,7 +681,8 @@ impl Store {
             .iter()
             .filter(|(at, _)| !now.files.contains_key(*at) && at.ends_with(".md"));
         let marks: BTreeMap<String, String> = marks.collect();
-        Ok(known.clone().count() == marks.len()
+        Ok(every_folder(&now) == self.seen.folders
+            && known.clone().count() == marks.len()
             && known.into_iter().all(|(at, m)| marks.get(at) == Some(m)))
     }
 
@@ -735,7 +744,7 @@ impl Store {
         let (had, folders) = (every_folder(&there), every_folder(want));
         let (there, want) = (every_file(&there), every_file(want));
         if self.book.merged || taking_copy {
-            self.check_seen(&there)?;
+            self.check_seen(&there, &had)?;
         }
         let writing = self.storage_path().join(WRITING);
         let noted = self.note_write(&there, &want, &had, &folders)?;
@@ -827,6 +836,7 @@ impl Store {
     fn write_copies(&self) -> Result<Seen> {
         let mut seen = Seen {
             working: self.seen.working.clone(),
+            folders: self.seen.folders.clone(),
             ..Seen::default()
         };
         let current = copies(&self.book.state());
@@ -862,7 +872,7 @@ impl Store {
                         read = None;
                     }
                 }
-                if save_guarded(&path, new, read)? != SaveOutcome::Written {
+                if save_regular_guarded(&path, new, read)? != SaveOutcome::Written {
                     // Somebody saved in it just now. They're asked too.
                     seen.keep_copy(&self.seen, at);
                     continue;
@@ -1153,7 +1163,7 @@ fn without_head<'a>(copy: &'a str, at: &str) -> &'a str {
     match rest.strip_prefix(';') {
         Some(words) => words.trim_start_matches([' ', '\t']),
         None if rest.starts_with('\n') || rest.starts_with("\r\n") => {
-            rest.trim_start_matches(['\r', '\n'])
+            rest.strip_prefix("\r\n").unwrap_or(&rest[1..])
         }
         None => copy,
     }

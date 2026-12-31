@@ -21,8 +21,7 @@ const KEEP: usize = 2 * 1024 * 1024;
 /// room for it.
 const MOST_DOTS: u64 = 24_000_000;
 
-/// When a file was changed and how long it is.
-type Stamp = (Option<std::time::SystemTime>, u64);
+type Stamp = grimoire_core::sync::Stat;
 
 /// What the files of the pictures say, as long as nobody changes them.
 #[derive(Default)]
@@ -32,8 +31,7 @@ impl Album {
     /// The picture a scene names, and where it is.
     pub(super) fn find(&mut self, root: &Path, file: &str) -> Option<(Held, PathBuf)> {
         let at = pictures::place(root, file)?;
-        let about = std::fs::metadata(&at).ok()?;
-        let stamp = (about.modified().ok(), about.len());
+        let stamp = Stamp::of(&at)?;
         let known = self.0.get(file).filter(|k| k.0 == stamp);
         let held = match known {
             Some((_, held)) => held.clone(),

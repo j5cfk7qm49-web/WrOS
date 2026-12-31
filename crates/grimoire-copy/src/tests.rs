@@ -520,13 +520,19 @@ fn a_file_is_read_again_only_when_it_changed() {
     paths.iter().for_each(|path| age(path, old));
     let mut marks = Marks::default();
     let first = send(&shelf, &out, &mut marks, &mut || true).unwrap();
-    // The same length and time: nobody looks inside.
+    // The same files: the marks are still good.
     let pages = paths.iter().find(|p| fs::read(p).unwrap() == b"pages");
+    let sent = send(&shelf, &out, &mut marks, &mut || true).unwrap();
+    assert_eq!((sent.number, sent.uploaded), (first.number, 0));
+    // A replacement can keep both length and time.
+    fs::rename(pages.unwrap(), dir.path().join("before")).unwrap();
     fs::write(pages.unwrap(), "PAGES").unwrap();
     age(pages.unwrap(), old);
     let sent = send(&shelf, &out, &mut marks, &mut || true).unwrap();
-    assert_eq!((sent.number, sent.uploaded), (first.number, 0));
+    assert_eq!((sent.number, sent.uploaded), (first.number + 1, 1));
     // A new time: it's read.
+    let first = sent;
+    fs::write(pages.unwrap(), "Pages").unwrap();
     age(pages.unwrap(), old + std::time::Duration::from_secs(5));
     let sent = send(&shelf, &out, &mut marks, &mut || true).unwrap();
     assert_eq!((sent.number, sent.uploaded), (first.number + 1, 1));
