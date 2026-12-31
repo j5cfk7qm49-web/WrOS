@@ -170,6 +170,128 @@ fn a_paragraph_goes_on_after_lines_pasted_at_the_end_of_italics() {
     assert!(e.face(1).goes_on, "{:?}", e.text());
 }
 
+/// The writer never sees the line that's there for a moment when something
+/// takes the place of a selection, so nothing may come of it.
+#[test]
+fn what_replaces_a_selection_joins_the_words_that_are_left() {
+    // The first paragraph is gone with its first letter, and its form too.
+    for sign in ["### ", "> ", "• ", "1. "] {
+        for put in ["one ", "x", "2 \\• w"] {
+            let mut e = page(&format!("{sign}Two\n*three*"));
+            choose(&mut e, (0, 0), (1, 0));
+            e.replace_selection_with(put);
+            let words = put.replace('\\', "") + "three";
+            assert_eq!(shown(&e), [text(&words)], "{sign}");
+        }
+    }
+    // What is left can begin like a heading or an item.
+    for left in ["• two", "# two", "> two"] {
+        let original = format!("5. {left}");
+        let mut e = page(&original);
+        choose(&mut e, (0, 0), (0, 3));
+        e.replace_selection_with("one ");
+        assert_eq!(shown(&e), [text(&format!("one {left}"))]);
+        let mut e = page(&original);
+        choose(&mut e, (0, 0), (0, 3));
+        write(&mut e, "x");
+        assert_eq!(shown(&e), [text(&format!("x{left}"))]);
+        let mut e = page(&original);
+        choose(&mut e, (0, 0), (0, 3));
+        e.replace_selection_with("one\nand ");
+        assert_eq!(shown(&e), [text("one"), text(&format!("and {left}"))]);
+    }
+    let mut e = page("**1 four** two3 x");
+    let before = looks(&e);
+    choose(&mut e, (0, 1), (0, 10));
+    e.replace_selection_with("**5 six**");
+    let mut after = looks(&e);
+    assert!(after.drain(1..5).all(|(_, look)| look == [false, true]));
+    assert_eq!(
+        after,
+        [&before[..1], &before[8..]].concat(),
+        "{:?}",
+        e.text()
+    );
+}
+
+/// Two lines become one, and the second goes on with what looks like a sign.
+#[test]
+fn no_sign_is_lost_from_the_middle_of_a_line_when_two_are_joined() {
+    for left in ["• four", "# four", "> four"] {
+        let mut e = page(&format!("one two\nthree {left}"));
+        choose(&mut e, (0, 4), (1, 6));
+        e.delete_selection();
+        assert_eq!(shown(&e), [text(&format!("one {left}"))]);
+    }
+}
+
+#[test]
+fn an_emptied_line_keeps_its_place_in_the_paragraph() {
+    for word in ["x", "*x*", "**x**"] {
+        let mut e = page(&format!("one\\\n{word}\\\ntwo"));
+        go(&mut e, 1, 1);
+        e.backspace();
+        assert_eq!(shown(&e), [text("one"), text(""), text("two")], "{word}");
+        assert!(e.face(1).goes_on, "{word}: {:?}", e.text());
+    }
+}
+
+/// `• # • ` could be a scene break, and with a word behind it it's none.
+#[test]
+fn a_bold_word_after_nothing_but_signs_is_bold() {
+    let mut e = page("• # • ");
+    go(&mut e, 0, 6);
+    e.toggle_wrap("**");
+    write(&mut e, "x");
+    assert_eq!(shown(&e), [text("• # • x")]);
+    assert_eq!(looks(&e), [('x', [false, true])], "{:?}", e.text());
+}
+
+/// A scene break stands alone, also where a paragraph went on.
+#[test]
+fn a_scene_break_pasted_inside_a_paragraph_is_one() {
+    use grimoire_core::prose::is_scene_break;
+    for (original, at, put) in [
+        ("one\\\ntwo", (0, 3), "\n* * *"),
+        ("one\\\n\\\ntwo", (1, 0), "* * *"),
+    ] {
+        let mut e = page(original);
+        go(&mut e, at.0, at.1);
+        e.insert_str(put);
+        assert!(is_scene_break(&e.lines[1]), "{:?}", e.text());
+        assert_eq!(shown(&e)[2], text("two"));
+    }
+}
+
+/// Copied alone, a line break is a backslash. Pasted where there is nothing
+/// to go on, it must not wait there to change the line that's typed.
+#[test]
+fn a_backslash_pasted_on_an_empty_line_stays_one() {
+    let mut e = page("\n1. two");
+    go(&mut e, 0, 0);
+    e.insert_str("\\\n");
+    go(&mut e, 0, 0);
+    write(&mut e, "one");
+    assert!(!e.face(0).goes_on, "{:?}", e.text());
+    let lines = [text("one\\"), text(""), (Block::Number(1), "two".into())];
+    assert_eq!(shown(&e), lines);
+    // Behind words it's the line break that was copied.
+    let mut e = page("one");
+    go(&mut e, 0, 3);
+    e.insert_str("\\\ntwo");
+    assert!(e.face(0).goes_on);
+}
+
+/// A heading of one dash alone would be a scene break, sign and all.
+#[test]
+fn a_sign_copied_from_a_heading_comes_without_the_headings_own() {
+    for (original, to, copied) in [("### - Rain", 1, "-"), ("# *** Rain", 3, "***")] {
+        let mut e = page(original);
+        choose(&mut e, (0, 0), (0, to));
+        assert_eq!(e.selected_text().as_deref(), Some(copied), "{original}");
+    }
+}
+
 /// An empty line between lines of one paragraph looks like any empty line, so
 /// a line pasted there becomes what it would become on any other.
 #[test]
