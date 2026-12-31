@@ -31,6 +31,8 @@ mod player;
 mod player_faults;
 mod readers;
 mod sessions;
+#[cfg(target_os = "linux")]
+mod stop_anywhere;
 mod welcome;
 
 struct Desk {

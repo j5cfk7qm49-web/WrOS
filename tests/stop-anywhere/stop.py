@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+"""Stop WrOS at every step of one piece of work, and look what a writer finds.
+
+    cargo test --release --locked -p grimoire-tui --bin grimoire --no-run
+    tests/stop-anywhere/stop.py --bin target/release/deps/grimoire-... --work save
+
+Linux on x86-64, with a C compiler. `disk` and `cut` need root, for small disks
+of their own (tmpfs, and ext4 in a file). No part of WrOS is changed: the work is an ignored test,
+`src/ui_tests/stop_anywhere.rs`, that drives the real app with keys, and
+`watch.c` counts its calls from outside.
+
+For each call that changes a file, a flush or a name:
+
+  kill    WrOS ends right before it, which gives every state between two calls
+  torn    WrOS ends in the middle of it: half of what it writes is there
+  power   like kill, and what was written without a flush is gone too: Linux
+          still writes it after a kill, a power cut doesn't
+  cut     a real power cut, as near as Linux comes to one: the laptop is on an
+          ext4 disk in a file, and WrOS starts again on what had reached that
+          file when it was stopped, not on what Linux had yet to write
+  full    from here on there is no room on the disk
+  enospc  this call alone says that there is no room
+  eio     this call alone fails
+  disk    a disk that really is full, from one free page to the next
+
+Then WrOS starts again, unwatched. Every word has to be there, where it was or
+where it goes, and once. What WrOS had called saved has to be saved. Then the
+same work is done again.
+"""
+
+import argparse
+import collections
+import concurrent.futures
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import zipfile
+from pathlib import Path
+
+TEST = "ui_tests::stop_anywhere::part"
+ROOMY = {"full", "enospc"}
+WORD = re.compile(r"[^\W\d_]+\d{3}(?!\d)")
+
+# The words a piece of work brings, by how many times WrOS has spoken before
+# they count as saved.
+NEW = {
+    "save": [["first921"], ["second922", "third923"], ["fourth924"]],
+    "export": [["later921"]],
+}
+# Doing it again types these again.
+TYPED = {"first921", "second922", "third923", "fourth924", "later921"}
+
+
+class Slot:
+    """A place for one laptop. Its path is always the same: projects note it."""
+
+    def __init__(self, args, n):
+        self.args = args
+        self.top = Path(args.dir) / args.work / f"slot{n}"
+        self.base = self.top / "laptop"
+        self.kept = self.top / "kept"
+        self.log = self.top / "calls.log"
+        self.gate = self.top / "gate"
+
+    def env(self, part, **more):
+        env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LD_LIBRARY_PATH", "TZ")}
+        home = self.base / "home"
+        env.update(HOME=str(home), XDG_CONFIG_HOME=str(home / ".config"),
+                   XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
+                   TMPDIR=str(self.base / "tmp"), GRIMOIRE_SHELF_TEST="1",
+                   GRIMOIRE_TIMELINE_TEST_DIR=str(home), WROS_STOP_DIR=str(self.base),
+                   WROS_STOP_WORK=self.args.work, WROS_STOP_PART=part, RUST_BACKTRACE="0", **more)
+        return env
+
+    def run(self, part, how=None, at=None, **more):
+        (self.base / "tmp").mkdir(parents=True, exist_ok=True)
+        shutil.rmtree(self.gate, ignore_errors=True)
+        self.gate.mkdir()
+        cmd = [str(self.args.bin), "--exact", TEST, "--ignored", "--nocapture", "--test-threads=1"]
+        p = subprocess.Popen(cmd, env=self.env(part, WROS_STOP_GATE=str(self.gate), **more),
+                             stdin=subprocess.DEVNULL, cwd="/", stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, start_new_session=True)
+        watch = self.watch(p, how, at) if part == "work" else None
+        try:
+            out, _ = p.communicate(timeout=self.args.timeout)
+            code = p.returncode
+        except subprocess.TimeoutExpired:
+            code = "timeout"
+        # A helper that outlived WrOS ends too, as in a power cut.
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        if code == "timeout":
+            out, _ = p.communicate()
+        if watch:
+            watch.wait()
+            watch.stdout.close()
+        return code, out.decode("utf-8", "replace")
+
+    def watch(self, p, how, at):
+        """The watching begins once WrOS has started, so it counts from the
+        first step of the work."""
+        while not (self.gate / "ready").exists() and p.poll() is None:
+            time.sleep(0.002)
+        watch = None
+        if how and p.poll() is None:
+            what = [] if at is None else [{"enospc": "28", "eio": "5"}.get(how, how), str(at)]
+            env = {**os.environ, "DISK_LIKE": self.args.like}
+            watch = subprocess.Popen([str(self.args.watch), str(p.pid), str(self.log), str(self.base), *what],
+                                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+            watch.stdout.readline()
+        (self.gate / "go").touch()
+        return watch
+
+    def clear(self):
+        shutil.rmtree(self.base, ignore_errors=True)
+
+    def fresh(self):
+        self.clear()
+        subprocess.run(["cp", "-a", str(self.kept), str(self.base)], check=True)
+
+    def prepare(self):
+        shutil.rmtree(self.top, ignore_errors=True)
+        self.top.mkdir(parents=True)
+        code, out = self.run("setup")
+        if code != 0:
+            sys.exit(f"setup failed:\n{out}")
+        shutil.rmtree(self.base / "tmp", ignore_errors=True)
+        subprocess.run(["cp", "-a", str(self.base), str(self.kept)], check=True)
+
+    def look(self, **more):
+        code, out = self.run("look", **more)
+        for line in out.splitlines():
+            if "LOOK {" in line:
+                return {**json.loads(line[line.index("LOOK {") + 5:]), "exports": exports(self.base)}
+        return {"failed": f"exit {code}: {out[-1500:]}"}
+
+    def work(self, how="count", at=None):
+        self.log.unlink(missing_ok=True)
+        return self.run("work", how, at)
+
+    # --- a small disk ---
+
+    def mount(self, pages):
+        self.clear()
+        self.base.mkdir()
+        subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={pages * 4}k", "tmpfs", str(self.base)], check=True)
+
+    def grow(self):
+        subprocess.run(["mount", "-o", "remount,size=1g", str(self.base)], check=True)
+
+    def unmount(self):
+        subprocess.run(["umount", "-l", str(self.base)], check=False)
+
+    # --- a disk in a file ---
+
+    def lend(self, image):
+        self.clear()
+        self.base.mkdir()
+        subprocess.run(["mount", "-o", "loop", str(self.top / image), str(self.base)], check=True)
+
+    def image(self):
+        """The laptop as it was, on a disk that has all of it."""
+        with (self.top / "kept.img").open("wb") as f:
+            # WrOS wants half a gigabyte free before it fetches a copy.
+            f.truncate(1200 << 20)
+        subprocess.run(["mkfs.ext4", "-q", str(self.top / "kept.img")], check=True)
+        self.lend("kept.img")
+        subprocess.run(["cp", "-a", f"{self.kept}/.", str(self.base)], check=True)
+        (self.base / "tmp").mkdir(exist_ok=True)
+        subprocess.run(["umount", str(self.base)], check=True)
+
+    def copy_image(self, a, b):
+        subprocess.run(["cp", "--sparse=always", str(self.top / a), str(self.top / b)], check=True)
+
+
+def calls(log, base):
+    """Each call of the work, and what WrOS said and when."""
+    out, said = [], []
+    for line in log.read_text("utf-8", "replace").splitlines() if log.exists() else []:
+        tid, call, room, did, *paths = line.split("\t")
+        if call == "mark":
+            said.append((len(out), paths[0]))
+            continue
+        out.append({"n": len(out) + 1, "call": call, "room": room == "1", "did": did,
+                    "key": f"{call} {' -> '.join(plain(p, base) for p in paths if p)}"})
+    return out, said
+
+
+WRITES = {"write", "writev", "pwrite64", "pwritev", "copy_file_range", "sendfile", "fallocate",
+          "ftruncate", "truncate"}
+NAMES = {"openat", "mkdir", "mkdirat", "link", "linkat", "rename", "renameat", "renameat2", "swap",
+         "unlink", "unlinkat", "rmdir"}
+
+
+def unflushed(log):
+    """For each call of the work: the files whose words weren't flushed right
+    before it. And for each time WrOS spoke: those files, and the names whose
+    folder wasn't flushed since."""
+    dirty, names, before, spoken = set(), {}, [], []
+
+    def moved(p, a, b):
+        return b + p[len(a):] if p == a or p.startswith(a + "/") else p
+
+    for line in log.read_text("utf-8", "replace").splitlines():
+        _, call, _, did, a, b = line.split("\t")
+        if call == "mark":
+            spoken.append((len(before), a, sorted(dirty), sorted(p for some in names.values() for p in some)))
+            continue
+        before.append(sorted(dirty))
+        if did:
+            break
+        if call in WRITES:
+            dirty.add(a)
+        elif call in ("fsync", "fdatasync"):
+            dirty.discard(a)
+            names.pop(a, None)
+        elif call == "swap":
+            dirty = {moved(p, a, b) if moved(p, a, b) != p else moved(p, b, a) for p in dirty}
+        elif call.startswith("rename"):
+            dirty = {moved(p, a, b) for p in dirty if p != b}
+            names = {moved(d, a, b): {moved(p, a, b) for p in some} for d, some in names.items()}
+        elif call.startswith("link") and a in dirty:
+            dirty.add(b)
+        elif call.startswith("unlink"):
+            dirty.discard(a)
+        if call in NAMES:
+            for p in filter(None, (a, b)):
+                names.setdefault(os.path.dirname(p.rstrip("/")), set()).add(p)
+    return before, spoken
+
+
+def plain(p, base):
+    """The same file has the same name in every run, whatever IDs are in it."""
+    p = p.replace(f"{base}/", "", 1).replace("home/", "~/", 1)
+    p = re.sub(r"\.~lock\.(.*?)\.\d+\.\d+(~[sf][0-9a-f]{16})?\.tmp", r".~lock.\1.tmp", p)
+    p = re.sub(r"[0-9a-f]{12,}(-[0-9a-f]+)?", "ID", p)
+    p = re.sub(r"\d{4}-\d\d-\d\d[_ ]\d[\d-]*(\.\d+)?", "DATE", p)
+    p = re.sub(r"\.tmp\w{6}", ".tmpX", p)
+    return re.sub(r"(bring-back-|tmp/\.?)\w{6,}", r"\1X", p)
+
+
+def words(text):
+    return WORD.findall(text or "")
+
+
+def places(look):
+    """Where each word is: {word: Counter({(project, area, folder, title): n})}."""
+    out = collections.defaultdict(collections.Counter)
+
+    def scenes(name, all):
+        for s in all:
+            area = "Trash" if s["trash"] else s["area"]
+            for w in words(s["text"]):
+                out[w][name, area, s["folder"], s["title"]] += 1
+
+    for name, what in (look.get("folders") or {}).items():
+        # What stands only in a hidden folder is lost to a writer.
+        if not isinstance(what, dict) or Path(name).name.startswith("."):
+            continue
+        scenes(name, what.get("scenes") or [])
+        for note in what.get("notes") or []:
+            for w in words(note):
+                out[w][name, "notes", None, None] += 1
+    drive = look.get("drive") or {}
+    newest = {}
+    for one in drive.get("found") or []:
+        about = one["copy"]
+        if about["number"] >= newest.get(about["title"], {"copy": about})["copy"]["number"]:
+            newest[about["title"]] = one
+    for title, one in newest.items():
+        name = f"Drive: {title}"
+        scenes(name, one["what"].get("scenes") or [])
+        got = one["what"].get("notes") or {}
+        for note in got.get("notes") or [] if isinstance(got, dict) else []:
+            for w in words(note):
+                out[w][name, "notes", None, None] += 1
+    return out
+
+
+def troubles(look):
+    """What a writer would call broken, whatever the words say."""
+    out = []
+    if "failed" in look:
+        return ["WrOS doesn't start: " + " ".join(look["failed"].split())[-300:]]
+    for name, what in look["folders"].items():
+        if what == "something else":
+            continue
+        if "error" in what:
+            out.append(f"{name} can't be opened: {what['error']}")
+        for s in what.get("scenes") or []:
+            if s["unreadable"]:
+                out.append(f"{name}: {s['title']} can't be read: {s['unreadable']}")
+        book = what.get("book")
+        if book:
+            if "error" in book:
+                out.append(f"{name}: the book file can't be opened: {book['error']}")
+                continue
+            inside = collections.Counter(words(book["words"]))
+            shown = collections.Counter(w for s in what["scenes"] if not s["trash"] for w in words(s["text"]))
+            if name == look["open"]["root"].removeprefix("home/") and inside != shown:
+                out.append(f"{name}: the book file and the folder differ: "
+                           f"{sorted((inside - shown) + (shown - inside))}")
+    drive = look.get("drive") or {}
+    if "error" in drive:
+        out.append(f"Drive can't be read: {drive['error']}")
+    return out
+
+
+def exports(base):
+    """What the exported files say: {name: words}, or why one can't be read."""
+    out = {}
+    for f in sorted(base.glob("home/Documents/*/exports/**/*")):
+        if not f.is_file() or f.name.startswith("."):
+            continue
+        name = plain(str(f), base)
+        try:
+            if f.suffix in (".docx", ".epub"):
+                with zipfile.ZipFile(f) as z:
+                    broken = z.testzip()
+                    if broken:
+                        raise ValueError(f"{broken} in it is damaged")
+                    inside = [z.read(n).decode("utf-8") for n in sorted(z.namelist())
+                              if n == "word/document.xml" or n.endswith((".xhtml", ".html"))]
+                text = re.sub(r"<[^>]*>", "", " ".join(re.sub(r"</(w:p|p|h\d|title)>", " ", t) for t in inside))
+            else:
+                text = f.read_text("utf-8")
+            out[name] = " ".join(words(text))
+        except (OSError, ValueError, zipfile.BadZipFile) as e:
+            out[name] = f"can't be read: {e}"
+    return out
+
+
+def judge(look, before, after, said, work, again=False):
+    out = troubles(look)
+    if "failed" in look:
+        return out
+    now, was, will = places(look), places(before), places(after)
+    offered = {w for o in look["open"]["offered"] for w in words(o["text"])}
+    new = {w for w in will if w not in was}
+    due = set()
+    spoken = [s for _, s in said if s.startswith("said/")]
+    for i, some in enumerate(NEW.get(work, [])):
+        if i < len(spoken) and re.search(r"said/(saved|all saved)", spoken[i]):
+            due.update(some)
+    if again:
+        due = new
+    for w in sorted(set(was) | set(will)):
+        if w in now:
+            continue
+        if w in new and w not in due:
+            continue
+        if w in was and w not in will:
+            continue
+        where = "only offered as recovered words" if w in offered else "LOST"
+        out.append(f"{where}: {w}{' (WrOS had said it was saved)' if w in new else ''}")
+    for w, there in now.items():
+        # In one project: a second copy of all of it is named below.
+        def most(state):
+            each = collections.Counter()
+            for (p, area, _, _), k in state.get(w, {}).items():
+                if area != "Trash":
+                    each[p] += k
+            return max(each.values(), default=0)
+
+        if most(now) > max(most(was), most(will), 1) + (again and w in TYPED):
+            out.append(f"doubled: {w} in {sorted(map(str, there))}")
+        fine = set(was.get(w, ())) | set(will.get(w, ()))
+        # Halfway between the two, a scene can have its new name in a chapter
+        # that still has its old one.
+        parts = [{p[i] for p in fine} for i in range(4)]
+        odd = [p for p in there if fine and any(q not in parts[i] for i, q in enumerate(first(p)))]
+        if odd:
+            out.append(f"elsewhere: {w} in {odd}")
+    known = set(before["folders"]) | set(after["folders"])
+    for name in look["folders"]:
+        # A hidden folder is work that isn't done, and the next try clears it.
+        if name not in known and not Path(name).name.startswith("."):
+            out.append(f"new here: {name}")
+    for name in before["folders"]:
+        if name in after["folders"] and name not in look["folders"]:
+            out.append(f"gone from its place: {name}")
+    for name, text in look["exports"].items():
+        whole = [e["exports"].get(name) for e in (before, after)]
+        if text.startswith("can't be read") or (not again and text not in whole and ".tmp" not in name):
+            out.append(f"the export {name} isn't the old one and not the new one: {text[:200]!r}")
+    for name in before["exports"]:
+        if name not in look["exports"]:
+            out.append(f"the export {name} is gone")
+    roots = {before["open"]["root"], after["open"]["root"]}
+    if look["open"]["root"] not in roots:
+        out.append(f"another project opens: {look['open']['root']}")
+    return out
+
+
+def first(place):
+    """`The Lamp 2` is a second copy of `The Lamp`."""
+    return (re.sub(r" \d+$", "", place[0]), *place[1:])
+
+
+def short(verdicts):
+    """Verdicts that tell the same story get one name."""
+    return tuple(sorted({re.sub(r"\w*\d{3}\b", "W", v)[:160] for v in verdicts}))
+
+
+class Tool:
+    def __init__(self, args):
+        self.args = args
+        self.out = Path(args.out) / args.work
+        self.out.mkdir(parents=True, exist_ok=True)
+        self.lock = threading.Lock()
+        self.slots = [Slot(args, n) for n in range(args.jobs)]
+        self.local = threading.local()
+        self.free = list(self.slots)
+
+    def slot(self):
+        if not hasattr(self.local, "slot"):
+            with self.lock:
+                self.local.slot = self.free.pop()
+        return self.local.slot
+
+    def baselines(self):
+        slot = self.slots[0]
+        slot.fresh()
+        self.before = slot.look()
+        slot.fresh()
+        code, out = slot.work()
+        if code != 0:
+            sys.exit(f"the work itself failed ({code}):\n{out[-3000:]}")
+        self.calls, self.said = calls(slot.log, slot.base)
+        shutil.copy(slot.log, self.out / "whole.log")
+        self.after = slot.look()
+        for name in ("before", "after"):
+            (self.out / f"{name}.json").write_text(json.dumps(getattr(self, name), indent=1, ensure_ascii=False))
+        print("WrOS said:", *[f"  [{i}] {s}" for i, s in self.said], sep="\n")
+        for name in ("before", "after"):
+            state = getattr(self, name)
+            for t in judge(state, self.before, self.after, [], self.args.work):
+                print(f"NOTE, {name} without any stop: {t}")
+
+    def record(self, how, n, slot, code, out):
+        did, said = calls(slot.log, slot.base)
+        hit = [c["key"] for c in did if c["did"]]
+        look = slot.look()
+        verdicts = judge(look, self.before, self.after, said, self.args.work)
+        if code == "timeout":
+            verdicts.append("the work hangs")
+        elif how not in ("kill", "torn", "power", "cut") and code != 0:
+            verdicts.append("the work ends in a panic: " + " ".join(out.split())[-300:])
+        again = []
+        if self.args.again and "failed" not in look:
+            code2, out2 = slot.run("work")
+            if code2 != 0:
+                again.append("the same work fails: " + " ".join(out2.split())[-300:])
+            again += judge(slot.look(), self.before, self.after, [], self.args.work, again=True)
+        row = {"how": how, "n": n, "at": hit[0] if hit else None, "said": [s for _, s in said],
+               "exit": str(code), "verdicts": verdicts, "again": again}
+        if verdicts or again:
+            row["look"] = look
+        return row
+
+    def one(self, job):
+        how, target = job
+        slot = self.slot()
+        slot.fresh()
+        code, out = slot.work("kill" if how == "power" else how, target["n"])
+        if how == "power":
+            for f in map(Path, unflushed(slot.log)[0][-1]):
+                old = slot.kept / f.relative_to(slot.base)
+                if f.is_file():
+                    f.write_bytes(old.read_bytes() if old.is_file() else b"")
+        return self.record(how, target["n"], slot, code, out)
+
+    def disk(self, pages):
+        slot = self.slot()
+        slot.clear()
+        used = int(subprocess.run(["du", "-s", "--block-size=4096", str(slot.kept)],
+                                  check=True, capture_output=True, text=True).stdout.split()[0])
+        slot.mount(200000)
+        try:
+            subprocess.run(["cp", "-a", f"{slot.kept}/.", str(slot.base)], check=True)
+            (slot.base / "tmp").mkdir(exist_ok=True)
+            stat = os.statvfs(slot.base)
+            used = stat.f_blocks - stat.f_bfree
+            size = (used + pages) * stat.f_frsize // 1024
+            subprocess.run(["mount", "-o", f"remount,size={size}k", str(slot.base)], check=True)
+            code, out = slot.work()
+            slot.grow()
+            return self.record("disk", pages, slot, code, out)
+        finally:
+            slot.unmount()
+
+    def cut(self, target):
+        slot = self.slot()
+        if not (slot.top / "kept.img").exists():
+            slot.image()
+        slot.copy_image("kept.img", "now.img")
+        slot.lend("now.img")
+        try:
+            code, out = slot.work("kill", target["n"])
+            slot.copy_image("now.img", "cut.img")
+            subprocess.run(["umount", str(slot.base)], check=True)
+            slot.lend("cut.img")
+            return self.record("cut", target["n"], slot, code, out)
+        finally:
+            slot.unmount()
+
+    def go(self):
+        with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool:
+            list(pool.map(Slot.prepare, self.slots))
+        self.baselines()
+        print(f"{len(self.calls)} calls in {self.args.work}: "
+              + ", ".join(f"{k} {n}" for k, n in collections.Counter(c["call"] for c in self.calls).most_common()))
+        loose, spoken = unflushed(self.out / "whole.log")
+        for n, what, files, names in spoken:
+            for kind, some in (("words", files), ("a name", names)):
+                for p in dict.fromkeys(plain(p, "/".join(p.split("/")[:self.args.deep])) for p in some):
+                    print(f"  at {what}, {kind} without a flush: {p}")
+        if self.args.count:
+            return
+        done = set()
+        results = self.out / "results.jsonl"
+        if results.exists() and self.args.resume:
+            done = {(row["how"], row["n"]) for row in map(json.loads, results.read_text().splitlines())}
+        elif results.exists():
+            results.unlink()
+        jobs = []
+        for how in self.args.how.split(","):
+            if how == "disk":
+                some = [(self.disk, n, n) for n in range(0, self.args.pages, self.args.step)]
+            elif how == "cut":
+                some = [(self.cut, c, c["n"]) for c in self.calls]
+            else:
+                some = [(self.one, (how, c), c["n"]) for c in self.calls
+                        if (how != "power" or loose[c["n"] - 1])
+                        and (c["room"] or how not in ROOMY) and (c["call"] == "write" or how != "torn")]
+            jobs += [(do, job) for do, job, n in some if (how, n) not in done]
+        start, tally, n = time.time(), collections.Counter(), 0
+        with concurrent.futures.ThreadPoolExecutor(self.args.jobs) as pool, results.open("a") as f:
+            todo = [pool.submit(do, job) for do, job in jobs]
+            for got in concurrent.futures.as_completed(todo):
+                row = got.result()
+                n += 1
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                f.flush()
+                for which in ("verdicts", "again"):
+                    if row[which]:
+                        tally[row["how"], which, short(row[which])] += 1
+        print(f"{n} stops in {time.time() - start:.0f} s")
+        report(results)
+
+
+def report(results):
+    groups = collections.defaultdict(list)
+    rows = [json.loads(line) for line in results.read_text().splitlines()]
+    for row in rows:
+        for which in ("verdicts", "again"):
+            if row[which]:
+                groups[row["how"], which, short(row[which])].append(row)
+    for how in dict.fromkeys(r["how"] for r in rows):
+        some = [r for r in rows if r["how"] == how]
+        at = {r["at"] for r in some if r["at"]}
+        print(f"{how}: {len(some)} runs, stopped at {len(at)} different calls, "
+              f"{sum(not r['at'] for r in some)} ended before that call came, "
+              f"{sum(bool(r['verdicts'] or r['again']) for r in some)} with something to look at")
+    for (how, which, story), some in sorted(groups.items(), key=lambda g: -len(g[1])):
+        print(f"\n{how}, {'after' if which == 'verdicts' else 'after doing it again'}: {len(some)} times")
+        for line in story:
+            print("   ", line)
+        for row in some[:4]:
+            print(f"      {row['n']}: {row['at']}")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--bin", type=Path)
+    p.add_argument("--work", required=True)
+    p.add_argument("--how", default="kill")
+    p.add_argument("--jobs", type=int, default=os.cpu_count())
+    p.add_argument("--dir", default="/dev/shm/stop-anywhere", help="where the laptops are")
+    p.add_argument("--out", default="stop-results")
+    p.add_argument("--timeout", type=int, default=90)
+    p.add_argument("--pages", type=int, default=120, help="for disk: up to so many free pages of 4 KB")
+    p.add_argument("--step", type=int, default=1)
+    p.add_argument("--like", choices=["exfat", "nfs", "plain"], default="",
+                   help="a disk that can't swap two files (exfat), or can't rename with care either (nfs), "
+                   "or has no second names for a file either (plain)")
+    p.add_argument("--no-again", dest="again", action="store_false")
+    p.add_argument("--resume", action="store_true")
+    p.add_argument("--count", action="store_true", help="only count the calls")
+    p.add_argument("--report", action="store_true", help="only show the results that are there")
+    args = p.parse_args()
+    args.watch = Path(args.dir) / args.work / "watch"
+    if args.report:
+        return report(Path(args.out) / args.work / "results.jsonl")
+    # /dev/shm/stop-anywhere/save/slot0/laptop
+    args.deep = len((Path(args.dir) / args.work / "slot0" / "laptop").parts)
+    args.watch.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["cc", "-O2", "-Wall", "-o", str(args.watch), str(Path(__file__).with_name("watch.c"))], check=True)
+    Tool(args).go()
+
+
+if __name__ == "__main__":
+    main()
