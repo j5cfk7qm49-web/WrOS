@@ -18,11 +18,15 @@ fn r7_quit_cannot_discard_project_options_after_the_folder_goes_away() {
     d.key(KeyCode::Esc);
     assert!(matches!(d.app.overlay, Overlay::Look { .. }));
     let closed = d.app.try_quit();
+    let mut armed = false;
+    let first_quit = crate::quit_or_arm(&mut d.app, &mut armed);
+    let second_quit = crate::quit_or_arm(&mut d.app, &mut armed);
     fs::rename(&away, &root).unwrap();
     assert!(
         !closed,
         "a failed options save must be resolved before leaving"
     );
+    assert!(!first_quit && !second_quit && !armed);
     d.key(KeyCode::Esc);
     assert!(d.app.try_quit(), "{}", d.app.msg);
 }
