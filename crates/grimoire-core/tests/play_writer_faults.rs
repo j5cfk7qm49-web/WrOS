@@ -214,6 +214,93 @@ fn what_replaces_a_selection_joins_the_words_that_are_left() {
     );
 }
 
+/// Of two paragraphs, the one with words left says what the line is.
+#[test]
+fn what_replaces_a_paragraph_and_a_break_takes_the_form_of_what_is_left() {
+    for (sign, block) in [
+        ("## ", Block::Heading(2)),
+        ("> ", Block::Quote),
+        ("• ", Block::Bullet),
+        ("1. ", Block::Number(1)),
+    ] {
+        for first in ["", "• Two"] {
+            for put in ["one ", "2 \\• w"] {
+                let mut e = page(&format!("{first}\n{sign}*three*"));
+                choose(&mut e, (0, 0), (1, 0));
+                e.replace_selection_with(put);
+                let words = put.replace('\\', "") + "three";
+                assert_eq!(shown(&e), [(block, words)], "{:?}", e.text());
+            }
+        }
+    }
+}
+
+/// Words that stood in the middle of a line stay words at its start.
+#[test]
+fn no_words_become_a_sign_when_those_before_them_go() {
+    for left in ["• two", "# two", "> two", "1. two"] {
+        let mut e = page(&format!("one {left}"));
+        choose(&mut e, (0, 0), (0, 4));
+        e.replace_selection_with("\n");
+        assert_eq!(shown(&e), [text(""), text(left)], "{:?}", e.text());
+        assert!(e.undo());
+        choose(&mut e, (0, 0), (0, 4));
+        e.delete_selection();
+        assert_eq!(shown(&e), [text(left)], "{:?}", e.text());
+    }
+}
+
+/// The first line of an address or a verse is written anew.
+#[test]
+fn a_line_break_stays_when_all_the_words_before_it_are_replaced() {
+    for word in ["one", "*one*"] {
+        for put in ["x", "three", "**three**", "three\nfour"] {
+            let mut e = page(&format!("{word}\\\ntwo"));
+            choose(&mut e, (0, 0), (0, 3));
+            e.replace_selection_with(put);
+            let last = e.lines.len() - 2;
+            assert!(e.face(last).goes_on, "{put} for {word}: {:?}", e.text());
+            assert_eq!(shown(&e)[last + 1], text("two"));
+        }
+        // Enter parts the lines, and so does nothing in their place.
+        let mut e = page(&format!("{word}\\\ntwo"));
+        choose(&mut e, (0, 0), (0, 3));
+        write(&mut e, "\n");
+        assert_eq!(shown(&e), [text(""), text(""), text("two")]);
+    }
+}
+
+/// The break of an empty line has nothing to go on from when the line above
+/// goes, and must not turn up as a backslash.
+#[test]
+fn no_backslash_turns_up_when_the_first_line_of_a_paragraph_goes() {
+    type Way = (&'static str, fn(&mut Editor));
+    let ways: [Way; 3] = [
+        ("deleted", |e| {
+            choose(e, (0, 0), (0, 1));
+            e.delete_selection();
+        }),
+        ("rubbed out", |e| {
+            go(e, 0, 1);
+            e.backspace();
+        }),
+        ("parted", |e| {
+            go(e, 0, 1);
+            write(e, "\n");
+        }),
+    ];
+    for (way, change) in ways {
+        for word in ["x", "*x*"] {
+            let mut e = page(&format!("{word}\\\n\\\n\\\ntwo"));
+            change(&mut e);
+            let words: String = shown(&e).into_iter().map(|line| line.1).collect();
+            assert!(!words.contains('\\'), "{way} {word}: {:?}", e.text());
+            assert!(e.undo());
+            assert_eq!(e.text(), format!("{word}\\\n\\\n\\\ntwo"));
+        }
+    }
+}
+
 /// Two lines become one, and the second goes on with what looks like a sign.
 #[test]
 fn no_sign_is_lost_from_the_middle_of_a_line_when_two_are_joined() {
