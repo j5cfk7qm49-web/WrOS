@@ -121,8 +121,16 @@ fn a_shape_without_big_pieces_has_no_row_for_them() {
 /// the outline that turns up.
 #[test]
 fn every_shape_is_made_as_its_drawn_in_the_box() {
+    if !shelf_home("new_book::every_shape_is_made_as_its_drawn_in_the_box") {
+        return;
+    }
     for (n, shape) in project::Template::ALL.into_iter().enumerate() {
-        let (mut d, books) = new_book_desk(&format!("new-each-{n}"), 120, 35);
+        let shelf = tempfile::tempdir().unwrap();
+        let books = shelf.path();
+        let mut d = Desk::open(book(&format!("new-each-{n}"), true), 120, 35);
+        d.app.books_home = books.to_path_buf();
+        d.app.run_action(palette::Action::NewBook);
+        d.draw();
         d.typed("Tides");
         d.key(KeyCode::Down);
         d.keys(&vec![KeyCode::Right; n]);
@@ -142,6 +150,43 @@ fn every_shape_is_made_as_its_drawn_in_the_box() {
         let nodes = d.app.project.nodes.iter();
         let written = nodes.filter(|n| n.in_manuscript && n.kind == project::Kind::Scene);
         assert_eq!(written.count(), scenes, "{shape:?}");
+        let mut expected = Vec::new();
+        for part in &drawn.parts {
+            let part_depth = usize::from(part.title.is_some());
+            if let Some(title) = &part.title {
+                expected.push((1, project::Kind::Container, title.as_str()));
+            }
+            for chapter in &part.chapters {
+                let chapter_depth = usize::from(!chapter.title.is_empty());
+                if chapter_depth > 0 {
+                    expected.push((
+                        part_depth + 1,
+                        project::Kind::Container,
+                        chapter.title.as_str(),
+                    ));
+                }
+                for scene in &chapter.scenes {
+                    expected.push((
+                        part_depth + chapter_depth + 1,
+                        project::Kind::Scene,
+                        scene.title.as_str(),
+                    ));
+                }
+            }
+        }
+        let manuscript = books.join("Tides/manuscript");
+        let actual: Vec<_> = d
+            .app
+            .project
+            .nodes
+            .iter()
+            .filter_map(|node| {
+                let path = node.path.strip_prefix(&manuscript).ok()?;
+                let depth = path.components().count();
+                (depth != 0).then_some((depth, node.kind, node.title.as_str()))
+            })
+            .collect();
+        assert_eq!(actual, expected, "{shape:?}");
     }
 }
 
