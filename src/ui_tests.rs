@@ -25,6 +25,7 @@ mod new_book;
 mod pdf;
 #[cfg(target_os = "linux")]
 mod pdf_capture;
+#[cfg(target_os = "linux")]
 mod pdf_review;
 mod readers;
 mod sessions;
