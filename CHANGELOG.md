@@ -22,8 +22,7 @@
 - Importing a Word draft keeps its symbols and list numbers, including in headings.
 - Importing a Markdown draft keeps the lines in a block of code together.
 - If a reload finds a scene file WrOS can't read, it keeps your unsaved words for recovery.
-- The outline waits for your project folder to come back before it renames,
-  moves or deletes anything.
+- If your project folder goes away, try the rename, move or delete again once it returns.
 - The installed license page tells you where to find the notices and which
   files are only in the source tree.
 

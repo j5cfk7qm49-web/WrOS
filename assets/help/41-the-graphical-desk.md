@@ -76,8 +76,9 @@ has its own views.
 - **Super+Ctrl+Shift+2** (**Take this view to desk 2**) moves the view you're in
   to desk 2 and goes there. If there are views on it already, yours goes beside
   the one you were in last.
-- **Super+Ctrl+1** (**Go to desk 1**) goes back. The same keys with 3 and 4 work
-  the other desks, and so does **View › Desks**.
+- **Super+Ctrl+1** (**Go to desk 1**) goes back if desk 1 still holds a view.
+  If it's empty, **Super+Ctrl+Shift+1** takes the current view there. The same
+  keys with 3 and 4 work the other desks, and so does **View › Desks**.
 
 Once you use more than one, their numbers show beside the W r O S tiles, with
 yours filled. Click a number to go there. An empty desk isn't shown.

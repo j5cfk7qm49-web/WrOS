@@ -54,12 +54,12 @@ Accept a measured task before working, use its stated Drafting/Revision mode, th
 
 Your settings in `productivity.json` can grow to 64 MiB. Sprint history and past calendars have no count limit.
 
-A WrOS from before rc36 can't read settings with a sprint that wasn't saved to the end, settings over 1 MiB, or settings that keep more than 128 sprints or 120 past calendars. The file stays safe, and a newer WrOS opens it again. Before you go back that far:
+A WrOS from before rc36 can't read settings with a sprint count still waiting for edit history, settings over 1 MiB, or settings that keep more than 128 sprints or 120 past calendars. A checkpoint can save while the count is still pending. The file stays safe, and a newer WrOS opens it again. Before you go back that far:
 
 1. Close other windows and open the project here once more.
 2. In Sprints, pause a running timer with `p`, or stop it with `x`. If the save fails, stay on this version, restore write access if that's the reason, and press `r` to read the settings again. A refused command isn't repeated, so look at the timer: if it's still running, press `p` or `x` again. `p` on a paused timer starts it.
 3. See that the timer is paused or finished and that it was saved, then close WrOS.
-4. Look in the project's `.grimoire/writingdeck/productivity.json`. If it still contains `held_unsettled` or `held_gain`, stay on this version.
+4. Look in the project's `.grimoire/writingdeck/productivity.json`. If it still contains `held_unsettled` or `held_gain`, the count is pending even if the save succeeded. Stay on this version until the edit history catches up. Open the project and press `r` in Sprints to retry, then check the saved file again.
 
 Once the ledger passes 1,024 files or 8 MiB, WrOS folds days before today into fewer files. Folding can combine older recorded groups, so the group count in *Tools › Progress › Edits…* can go down. Your recorded words and active time stay the same, and the original files are kept in `.grimoire/writingdeck/ledger-archive/`. One exception: if you go back to rc35 while a fold was cut short after it moved files, rc35 can show smaller totals. Come back to rc36 and it finishes the fold, so your totals return. Only one copy of WrOS folds at a time. Close rc35 before you open the same project in rc36, because running both at once can count an rc35 save twice or leave it out. Folding needs Linux, where WrOS ships. On other systems WrOS never folds, so nothing moves while another copy reads the ledger. If a fold was cut short, WrOS finishes it before it saves new edits for that day, and holds those edits until it can. If a fold can't finish, Edits says the ledger is incomplete at the next checkpoint and keeps every file. Press `r` to try again. `grimoire wros check-config PROJECT` only reads the ledger and never folds it.
 

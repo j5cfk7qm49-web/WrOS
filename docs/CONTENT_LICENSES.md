@@ -52,8 +52,9 @@ PDFs and the page beside a scene are laid out with Typst 0.15.1. The page helper
 fonts of the `typst-assets` package unchanged: Libertinus Serif (OFL 1.1), New Computer Modern (GUST Font
 License; its 10-point Regular is GPL 3 or later with the font and distribution exceptions), DejaVu Sans Mono
 (Bitstream Vera) and the Foxit fonts of PDFium (BSD 3-Clause). Each file's hash and license is under
-`bundled_fonts` in [software-licenses.json](software-licenses.json), and the full texts are in the Rust notice
-bundle. No legal review of these has been done.
+`bundled_fonts` in [software-licenses.json](software-licenses.json). The Rust notice bundle includes the
+font notices. The GUST notice for New Computer Modern links to the LPPL 1.3c or later terms. The bundle
+omits those terms. No legal review of these has been done.
 
 ## M3b content review
 
