@@ -165,6 +165,15 @@ def check_reader_guidance():
         keys = ownership.split('## Super')[-1]
         check('Super+Ctrl' in keys and 'Super+1' in keys, 'missing desk chords')
         check('Modifier(LeftSuper)' not in keys, 'Wayland cannot deliver a Super tap')
+        check('empty desk' in keys and 'Shift' in keys, 'missing empty desk instructions')
+    if (manuscript := text('docs/MANUSCRIPT_FOOTNOTES.md')) is not None:
+        check('LibreOffice' in manuscript and 'without Typst' in manuscript,
+              'missing manuscript PDF fallback')
+    for path in ('docs/superpowers/specs/2026-12-25-rc37-history-and-drive-copy-design.md',
+                 'assets/help/20-sync-and-conflicts.md', 'assets/help/26-your-projects.md', 'CHANGELOG.md'):
+        if (guide := text(path)) is not None:
+            check('does not restore the timeline' in guide,
+                  f'{path} omits the timeline limit on complete copies')
     if (installation := text('docs/INSTALLATION.md')) is not None:
         check('RC_RESCUE.md' in installation, 'rescue instructions unreachable')
     if (reference := text('docs/keyboard-reference.html')) is not None:
