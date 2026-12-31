@@ -295,6 +295,24 @@ fn box_goal_after_cuts_uses_the_morning_total() {
 }
 
 #[test]
+fn a_finish_date_has_not_gone_by_when_words_were_cut_below_the_goal() {
+    if !shelf_home("boxes::a_finish_date_has_not_gone_by_when_words_were_cut_below_the_goal") {
+        return;
+    }
+    let mut d = box_desk();
+    let now = d.app.daily_progress().total;
+    d.app.baseline.total = now + 100;
+    assert_eq!(d.app.daily_progress().written, -100);
+    d.app.project.meta.target_words = now + 50;
+    let by = chrono::Local::now().date_naive() + chrono::Duration::days(30);
+    d.app.project.meta.finish_by = Some(by);
+    d.app.overlay = Overlay::Progress;
+    d.draw();
+    assert!(d.shows("Your date"), "{}", d.screen());
+    assert!(!d.shows("has gone by"), "{}", d.screen());
+}
+
+#[test]
 fn box_escape_keeps_the_completed_move() {
     if !shelf_home("boxes::box_escape_keeps_the_completed_move") {
         return;
