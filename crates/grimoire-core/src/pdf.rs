@@ -460,9 +460,14 @@ fi
     fn r7_text_pdf_publication_distinguishes_warnings_from_missing_words() {
         use std::os::unix::fs::PermissionsExt;
         if let Some(dir) = std::env::var_os("R7_PDF_DIAGNOSTICS") {
-            let pdf = PathBuf::from(dir).join("draft.pdf");
+            let exports = PathBuf::from(dir).join("exports");
+            std::fs::create_dir(&exports).unwrap();
+            let pdf = exports.join("draft.pdf");
             let missing = print("missing", &Pictures::default(), &pdf).unwrap_err();
-            assert!(missing.to_string().contains("words would be missing"), "{missing}");
+            assert!(
+                missing.to_string().contains("words would be missing"),
+                "{missing}"
+            );
             assert!(!pdf.exists());
             print("complete", &Pictures::default(), &pdf).unwrap();
             assert_eq!(std::fs::read(pdf).unwrap(), b"%PDF-example");
@@ -494,7 +499,11 @@ printf '%%PDF-example' > "$5"
             .env("WROS_MLA_FONT_DIR", dir.path())
             .output()
             .unwrap();
-        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+        assert!(
+            run.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.stdout)
+        );
     }
 
     #[test]
