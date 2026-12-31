@@ -1100,6 +1100,24 @@ fn an_unidentified_empty_claim_never_hides_the_previous_scene() {
 }
 
 #[test]
+fn a_move_stopped_before_linking_keeps_rope_in_storm() {
+    for call in ["linkat .~lock.02-Rope.md", "linkat .~lock..grimoire-moving-2"] {
+        let Some(mut l) = Laptop::new("move") else {
+            return;
+        };
+        l.disk_like = "nfs";
+        assert!(l.work(Some((call, 1))), "{call}");
+        let look = l.look();
+        let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
+            .as_array()
+            .unwrap();
+        assert!(scenes.iter().any(|s| s["folder"] == "Storm"
+            && s["title"] == "Rope"
+            && s["text"].as_str().unwrap().contains("rope501 held502")), "{call}: {scenes:?}");
+    }
+}
+
+#[test]
 fn a_move_stopped_before_the_copy_begins_keeps_the_scene_in_the_chapter() {
     for call in ["openat .grimoire-moving-0", "write .wros-pouring-"] {
         let Some(mut l) = Laptop::new("move") else {
