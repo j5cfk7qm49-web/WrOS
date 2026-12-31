@@ -1361,13 +1361,21 @@ mod tests {
         }
         red.run();
         assert_eq!(red.titles(), ["The Lamp"]);
-        assert!(red.copier.line().ends_with(" · 1 file can't be copied"));
+        let status = red.copier.line();
+        assert!(status.starts_with("Not complete · last copy "), "{status}");
+        assert!(status.ends_with(" · 1 file can't be copied"), "{status}");
         let left = red.copier.left();
         assert_eq!(left.len(), 1);
         assert!(
             left[0].starts_with("The Lamp: files/images/shut.png: "),
             "{left:?}"
         );
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::write(&shut, "now readable").unwrap();
+        red.run();
+        let status = red.copier.line();
+        assert!(status.starts_with("Complete · last copy "), "{status}");
+        assert!(red.copier.left().is_empty());
     }
 
     #[test]

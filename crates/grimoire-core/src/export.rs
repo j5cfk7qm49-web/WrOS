@@ -3609,6 +3609,75 @@ mod tests {
         }
     }
 
+    fn exports_with_empty_paragraphs(
+        marks: &str,
+        notes: bool,
+    ) -> (String, Vec<(String, String)>, String) {
+        let footnote = if notes {
+            "\nThe tide came in[^a].\n\n[^a]: The dock was quiet.\n"
+        } else {
+            ""
+        };
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "novel.toml", "title = \"The Lantern\"\n");
+        put(
+            dir.path(),
+            "manuscript/01-Chapter/01-Scene.md",
+            &format!("The lamp was lit.\n{marks}\n#\nThere was a knock.\n{footnote}"),
+        );
+        let project = Project::load(dir.path()).unwrap();
+        let files = export(&project, &all_options()).unwrap().files;
+        let read = |suffix| {
+            let path = files
+                .iter()
+                .find(|path| path.extension().is_some_and(|ext| ext == suffix))
+                .unwrap();
+            fs::read(path).unwrap()
+        };
+        let markdown = String::from_utf8(read("md")).unwrap();
+        let word = docx_paragraphs(text_of(&unzip_bytes(&read("docx")), "word/document.xml"));
+        let ebook = unzip_bytes(&read("epub"))
+            .into_iter()
+            .filter_map(|(_, bytes)| String::from_utf8(bytes).ok())
+            .find(|text| text.contains("The lamp was lit."))
+            .unwrap();
+        (markdown, word, ebook)
+    }
+
+    fn assert_one_scene_break(notes: bool) {
+        let (markdown, word, ebook) = exports_with_empty_paragraphs("# ", notes);
+        let md = markdown.lines().filter(|line| *line == "\\#").count();
+        let docx = word.iter().filter(|(style, _)| style == "SceneBreak").count();
+        let epub = ebook.matches("class=\"break\"").count();
+        assert_eq!([md, docx, epub], [1; 3], "Markdown, Word and EPUB");
+    }
+
+    #[test]
+    fn empty_headings_do_not_print_as_scene_breaks() {
+        assert_one_scene_break(false);
+    }
+
+    #[test]
+    fn empty_headings_do_not_print_as_scene_breaks_with_footnotes() {
+        assert_one_scene_break(true);
+    }
+
+    #[test]
+    fn empty_aligned_paragraphs_do_not_stop_exporting() {
+        let (markdown, word, ebook) =
+            exports_with_empty_paragraphs("{.center} ## \n{.right} > \n{.right} > \\\n", false);
+        let word = word
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for text in [markdown, word, ebook] {
+            let lamp = text.find("The lamp was lit.").unwrap();
+            let knock = text.find("There was a knock.").unwrap();
+            assert!(lamp < knock, "{text}");
+        }
+    }
+
     #[test]
     fn preflight_uses_export_scope_original_lines_and_selected_editions() {
         let d = book_dir("preflight-scope");
