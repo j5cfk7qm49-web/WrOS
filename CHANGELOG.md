@@ -194,9 +194,10 @@
   the file.
 - **Two screens.** Super+Ctrl+Tab takes the view you're in to your other screen. WrOS remembers an
   arrangement for each set of screens.
-- **Four desks.** Super+Ctrl+Shift+2 takes the view you're in to a second desk, and Super+Ctrl+1
-  brings you back. Each project remembers its desks. If RC36 can read an arrangement and saves it
-  again, it forgets the tabs, extra desks and which view was on which screen.
+- **Four desks.** Super+Ctrl+Shift+2 takes the view you're in to a second desk. Super+Ctrl+1
+  brings you back if desk 1 still has a view. If it's empty, Super+Ctrl+Shift+1 takes your view there.
+  Each project remembers its desks. If RC36 can read an arrangement and saves it again, it forgets
+  the tabs, extra desks and which view was on which screen.
 - **The paperback sets quotes and dashes right in every scene.** A scene with a footnote kept them as
   you typed them.
 - **The help covers every page of Settings:** when the lid closes, a nearly empty battery, your
