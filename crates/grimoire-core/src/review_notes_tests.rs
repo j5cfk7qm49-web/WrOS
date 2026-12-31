@@ -73,6 +73,49 @@ fn r5_a_rejected_trash_move_can_be_retried() {
 }
 
 #[test]
+fn r7c_keep_both_reports_both_failures() {
+    use crate::{project, sync};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    fs::create_dir(root.join("manuscript")).unwrap();
+    let scene = root.join("manuscript/Leaf.md");
+    fs::write(&scene, "First scene").unwrap();
+    let copy = sync::write_conflict_copy(&scene, "---\ntitle: Leaf\n---\nOther words").unwrap();
+    add(
+        &mut ReviewNotes::load(root).unwrap(),
+        copy.strip_prefix(root).unwrap().to_str().unwrap(),
+        "Other words",
+    );
+    FAIL_MOVE_FINISH.set(true);
+    sync::BEFORE_PUBLISH.set(Some(|p| fs::write(p, "Outside").unwrap()));
+    let out = project::settle(root, &copy, project::Settle::KeepBoth, None).unwrap();
+    let warning = out.warning.unwrap();
+    assert!(warning.contains("title"), "{warning}");
+    assert!(warning.contains("revision notes"), "{warning}");
+}
+
+#[test]
+fn r7c_keep_both_follows_its_own_link() {
+    use crate::{project, sync};
+    for name in ["Leaf", "01-Leaf"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("manuscript")).unwrap();
+        let scene = root.join(format!("manuscript/{name}.md"));
+        fs::write(&scene, "First scene").unwrap();
+        let copy = sync::write_conflict_copy(&scene, "Other words").unwrap();
+        let rel = copy.strip_prefix(root).unwrap().to_string_lossy();
+        let text = format!("---\ntitle: Leaf\n---\n[[{rel}]]");
+        fs::write(&copy, &text).unwrap();
+        let out = project::settle(root, &copy, project::Settle::KeepBoth, None).unwrap();
+        let saved = fs::read_to_string(out.kept.unwrap()).unwrap();
+        assert!(!saved.contains(rel.as_ref()), "{saved}");
+        assert!(saved.contains("Leaf — "), "{saved}");
+    }
+}
+
+#[test]
 fn r5_restoring_from_trash_reports_the_completed_move() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

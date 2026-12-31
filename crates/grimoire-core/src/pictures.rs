@@ -746,12 +746,47 @@ mod tests {
         assert!(bring(d.path(), &f).is_err());
     }
 
+    fn r7c_chunk(part: &[u8]) -> Vec<u8> {
+        let mut crc = flate2::Crc::new();
+        crc.update(part);
+        let mut chunk = ((part.len() - 4) as u32).to_be_bytes().to_vec();
+        chunk.extend(part);
+        chunk.extend(crc.sum().to_be_bytes());
+        chunk
+    }
+
+    #[test]
+    fn r7c_exact_png_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        let mut png = samples::png(1, 1);
+        let mut header = png[12..29].to_vec();
+        header.push(0);
+        png.splice(8..33, r7c_chunk(&header));
+        fs::write(&path, png).unwrap();
+        assert!(bring(dir.path(), &path).is_err());
+    }
+
+    #[test]
+    fn r7c_unknown_png_parts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        for name in [b"aBCD", b"ABCD"] {
+            let mut png = samples::png(1, 1);
+            png.splice(33..33, r7c_chunk(name));
+            fs::write(&path, png).unwrap();
+            assert_eq!(read(&path).is_ok(), name == b"aBCD");
+        }
+    }
+
     #[test]
     fn r4_png_scanlines_must_match_the_header() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("lake.png");
         let mut png = samples::png(1, 1);
         png[19] = 2;
+        let header = r7c_chunk(&png[12..29]);
+        png.splice(8..33, header);
         fs::write(&path, png).unwrap();
         assert!(bring(d.path(), &path).is_err());
     }

@@ -896,6 +896,12 @@ mod tests {
     }
 
     #[test]
+    fn r7c_keep_modifier_apostrophes() {
+        assert_eq!(replace_word("Dʼawn", "Dʼawn", "D'usk"), ("Dʼusk".into(), 1));
+        assert_eq!(replaced("Dʼawn", (0, 5), "Dʼawn", "D'usk"), "Dʼusk");
+    }
+
+    #[test]
     fn fixing_a_name_keeps_possessives_and_leaves_other_words() {
         let (out, n) = replace_word("Kaelan's hand. Kaelan ran. Kaelanish.", "Kaelan", "Kaelen");
         assert_eq!(out, "Kaelen's hand. Kaelen ran. Kaelanish.");

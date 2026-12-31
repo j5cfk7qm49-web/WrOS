@@ -5933,6 +5933,7 @@ mod tests {
         fs::write(d.join(".grimoire-moving-0-1-01-Busy.md"), "mid-move").unwrap();
         assert!(restore_stranded(&d).is_empty());
         assert!(d.join(".grimoire-moving-0-1-01-Busy.md").exists());
+        assert!(d.join(".grimoire/outline.lock").exists());
         fs::remove_dir_all(&d).unwrap();
     }
 

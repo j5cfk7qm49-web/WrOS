@@ -2186,6 +2186,22 @@ pub(crate) mod tests {
 
     /// A timeline records what is in the Trash as well.
     #[test]
+    fn r7c_history_stops_outside_writing() {
+        let Some(d) = book("outside-writing") else {
+            return;
+        };
+        run(&d, &["init", "-q", "."]);
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        fs::create_dir_all(d.join("scratch")).unwrap();
+        fs::rename(d.join(native_path(A1)), d.join("scratch/leaf.md")).unwrap();
+        let found = where_now(&d, &then, &native_path(A1)).unwrap();
+        cleanup(&[&d]);
+        assert_eq!(found, None);
+    }
+
+    #[test]
     fn r2_an_ignored_move_in_the_timeline() {
         let Some(d) = book("r2-hidden") else { return };
         write(&d, A1, &scene(60));

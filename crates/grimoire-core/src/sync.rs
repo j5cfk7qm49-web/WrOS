@@ -1539,6 +1539,40 @@ mod tests {
         assert_eq!(all(&d), 3);
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7c_linked_on_a_drive_without_exchange() {
+        let _guard = drive::that_cant(Cant {
+            swap: true,
+            ..Default::default()
+        });
+        a_linked_scene_saves_into_the_real_file();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7c_replaced_link_is_a_conflict() {
+        for swap in [false, true] {
+            let _guard = drive::that_cant(Cant {
+                swap,
+                ..Default::default()
+            });
+            let d = tempfile::tempdir().unwrap();
+            let file = d.path().join("shared.md");
+            let link = d.path().join("leaf.md");
+            fs::write(&file, "Old").unwrap();
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            let change = || {
+                fs::remove_file(&link).unwrap();
+                fs::write(&link, "Outside").unwrap();
+            };
+            let seen = Fingerprint::read(&link);
+            let out = publish_guarded(&link, "New", seen, &change, &|| {}).unwrap();
+            assert!(matches!(out, SaveOutcome::Conflict { on_disk } if on_disk == "Outside"));
+            assert_eq!(fs::read_to_string(file).unwrap(), "Old");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_linked_scene_saves_into_the_real_file() {

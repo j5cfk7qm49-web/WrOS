@@ -54,7 +54,16 @@ fn ids() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
 }
 
 // A short starter scene cannot distinguish two folders at one path.
+#[cfg(test)]
+thread_local! {
+    static NO_BIRTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 fn directory(root: &Path) -> Option<String> {
+    #[cfg(test)]
+    if NO_BIRTH.get() {
+        return None;
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -824,6 +833,77 @@ mod tests {
         assert_eq!(crate::sessions::id_of(root), id);
         let q = Project::load(root).unwrap();
         bring_home(&q).unwrap();
+        assert_eq!(pending(&q).len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7c_prior_unreadable_away_record_stops_the_id_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
+        fs::write(scene_in(root), "First opening.").unwrap();
+        crate::sessions::tests::own_data();
+        with_id(root);
+        let id = crate::sessions::id_of(root);
+        let (p, i) = open_with(root, "Words saved elsewhere.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        mine().retain(|_, copy| copy.root != root);
+        let record = folder(root).join(Record::FILE);
+        let bytes = fs::read(&record).unwrap();
+        fs::remove_file(&record).unwrap();
+        fs::create_dir(&record).unwrap();
+        let changed = crate::sessions::assign_id(root, true);
+        fs::remove_dir(&record).unwrap();
+        fs::write(&record, bytes).unwrap();
+        assert!(changed.is_err());
+        assert_eq!(crate::sessions::id_of(root), id);
+        let q = Project::load(root).unwrap();
+        bring_home(&q).unwrap();
+        assert_eq!(pending(&q).len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7c_first_id_survives_a_move_before_notification() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = &dir.path().join("before");
+        fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
+        fs::write(scene_in(root), "Short.").unwrap();
+        crate::sessions::tests::own_data();
+        let (p, i) = open_with(root, "Away words.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        crate::sessions::AFTER_ID_WRITE.set(true);
+        assert!(std::panic::catch_unwind(|| crate::sessions::assign_id(root, true)).is_err());
+        let new = dir.path().join("after");
+        fs::rename(root, &new).unwrap();
+        let q = Project::load(&new).unwrap();
+        bring_home(&q).unwrap();
+        assert_eq!(pending(&q).len(), 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7c_rotation_without_birth_time_keeps_recovery() {
+        NO_BIRTH.set(true);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
+        fs::write(scene_in(root), "Short.").unwrap();
+        crate::sessions::tests::own_data();
+        with_id(root);
+        let (p, i) = open_with(root, "Away words.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        let old = crate::sessions::id_of(root);
+        if crate::sessions::assign_id(root, true).is_err() {
+            assert_eq!(crate::sessions::id_of(root), old);
+        }
+        let q = Project::load(root).unwrap();
+        bring_home(&q).unwrap();
+        NO_BIRTH.set(false);
         assert_eq!(pending(&q).len(), 1);
     }
 
