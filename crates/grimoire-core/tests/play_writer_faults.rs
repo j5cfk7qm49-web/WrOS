@@ -301,6 +301,53 @@ fn no_backslash_turns_up_when_the_first_line_of_a_paragraph_goes() {
     }
 }
 
+#[test]
+fn no_backslash_turns_up_under_a_heading_or_a_break_pasted_in_a_paragraph() {
+    for put in ["# Three\n", "* * *\n", "* * *\n\n"] {
+        let mut e = page("one\\\n\\\n\\\ntwo");
+        go(&mut e, 1, 0);
+        e.insert_str(put);
+        let words: String = shown(&e).into_iter().map(|line| line.1).collect();
+        assert!(!words.contains('\\'), "{put:?}: {:?}", e.text());
+    }
+}
+
+/// An empty line that belongs to the paragraph above stands before an item.
+#[test]
+fn an_item_stays_one_when_the_line_break_before_it_is_written_again() {
+    for above in ["one\\\n", "1. one\\\n"] {
+        let n = if above.starts_with("1.") { 2 } else { 1 };
+        let original = format!("{above}\n{n}. two");
+        type Way = fn(&mut Editor);
+        let ways: [Way; 2] = [|e| e.replace_selection_with("\n"), |e| write(e, "\n")];
+        for way in ways {
+            let mut e = page(&original);
+            choose(&mut e, (1, 0), (2, 0));
+            way(&mut e);
+            let item = (Block::Number(n), "two".to_string());
+            assert_eq!(shown(&e)[1..], [text(""), item], "{:?}", e.text());
+            assert_eq!((e.cy, e.face(2).slot(e.cx)), (2, 0));
+        }
+    }
+}
+
+/// The empty lines of an address stay in it when its first line is replaced.
+#[test]
+fn empty_lines_stay_in_the_paragraph_when_its_first_words_are_replaced() {
+    type Way = fn(&mut Editor);
+    let ways: [Way; 3] = [
+        |e| e.replace_selection_with("x"),
+        |e| e.replace_selection_with("three\nx"),
+        |e| write(e, "x"),
+    ];
+    for way in ways {
+        let mut e = page("one\\\n\\\n\\\ntwo");
+        choose(&mut e, (0, 0), (0, 3));
+        way(&mut e);
+        assert!(e.text().ends_with("x\\\n\\\n\\\ntwo"), "{:?}", e.text());
+    }
+}
+
 /// Two lines become one, and the second goes on with what looks like a sign.
 #[test]
 fn no_sign_is_lost_from_the_middle_of_a_line_when_two_are_joined() {
