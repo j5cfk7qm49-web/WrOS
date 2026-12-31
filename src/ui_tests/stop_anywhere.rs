@@ -1137,6 +1137,29 @@ fn a_move_stopped_before_the_copy_begins_keeps_the_scene_in_the_chapter() {
     }
 }
 
+/// The last step of a move: the scene is in its new place, and only the
+/// hidden name it had meanwhile still has to go.
+#[test]
+fn a_move_stopped_at_its_last_step_leaves_no_second_scene_in_the_trash() {
+    for drive in ["nfs", "plain"] {
+        let Some(mut l) = Laptop::new("move") else {
+            return;
+        };
+        l.disk_like = drive;
+        assert!(l.work(Some(("unlink .~lock..grimoire-moving-0", 1))));
+        let look = l.look();
+        let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
+            .as_array()
+            .unwrap();
+        let there: Vec<_> = scenes
+            .iter()
+            .filter(|s| s["text"].as_str().unwrap().contains("tide301 came in302"))
+            .collect();
+        assert_eq!(there.len(), 1, "{drive}: {there:#?}");
+        assert_eq!(there[0]["trash"], false, "{drive}");
+    }
+}
+
 #[test]
 fn a_scene_whose_move_stops_on_a_network_drive_keeps_its_words() {
     let Some(mut l) = Laptop::new("move") else {

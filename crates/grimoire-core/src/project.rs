@@ -4215,7 +4215,7 @@ fn apply_moves_checked(
 /// What a thing is called while a move is under way. The original name rides
 /// along, so a move cut short (a crash, a power cut) can be put back by
 /// [`restore_stranded`] under the name it had.
-const MOVING: &str = ".grimoire-moving-";
+pub(crate) const MOVING: &str = ".grimoire-moving-";
 
 /// Hold the book's outline: one window changes it at a time. `None` on a drive
 /// that has no locks, as some network drives don't; the change goes ahead.
@@ -4393,24 +4393,34 @@ pub(crate) fn restore_stranded_at(root: &Path, now: std::time::SystemTime) -> Ve
     };
     let mut out = Vec::new();
     let waiting = find_stranded(root);
+    let is_moving = |p: &Path| {
+        p.file_name()
+            .is_some_and(|n| n.as_encoded_bytes().starts_with(MOVING.as_bytes()))
+    };
     // Finish a verified short copy before moves or save recovery take its source.
     for log in waiting.iter().filter(|p| atomic::is_pending_pour(p)) {
         if let Some(path) = atomic::resume_pour(log, root)
-            && !path
-                .file_name()
-                .is_some_and(|name| name.as_encoded_bytes().starts_with(MOVING.as_bytes()))
+            && !is_moving(&path)
         {
             out.push(path);
         }
     }
+    // Return both visible and staged names before processing the moves.
+    let mut moves = Vec::new();
     for tmp in waiting {
-        if atomic::is_pending_pour(&tmp) {
-            continue;
-        }
         if atomic::is_displacement(&tmp) {
-            out.extend(atomic::restore_displacement(&tmp, false));
-            continue;
+            if let Some(path) = atomic::restore_displacement(&tmp, false) {
+                if is_moving(&path) {
+                    moves.push(path);
+                } else {
+                    out.push(path);
+                }
+            }
+        } else if is_moving(&tmp) {
+            moves.push(tmp);
         }
+    }
+    for tmp in moves {
         let raw = tmp
             .file_name()
             .unwrap_or_default()
@@ -5828,7 +5838,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn r4_a_full_disk_names_the_partial_move_and_keeps_the_original() {
+    fn r4_a_full_disk_leaves_no_partial_move_and_keeps_the_original() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
         let ms = root.join("manuscript");
@@ -5842,15 +5852,14 @@ mod tests {
             ..Default::default()
         });
         atomic::drive::FILL_AT.replace(Some(to.clone()));
-        let result = apply_moves(root, &[(from.clone(), to.clone())], false);
-        let error = format!("{:#}", result.unwrap_err());
-        assert_eq!(fs::read(&from).unwrap(), b"Original words.");
-        assert_eq!(fs::read(&to).unwrap(), b"Origina");
-        assert!(error.contains("may contain part of the file"), "{error}");
-        assert!(error.contains(&*to.to_string_lossy()));
         assert!(apply_moves(root, &[(from.clone(), to.clone())], false).is_err());
         assert_eq!(fs::read(&from).unwrap(), b"Original words.");
-        assert_eq!(fs::read(&to).unwrap(), b"Origina");
+        // Half a scene in the new place would be taken for the scene, and it
+        // would be in the way of the next try.
+        assert!(!to.exists());
+        assert_eq!(fs::read_dir(&ms).unwrap().count(), 1);
+        apply_moves(root, &[(from.clone(), to.clone())], false).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"Original words.");
     }
 
     #[cfg(unix)]

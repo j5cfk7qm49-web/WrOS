@@ -907,12 +907,30 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
             "This drive cannot move a folder safely.",
         ));
     }
-    let waiting = displace(from)?;
+    // A stopped outline move must be restored as a move, not as an
+    // interrupted save in Trash. Keep both stages identifiable.
+    let waiting = temp_path(from);
+    let moving = [from, to].iter().any(|path| {
+        path.file_name().is_some_and(|n| {
+            n.as_encoded_bytes()
+                .starts_with(crate::project::MOVING.as_bytes())
+        })
+    });
+    let record = if moving {
+        record_displacement_to(from, &waiting, Some(to))?
+    } else {
+        None
+    };
+    if let Err(error) = displace_to(from, &waiting) {
+        finish_displacement(record);
+        return Err(error);
+    }
     let done = publish_waiting(&waiting, to);
     if done.is_err() {
         publish_waiting(&waiting, from)
             .map_err(|e| io::Error::other(MoveStopped { waiting, error: e }))?;
     }
+    finish_displacement(record);
     done
 }
 
@@ -940,12 +958,6 @@ pub(crate) fn move_stopped(e: &io::Error) -> bool {
 }
 
 /// Move the exact file at this name into a reserved sibling.
-fn displace(path: &Path) -> io::Result<PathBuf> {
-    let keep = temp_path(path);
-    displace_to(path, &keep)?;
-    Ok(keep)
-}
-
 fn displace_to(path: &Path, keep: &Path) -> io::Result<()> {
     drop(fs::File::create_new(keep)?);
     fs::rename(path, keep).inspect_err(|_| {
@@ -998,12 +1010,18 @@ fn finish_link(from: &Path, to: &Path) -> io::Result<()> {
 /// a new file there, which never replaces another one. They're only ever added
 /// to it, so whatever another program writes into it meanwhile is kept too.
 /// Until they're known to be there, `from` stays.
+///
+/// The name is held by an empty file for a while. A receipt says so before
+/// that file is made, so that a power cut never leaves an empty scene nobody
+/// can explain. A copy that fails gives the name up again.
 #[cfg(unix)]
 fn pour(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut source = open_ordinary(from, false)?;
     let mut bytes = Vec::new();
     source.read_to_end(&mut bytes)?;
+    #[cfg(target_os = "linux")]
+    let mut receipt = Receipt(Some(record_pour(from, to, &source, None)?));
     // Closed to everyone else until it has the rights of the staged file. If
     // it can't be given those, it stays closed.
     let mut file = fs::OpenOptions::new()
@@ -1018,9 +1036,13 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
     if file.metadata()?.len() != 0 {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
-    #[cfg(target_os = "linux")]
-    let record = record_pour(from, to, &source, &file)?;
     let put = (|| -> io::Result<()> {
+        // From here on the file can hold some of the words, so it's known by
+        // more than its name.
+        #[cfg(target_os = "linux")]
+        {
+            receipt = Receipt(Some(record_pour(from, to, &source, Some(&file))?));
+        }
         preserve_access(&source, &file)?;
         #[cfg(test)]
         if drive::FILL_AT.with(|at| at.borrow().as_deref() == Some(to)) {
@@ -1042,25 +1064,63 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
             if still != bytes {
                 return Err(io::Error::other("The original changed during the move."));
             }
-            fs::remove_file(from)?;
-            #[cfg(target_os = "linux")]
-            finish_displacement(Some(record));
-            Ok(())
+            fs::remove_file(from)
         }
-        // A prefix is no proof we still own the name.
-        (_, Err(e)) => Err(io::Error::new(
-            e.kind(),
-            format!(
-                "Could not finish writing {}. It may contain part of the file. {e}",
-                to.display()
-            ),
-        )),
+        (_, Err(e)) => {
+            let left = if give_up(&file, to, &bytes) {
+                ""
+            } else {
+                // The receipt can still finish it after a restart.
+                #[cfg(target_os = "linux")]
+                receipt.0.take();
+                " It may contain part of the file."
+            };
+            Err(io::Error::new(
+                e.kind(),
+                format!("Could not finish writing {}.{left} {e}", to.display()),
+            ))
+        }
         (Ok(now), Ok(())) if bytes.starts_with(&now) => {
+            give_up(&file, to, &bytes);
             Err(io::Error::other("the drive didn't keep what was written"))
         }
         // Another program's words, on their own or before or after these.
         (Ok(_), _) => Err(io::ErrorKind::AlreadyExists.into()),
         (Err(e), Ok(())) => Err(e),
+    }
+}
+
+/// Take a half-written copy out of the way. It's moved aside before the last
+/// look, so that a file another program puts there meanwhile is never the one
+/// that goes. `false`: something is still at that name.
+#[cfg(unix)]
+fn give_up(file: &fs::File, to: &Path, bytes: &[u8]) -> bool {
+    if !same_entry(file, to) {
+        return false;
+    }
+    let aside = temp_path(to);
+    if displace_to(to, &aside).is_err() {
+        return false;
+    }
+    if same_entry(file, &aside)
+        && read_ordinary(&aside).is_ok_and(|now| bytes.starts_with(&now))
+        && fs::remove_file(&aside).is_ok()
+    {
+        sync_parent(to);
+        return true;
+    }
+    let _ = publish_waiting(&aside, to);
+    false
+}
+
+/// A receipt that goes when the work it stands for is over, however it ends.
+#[cfg(target_os = "linux")]
+struct Receipt(Option<PathBuf>);
+
+#[cfg(target_os = "linux")]
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        finish_displacement(self.0.take());
     }
 }
 
@@ -1073,7 +1133,8 @@ struct PendingPour {
     from: Vec<u8>,
     to: Vec<u8>,
     source: (u64, u64),
-    target: (u64, u64),
+    /// `None` until the new file has been made.
+    target: Option<(u64, u64)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -1088,7 +1149,7 @@ fn record_pour(
     from: &Path,
     to: &Path,
     source: &fs::File,
-    target: &fs::File,
+    target: Option<&fs::File>,
 ) -> io::Result<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let from = from.canonicalize()?;
@@ -1098,7 +1159,7 @@ fn record_pour(
         from: from.as_os_str().as_bytes().to_vec(),
         to: name.as_bytes().to_vec(),
         source: file_identity(source)?,
-        target: file_identity(target)?,
+        target: target.map(file_identity).transpose()?,
     };
     write_receipt(folder, POUR, &saved)
 }
@@ -1131,18 +1192,24 @@ fn same_prefix(source: &mut fs::File, target: &mut fs::File, mut left: u64) -> i
     Ok(true)
 }
 
-/// Continue an interrupted copy only into the exact file this operation made.
-/// Preserve the private original for normal save and move recovery.
+/// Finish an interrupted copy, but only in the exact file it made, or in an
+/// empty one that stands where it was about to make it. The private original
+/// goes once every word is in the new place.
 pub(crate) fn resume_pour(log: &Path, root: &Path) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
         let saved: PendingPour = read_receipt(log, POUR)?;
         let from = Path::new(std::ffi::OsStr::from_bytes(&saved.from));
+        let to = receipt_sibling(log, &saved.to)?;
+        // The copy never began, or it was over and only the receipt was left.
+        if is_absent(from) || is_absent(&to) {
+            finish_displacement(Some(log.to_owned()));
+            return None;
+        }
         if !from.starts_with(root.canonicalize().ok()?) || from.canonicalize().ok()? != from {
             return None;
         }
-        let to = receipt_sibling(log, &saved.to)?;
         let open = |path: &Path, append| {
             let file = fs::OpenOptions::new()
                 .read(true)
@@ -1154,13 +1221,20 @@ pub(crate) fn resume_pour(log: &Path, root: &Path) -> Option<PathBuf> {
         };
         let mut source = open(from, false)?;
         let mut target = open(&to, true)?;
-        if file_identity(&source).ok()? != saved.source
-            || file_identity(&target).ok()? != saved.target
-        {
+        if file_identity(&source).ok()? != saved.source {
             return None;
         }
         let size = source.metadata().ok()?.len();
         let written = target.metadata().ok()?.len();
+        match saved.target {
+            Some(id) if file_identity(&target).ok()? != id => return None,
+            // No word was written before the file was known by more than its name.
+            None if written != 0 => {
+                finish_displacement(Some(log.to_owned()));
+                return None;
+            }
+            _ => {}
+        }
         if written > size
             || !same_prefix(&mut source, &mut target, written).ok()?
             || target.metadata().ok()?.len() != written
@@ -1177,9 +1251,12 @@ pub(crate) fn resume_pour(log: &Path, root: &Path) -> Option<PathBuf> {
             || source.metadata().ok()?.len() != size
             || target.metadata().ok()?.len() != size
             || !same_entry(&target, &to)
+            || !same_entry(&source, from)
         {
             return None;
         }
+        sync_parent(&to);
+        fs::remove_file(from).ok()?;
         finish_displacement(Some(log.to_owned()));
         Some(to)
     }
@@ -1188,6 +1265,13 @@ pub(crate) fn resume_pour(log: &Path, root: &Path) -> Option<PathBuf> {
         let _ = (log, root);
         None
     }
+}
+
+/// Nothing has this name, as opposed to it can't be told.
+#[cfg(target_os = "linux")]
+fn is_absent(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
@@ -1361,6 +1445,14 @@ pub(crate) fn swap_by_hand(
 /// Before displacing a file or project folder, remember its exact name and
 /// identity. On a restart the previous version can take a vacant name back.
 pub(crate) fn record_displacement(path: &Path, aside: &Path) -> io::Result<Option<PathBuf>> {
+    record_displacement_to(path, aside, None)
+}
+
+fn record_displacement_to(
+    path: &Path,
+    aside: &Path,
+    destination: Option<&Path>,
+) -> io::Result<Option<PathBuf>> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::ffi::OsStrExt;
@@ -1376,6 +1468,17 @@ pub(crate) fn record_displacement(path: &Path, aside: &Path) -> io::Result<Optio
         }
         let info = path.symlink_metadata()?;
         let saved = Displacement {
+            destination: destination.and_then(|p| {
+                Some(
+                    p.parent()?
+                        .canonicalize()
+                        .ok()?
+                        .join(p.file_name()?)
+                        .as_os_str()
+                        .as_bytes()
+                        .to_vec(),
+                )
+            }),
             previous: previous.as_bytes().to_vec(),
             kept: kept.as_bytes().to_vec(),
             device: info.dev(),
@@ -1385,7 +1488,7 @@ pub(crate) fn record_displacement(path: &Path, aside: &Path) -> io::Result<Optio
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (path, aside);
+        let _ = (path, aside, destination);
         Ok(None)
     }
 }
@@ -1450,6 +1553,9 @@ pub(crate) fn finish_displacement(record: Option<PathBuf>) {
 #[cfg(target_os = "linux")]
 #[derive(serde::Deserialize, serde::Serialize)]
 struct Displacement {
+    /// Where a move was going.
+    #[serde(default)]
+    destination: Option<Vec<u8>>,
     previous: Vec<u8>,
     kept: Vec<u8>,
     device: u64,
@@ -1489,6 +1595,10 @@ pub(crate) fn restore_displacement(log: &Path, project: bool) -> Option<PathBuf>
             receipt_sibling(log, &saved.previous)?,
             receipt_sibling(log, &saved.kept)?,
         );
+        if is_absent(&kept) {
+            finish_displacement(Some(log.to_owned()));
+            return None;
+        }
         let info = kept.symlink_metadata().ok()?;
         if info.dev() != saved.device
             || info.ino() != saved.inode
@@ -1497,10 +1607,24 @@ pub(crate) fn restore_displacement(log: &Path, project: bool) -> Option<PathBuf>
             } else {
                 info.is_file() && is_staged_file(&kept)
             })
-            || !to
-                .symlink_metadata()
-                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
         {
+            return None;
+        }
+        // A move that stopped at its last step: the scene has its new name, and
+        // this is a second name of the same file.
+        if !project && let Some(destination) = saved.destination {
+            use std::os::unix::ffi::OsStrExt;
+            let target = Path::new(std::ffi::OsStr::from_bytes(&destination));
+            if target
+                .symlink_metadata()
+                .is_ok_and(|m| m.dev() == info.dev() && m.ino() == info.ino())
+            {
+                fs::remove_file(&kept).ok()?;
+                finish_displacement(Some(log.to_owned()));
+                return None;
+            }
+        }
+        if !is_absent(&to) {
             return None;
         }
         if project {
@@ -2289,6 +2413,51 @@ mod r2_tests {
         crate::recovery::FAIL_DIRECTORY_SYNC.set(false);
         assert!(result.is_err());
         assert_eq!(fs::read(path).unwrap(), b"old");
+    }
+
+    #[cfg(target_os = "linux")]
+    fn copies_only() -> drive::Back {
+        drive::that_cant(drive::Cant {
+            swap: true,
+            claim: true,
+            link: true,
+            ..Default::default()
+        })
+    }
+
+    /// The drive has room again, but the copy of the new words failed.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7_a_save_that_fails_halfway_puts_the_old_words_back() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Tide.md");
+        fs::write(&path, "The old words.").unwrap();
+        let tmp = stage(&path, b"The new words, and more.").unwrap();
+        let _drive = copies_only();
+        drive::FILL_AT.set(Some(path.clone()));
+        assert!(swap_by_hand(&tmp, &path, &|_| true).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "The old words.");
+        assert_eq!(fs::read_to_string(&tmp).unwrap(), "The new words, and more.");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2, "nothing else");
+    }
+
+    /// Somebody else's words that came into the half-written file stay.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7_a_copy_that_fails_never_takes_other_words_away() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("from.md"), d.path().join("to.md"));
+        fs::write(&from, "Mine, all of it.").unwrap();
+        let _drive = copies_only();
+        drive::FILL_AT.set(Some(to.clone()));
+        drive::when_claimed(|to| {
+            let new = to.with_extension("new");
+            fs::write(&new, "").unwrap();
+            fs::rename(new, to).unwrap();
+        });
+        assert!(publish_new(&from, &to).is_err());
+        assert_eq!(fs::read_to_string(&from).unwrap(), "Mine, all of it.");
+        assert_eq!(fs::read_to_string(&to).unwrap(), "", "their file");
     }
 
     #[test]
