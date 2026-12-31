@@ -250,11 +250,23 @@ impl<H: Hands> Page<'_, H> {
     }
 
     /// What's selected goes first, and that can be a step of its own to undo.
+    /// It's all one press, so a word the two sides make for a moment, half in
+    /// italics, changes neither of them.
     fn half_way(&mut self, want: Edit) -> Result<Edit, Fault> {
         let mut trial = self.hands.editor().clone();
         trial.delete_selection();
+        let wish = want.text.get(trial.cy).cloned();
         self.scene.settle(&trial, want)?;
-        Ok(self.edit((trial.cy, slot(&trial, trial.cy, trial.cx))))
+        let mut now = self.edit((trial.cy, slot(&trial, trial.cy, trial.cx)));
+        if let (Some(wish), Some(is)) = (wish, now.text.get_mut(trial.cy))
+            && half(&wish)
+            && wish.words() == is.words()
+        {
+            for (is, wish) in is.letters.iter_mut().zip(wish.letters) {
+                is.look = wish.look.or(is.look);
+            }
+        }
+        Ok(now)
     }
 
     /// Go there, by the keys or with a click.

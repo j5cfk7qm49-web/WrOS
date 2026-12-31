@@ -54,6 +54,89 @@ fn replacing_a_newline_keeps_the_two_sides_in_their_own_style() {
     assert_eq!(e.text(), original);
 }
 
+/// The letters and numbers of the page, each with its italics and bold.
+fn looks(e: &Editor) -> Vec<(char, [bool; 2])> {
+    (0..e.lines.len())
+        .flat_map(|y| e.face(y).cells)
+        .filter(|cell| cell.c.is_alphanumeric())
+        .map(|cell| (cell.c, cell.look))
+        .collect()
+}
+
+/// No line can say bold right beside bold italics, so the two sides must not
+/// become one line on the way to being parted again.
+#[test]
+fn whatever_replaces_a_selection_leaves_both_sides_in_their_own_style() {
+    type Way = (&'static str, usize, fn(&mut Editor));
+    let ways: [Way; 5] = [
+        ("a pasted line break", 0, |e| e.replace_selection_with("\n")),
+        ("Enter", 0, |e| write(e, "\n")),
+        ("Shift-Enter", 0, |e| {
+            e.delete_selection();
+            e.line_break();
+        }),
+        ("a space", 0, |e| write(e, " ")),
+        ("pasted words", 3, |e| e.replace_selection_with(" and ")),
+    ];
+    for (original, from, to) in [
+        ("**一今侐**\n***4*. 3. don’t4**", (0, 3), (1, 0)),
+        ("**一今侐**, ***4*. 3. don’t4**", (0, 3), (0, 5)),
+    ] {
+        for (way, added, replace) in ways {
+            let mut e = page(original);
+            let before = looks(&e);
+            choose(&mut e, from, to);
+            replace(&mut e);
+            let mut after = looks(&e);
+            after.drain(3..3 + added);
+            assert_eq!(after, before, "{way}: {:?}", e.text());
+        }
+    }
+}
+
+/// An empty line between lines of one paragraph looks like any empty line, so
+/// a line pasted there becomes what it would become on any other.
+#[test]
+fn a_line_pasted_on_an_empty_line_inside_a_paragraph_keeps_its_sign() {
+    for (put, block) in [
+        ("### The tower", Block::Heading(3)),
+        ("> The tower", Block::Quote),
+        ("• The tower", Block::Bullet),
+    ] {
+        let mut e = page("The lamp\\\n\\\nwent out.");
+        go(&mut e, 1, 0);
+        e.insert_str(put);
+        assert_eq!(
+            shown(&e),
+            [
+                text("The lamp"),
+                (block, "The tower".into()),
+                text("went out.")
+            ],
+            "{put}"
+        );
+        assert!(e.face(1).goes_on, "{put}: the paragraph goes on");
+        assert!(e.undo());
+        assert_eq!(e.text(), "The lamp\\\n\\\nwent out.", "{put}");
+    }
+}
+
+/// These have no sign to keep, and stay the words they are.
+#[test]
+fn words_pasted_on_an_empty_line_inside_a_paragraph_stay_words() {
+    for put in ["The tower", "1. The tower", "- The tower"] {
+        let mut e = page("The lamp\\\n\\\nwent out.");
+        go(&mut e, 1, 0);
+        e.insert_str(put);
+        assert_eq!(
+            shown(&e),
+            [text("The lamp"), text(put), text("went out.")],
+            "{put}"
+        );
+        assert!(e.face(1).goes_on, "{put}: the paragraph goes on");
+    }
+}
+
 #[test]
 fn a_note_does_not_break_a_styled_replacement_on_the_same_line() {
     use grimoire_core::search::Opts;
