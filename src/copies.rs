@@ -957,6 +957,31 @@ mod tests {
     }
 
     #[test]
+    fn r7_a_lost_reply_does_not_reuse_a_hidden_copy_number_after_restart() {
+        let mut laptop = Laptop::new();
+        let root = laptop.project("The Lamp");
+        laptop.run();
+        let scene = root.join("manuscript/01-The-Harbour/01-Lamp.md");
+        let drive_dir = laptop.dir.path().join("drive");
+        fs::write(&scene, "The lamp flickered.").unwrap();
+        fs::write(drive_dir.join("lose-manifest-reply"), "").unwrap();
+        laptop.run();
+        assert!(drive_dir.join("hidden").is_file());
+        assert_eq!(laptop.thing(&root).number, 1);
+
+        laptop.copier = Copier::new(&laptop.dir.path().join("state"));
+        fs::write(&scene, "The lamp went out.").unwrap();
+        laptop.run();
+        fs::remove_file(drive_dir.join("hidden")).unwrap();
+        let (script, env) = drive(&drive_dir);
+        let shelf = DriveShelf::new(script, env, Arc::default());
+        let found = look(&shelf).unwrap().found;
+        assert_eq!(found[0].manifest.number, 3);
+        assert_eq!(found[1].manifest.number, 2);
+        assert_eq!(laptop.thing(&root).number, 3);
+    }
+
+    #[test]
     fn forget_waits_for_copies_it_cannot_match_after_the_map_is_lost() {
         let mut laptop = Laptop::new();
         let root = laptop.project("The Lamp");

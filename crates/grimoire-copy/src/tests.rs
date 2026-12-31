@@ -104,6 +104,62 @@ fn lamp_later() -> Files {
 }
 
 #[test]
+fn r7_cleanup_returns_room_to_the_shelf() {
+    let shelf = StandIn::default();
+    shelf.room.set(Some(3));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("words");
+    fs::write(&path, b"abc").unwrap();
+    let mark = Mark::of(&path).unwrap();
+    shelf.put(&path, "old", &mark).unwrap();
+    assert_eq!(shelf.put(&path, "new", &mark), Err(Trouble::Full));
+    shelf.break_at(1, Break::After(Trouble::Offline));
+    assert_eq!(shelf.delete("old"), Err(Trouble::Offline));
+    shelf.delete("old").unwrap();
+    shelf.put(&path, "new", &mark).unwrap();
+    assert_eq!(shelf.room.get(), Some(0));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r7_a_replaced_copy_source_does_not_supply_outside_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("project");
+    fs::create_dir(&root).unwrap();
+    let outside = dir.path().join("elsewhere");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("red-1"), b"unrelated words").unwrap();
+    let data = files(&[(BOOK, "Lamp."), ("extra", "Original.")]);
+    for parent in [false, true] {
+        let source = root.join("attachments");
+        fs::create_dir(&source).unwrap();
+        let out = outgoing(&source, &data, "red", 0);
+        let path = source.join("red-1");
+        if parent {
+            fs::rename(&source, root.join("held")).unwrap();
+            std::os::unix::fs::symlink(&outside, &source).unwrap();
+        } else {
+            fs::remove_file(&path).unwrap();
+            std::os::unix::fs::symlink(outside.join("red-1"), &path).unwrap();
+        }
+        let mut out = out;
+        // Its required input is in separate, private staging.
+        let book = root.join("book");
+        fs::write(&book, b"Lamp.").unwrap();
+        out.files[0].what = What::File(book);
+        let shelf = StandIn::default();
+        let sent = send(&shelf, &out, &mut Marks::default(), &mut || true).unwrap();
+        assert_eq!(sent.waiting.len(), 1);
+        assert_eq!(sent.waiting[0].name, "extra");
+        assert!(sent.waiting[0].why.is_some());
+        assert_eq!(newest(&shelf, "red").unwrap(), files(&[(BOOK, "Lamp.")]));
+        if !parent {
+            fs::remove_dir_all(source).unwrap();
+        }
+    }
+}
+
+#[test]
 fn r6_bad_sequence_names_do_not_advance_the_copy_counter() {
     let shelf = StandIn::default();
     copy(&shelf, &lamp(), "red", 1);

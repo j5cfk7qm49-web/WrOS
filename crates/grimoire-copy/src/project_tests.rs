@@ -284,6 +284,29 @@ fn a_scene_newer_than_the_book_waits_for_the_next_copy() {
     assert!(!what.files.iter().any(|f| f.name.contains("03-New")));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn r7_a_failed_second_read_does_not_lose_the_committed_book_copy() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let red = Laptop::new();
+    let scene = red.root().join(SCENE);
+    fs::set_permissions(&scene, fs::Permissions::from_mode(0)).unwrap();
+    assert!(fs::read(&scene).is_err());
+    let made = tempfile::tempdir().unwrap();
+    let result = project(&red.store, made.path(), "2026-12-25");
+    fs::set_permissions(&scene, fs::Permissions::from_mode(0o600)).unwrap();
+    let what = result.unwrap();
+    assert!(what.left.iter().any(|item| {
+        item.why.as_ref().is_some_and(|why| why.contains(SCENE))
+    }));
+    assert!(!what.files.iter().any(|f| f.name.ends_with(SCENE)));
+    assert!(what.files.iter().any(|f| f.name == "files/exports/The Lamp.pdf"));
+    let into = made.path().join("back");
+    unfold(made.path(), &into).unwrap();
+    assert_eq!(fs::read_to_string(into.join(SCENE)).unwrap(), fs::read_to_string(scene).unwrap());
+}
+
 /// Files as if they had been fetched.
 fn fetched(red: &mut Laptop) -> tempfile::TempDir {
     let shelf = StandIn::default();

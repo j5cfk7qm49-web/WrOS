@@ -201,12 +201,20 @@ if (here / 'says').exists():
 at = here / 'drive' / request['name']
 data = {}
 if request['op'] == 'copy-list':
+    hidden = here / 'hidden'
+    hidden_name = hidden.read_text() if hidden.exists() else ''
     data['files'] = [{'name': str(f.relative_to(at)), 'size': f.stat().st_size,
                       'sha256': hashlib.sha256(f.read_bytes()).hexdigest()}
-                     for f in sorted(at.rglob('*')) if f.is_file()]
+                     for f in sorted(at.rglob('*')) if f.is_file()
+                     and str(f.relative_to(here / 'drive')) != hidden_name]
 elif request['op'] == 'copy-put':
     at.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(request['path'], at)
+    lose = here / 'lose-manifest-reply'
+    if at.name.startswith('copy-') and lose.exists():
+        lose.unlink()
+        (here / 'hidden').write_text(request['name'])
+        data['trouble'] = 'offline'
 elif request['op'] == 'copy-get':
     shutil.copy(at, request['path'])
 elif request['op'] == 'copy-delete':

@@ -2311,6 +2311,78 @@ class Copies(unittest.TestCase):
     def files(self):
         return sorted(p.relative_to(self.there).as_posix() for p in self.there.rglob('*') if p.is_file())
 
+    def test_r7_copy_upload_keeps_the_open_file_across_publication(self):
+        name = 'projects/a/red/one'
+        path, size, sha = self.source(b'Original.')
+        path = Path(path)
+        outside = self.base / 'outside'
+        outside.write_bytes(b'Unrelated.')
+        rclone = self.service.rclone
+
+        def replace(*args, **kwargs):
+            if args[0] == 'copyto':
+                path.rename(self.base / 'previous')
+                path.symlink_to(outside)
+                self.assertEqual(Path(args[1]).read_bytes(), b'Original.')
+            return rclone(*args, **kwargs)
+
+        with mock.patch.object(self.service, 'rclone', side_effect=replace):
+            self.service.copy_put(str(path), name, size, sha)
+        self.assertEqual((self.there / name).read_bytes(), b'Original.')
+        self.assertEqual(self.files(), [name])
+
+    def test_r7_copy_download_staging_is_outside_the_sync_inventory(self):
+        target = self.base / 'downloaded'
+        name = 'projects/a/red/one'
+
+        def download(op, source, staged, *args, **kwargs):
+            Path(staged).write_bytes(b'Still coming in.')
+            self.assertNotIn(Path(staged).parent.name + '/download', module.scan_local(self.base))
+            return True
+
+        with mock.patch.object(self.service, 'copy_rclone', side_effect=download):
+            self.service.copy_get(name, str(target))
+        self.assertEqual(target.read_bytes(), b'Still coming in.')
+
+    def test_r7_copy_download_reports_a_missing_destination_folder(self):
+        request = dict(op='copy-get', name='projects/a/red/one',
+                       path=str(self.base / 'missing' / 'file'), size=1)
+        with mock.patch.object(self.service, 'rclone') as run:
+            result = module.copies(self.service, request)
+        self.assertEqual(result['trouble'], 'here')
+        self.assertIn('download could not be saved', result['why'])
+        run.assert_not_called()
+
+    def test_r7_copy_download_reports_a_transfer_limit_as_laptop_space(self):
+        name = 'projects/a/red/one'
+        data = b'New words.'
+        target = self.base / 'downloaded'
+        request = dict(op='copy-get', name=name, path=str(target),
+                       size=len(data), sha256=hashlib.sha256(data).hexdigest())
+        limit = mock.Mock(returncode=8, stderr=b'Transfer limit reached')
+        for duplicate in [False, True]:
+            with self.subTest(duplicate):
+                def download(op, source, *args, **kwargs):
+                    if duplicate and op == 'copyto':
+                        Path(args[0]).write_bytes(b'Old words.')
+                        return mock.Mock(returncode=0)
+                    return limit
+
+                with mock.patch.object(self.service, 'rclone', side_effect=download) as run:
+                    result = module.copies(self.service, request)
+                self.assertEqual(result['trouble'], 'here')
+                self.assertIn('free space', result['why'])
+                self.assertEqual(run.call_args.args[0], 'cat' if duplicate else 'copyto')
+                self.assertFalse(target.exists())
+
+    def test_r7_copy_command_reports_an_invalid_invocation(self):
+        failed = mock.Mock(returncode=2, stderr=b'Usage:\nInvalid option\n')
+        with mock.patch.object(self.service, 'rclone', return_value=failed):
+            result = module.copies(self.service, dict(op='copy-list', name='projects/a'))
+        self.assertEqual(result['trouble'], 'here')
+        self.assertIn('Invalid option', result['why'])
+        self.assertIn('2', result['why'])
+
     def test_r5_a_download_can_land_without_hard_links(self):
         self.put()
         name = 'projects/a/red/book-1.wros'

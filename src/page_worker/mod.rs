@@ -612,6 +612,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r7_layout_rejects_a_partial_trailing_word() {
+        let empty = [0; 8];
+        assert!(read_laid(&empty).is_some());
+        for extra in 1..=3 {
+            let mut bytes = empty.to_vec();
+            bytes.resize(empty.len() + extra, 1);
+            assert!(read_laid(&bytes).is_none(), "{extra} extra bytes");
+        }
+    }
+
+    #[test]
     fn r6_typing_preview_has_an_ordinary_space_in_each_style() {
         let mut printer = Printer {
             helper: None,
