@@ -242,15 +242,19 @@ pkgs.testers.runNixOSTest {
     with subtest("Sound that won't stop doesn't hold up the next sign-in"):
         # Ten seconds after a sign-out, systemd stops the writer's background services, and a
         # sign-in in that moment waits for them. Sound got stuck there once.
-        def sign_in():
-            wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
-            time.sleep(2)
-            wayland.send_chars("writer\n")
-            time.sleep(1)
+        before_password = "/run/wros-test-before-sign-in"
+        ready = f"pgrep -u writer -x grimoire && test /run/user/1000/wros-session-ready -nt {before_password}"
+
+        def enter_password():
+            wayland.succeed(f"touch {before_password}")
             wayland.send_chars("writer-secret-password\n")
 
-        sign_in()
-        wayland.wait_until_succeeds("pgrep -u writer -x grimoire", timeout=150)
+        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+        time.sleep(2)
+        wayland.send_chars("writer\n")
+        time.sleep(1)
+        enter_password()
+        wayland.wait_until_succeeds(ready, timeout=150)
         wayland.succeed("touch /run/wros-test-sound-stuck")
         wayland.succeed("pkill -TERM -u writer -x sway")
         wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
@@ -259,9 +263,9 @@ pkgs.testers.runNixOSTest {
         time.sleep(2)
         wayland.send_chars("writer\n")
         wayland.wait_until_succeeds(stopping, timeout=30)
-        wayland.send_chars("writer-secret-password\n")
+        enter_password()
         begun = time.monotonic()
-        wayland.wait_until_succeeds("pgrep -u writer -x grimoire", timeout=25)
+        wayland.wait_until_succeeds(ready, timeout=25)
         print(f"signed in {time.monotonic() - begun:.1f} s after the password, with sound stuck")
         wayland.succeed("rm /run/wros-test-sound-stuck")
         wayland.wait_until_succeeds("pgrep -u writer -x pipewire", timeout=30)
