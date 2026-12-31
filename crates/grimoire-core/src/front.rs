@@ -108,7 +108,8 @@ struct Entry<'a> {
 
 #[test]
 fn r7_hashes_in_a_delayed_quoted_scalar_are_not_comments() {
-    let front = "title:\n  # Keep this remark.\n  \"Room\n  #3\n  under stairs\"\nother: Still here\n";
+    let front =
+        "title:\n  # Keep this remark.\n  \"Room\n  #3\n  under stairs\"\nother: Still here\n";
     assert_eq!(get(front, "title").as_deref(), Some("Room #3 under stairs"));
     let changed = set(Some(front), "title", "A new title");
     assert!(changed.contains("# Keep this remark."));
@@ -121,21 +122,42 @@ fn r7_multiline_metadata_items_are_read_by_both_accessors() {
     let front = "aliases:\n  - Kae\n    the Ferryman\n  # Keep.\n  - \"Room\n    #3\"\n  - Lake\n";
     let items = ["Kae the Ferryman", "Room #3", "Lake"];
     assert_eq!(list(front, "aliases"), items);
-    assert_eq!(get(front, "aliases").as_deref(), Some(items.join(", ").as_str()));
+    assert_eq!(
+        get(front, "aliases").as_deref(),
+        Some(items.join(", ").as_str())
+    );
 }
 
 impl<'a> Entry<'a> {
     /// Whether each continuation line begins inside a quoted scalar.
     fn under_with_quotes(&self) -> impl Iterator<Item = (&'a str, bool)> + use<'a> {
-        let mut quote = self
-            .value
-            .chars()
-            .next()
-            .filter(|c| matches!(*c, '"' | '\'') && quote_end(self.value).is_none());
+        let mut quote = open_quote(self.value);
+        let mut first = self.value.is_empty();
+        let mut items = None;
+        let mut item_waits = false;
         self.under.split_inclusive('\n').map(move |line| {
             let inside = quote.is_some();
-            if quote.is_some_and(|q| quote_close(line, q).is_some()) {
-                quote = None;
+            if let Some(q) = quote {
+                if quote_close(line, q).is_some() {
+                    quote = None;
+                }
+            } else {
+                let text = line.trim();
+                if !text.is_empty() && !text.starts_with('#') {
+                    let indent = indentation(line);
+                    if first && is_item(line) {
+                        items = Some(indent);
+                    }
+                    if items == Some(indent) && is_item(line) {
+                        let words = text[1..].trim();
+                        item_waits = words.is_empty() || words.starts_with('#');
+                        quote = open_quote(words);
+                    } else if first || item_waits && items.is_some_and(|at| indent > at) {
+                        item_waits = false;
+                        quote = open_quote(text);
+                    }
+                    first = false;
+                }
             }
             (line, inside)
         })
@@ -166,6 +188,16 @@ impl<'a> Entry<'a> {
             .map(|(line, _)| line)
             .collect()
     }
+}
+
+fn open_quote(text: &str) -> Option<char> {
+    text.chars()
+        .next()
+        .filter(|c| matches!(*c, '"' | '\'') && quote_end(text).is_none())
+}
+
+fn indentation(text: &str) -> usize {
+    text.len() - text.trim_start_matches([' ', '\t']).len()
 }
 
 /// The first entry for `key`. Blank lines and remarks after it aren't part of
@@ -238,8 +270,10 @@ pub fn get(front: &str, key: &str) -> Option<String> {
             .filter(|l| !l.is_empty())
             .collect::<Vec<_>>()
             .join(" ")
-    } else if value.starts_with('[') || value.is_empty() && lines_under(&entry).all(is_item) {
+    } else if value.starts_with('[') {
         list_items(&entry).join(", ")
+    } else if let Some(items) = items_under(&entry) {
+        items.join(", ")
     } else {
         unquote(&joined(&entry))
     };
@@ -257,8 +291,8 @@ pub(crate) fn list(front: &str, key: &str) -> Vec<String> {
 }
 
 fn list_items(entry: &Entry<'_>) -> Vec<String> {
-    if entry.value.is_empty() && lines_under(entry).all(is_item) {
-        return items_under(entry).collect();
+    if let Some(items) = items_under(entry) {
+        return items;
     }
     let lines = || lines_of(entry);
     let mut text = joined(entry);
@@ -315,10 +349,45 @@ fn lines_under<'a>(entry: &Entry<'a>) -> impl Iterator<Item = &'a str> + use<'a>
         .map(|(line, _)| line)
 }
 
-fn items_under<'a>(entry: &Entry<'a>) -> impl Iterator<Item = String> + use<'a> {
-    lines_under(entry)
-        .map(|l| one_line(&unquote(l[1..].trim())))
+fn items_under(entry: &Entry<'_>) -> Option<Vec<String>> {
+    if !entry.value.is_empty() {
+        return None;
+    }
+    let mut items = Vec::<String>::new();
+    let mut at = None;
+    for (line, quoted) in entry.under_with_quotes() {
+        let words = line.trim();
+        if words.is_empty() || !quoted && words.starts_with('#') {
+            continue;
+        }
+        let indent = indentation(line);
+        if !quoted && is_item(line) && at.is_none_or(|at| at == indent) {
+            at = Some(indent);
+            let value = words[1..].trim();
+            items.push(if value.starts_with('#') {
+                String::new()
+            } else {
+                value.to_owned()
+            });
+        } else if let Some(last) = items
+            .last_mut()
+            .filter(|_| quoted || at.is_some_and(|at| indent > at))
+        {
+            if !last.is_empty() {
+                last.push(' ');
+            }
+            last.push_str(words);
+        } else {
+            return None;
+        }
+    }
+    at?;
+    let items = items
+        .into_iter()
+        .map(|item| one_line(&unquote(&item)))
         .filter(|item| !item.is_empty())
+        .collect();
+    Some(items)
 }
 
 fn lines_of<'a>(entry: &Entry<'a>) -> impl Iterator<Item = &'a str> + use<'a> {

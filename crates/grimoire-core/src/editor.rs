@@ -767,13 +767,20 @@ impl Editor {
         // "*very *" isn't italic to anything that reads Markdown, so a space
         // picked up with the words stays outside the marks.
         let (mut a, mut b) = (a, b);
+        if self.scene_lists && !self.at(line).source {
+            let face = self.dressed(line);
+            a = a.max(face.front);
+            if face.goes_on {
+                b = b.min(chars.len() - 1);
+            }
+        }
         while a < b && chars[a].is_whitespace() {
             a += 1;
         }
         while b > a && chars[b - 1].is_whitespace() {
             b -= 1;
         }
-        if a == b {
+        if a >= b {
             return false;
         }
         let m: Vec<char> = mark.chars().collect();

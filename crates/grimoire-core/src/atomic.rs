@@ -462,13 +462,15 @@ fn no_wider(source: &fs::File, copy: &fs::File) -> io::Result<()> {
     let same_group = !refused_group
         && (old.gid() == copy.metadata()?.gid()
             || unsafe { libc::fchown(copy.as_raw_fd(), libc::uid_t::MAX, old.gid()) } == 0);
-    copy_access_list(source, copy)?;
-    let mut mode = old.mode() & 0o666;
     if !same_group {
-        // The copy's group are strangers to the original.
-        mode = (mode & !0o070) | ((mode & 0o007) << 3);
+        #[cfg(test)]
+        if refused_group {
+            return Err(io::Error::from_raw_os_error(libc::EPERM));
+        }
+        return Err(io::Error::last_os_error());
     }
-    copy.set_permissions(fs::Permissions::from_mode(mode))
+    copy_access_list(source, copy)?;
+    copy.set_permissions(fs::Permissions::from_mode(old.mode() & 0o666))
 }
 
 #[cfg(unix)]
@@ -847,6 +849,18 @@ pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Publish a staged file only when it can appear with all its bytes at once.
+/// If there is no safe operation available, the staged file stays in place.
+pub(crate) fn publish_complete(from: &Path, to: &Path) -> io::Result<()> {
+    match claim(from, to) {
+        Err(e) if cannot(&e) => {
+            link(from, to)?;
+            finish_link(from, to)
+        }
+        done => done,
+    }
+}
+
 /// [`publish_new`] in one step, on a drive that can.
 fn claim(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
@@ -946,16 +960,7 @@ fn publish_waiting(from: &Path, to: &Path) -> io::Result<()> {
         return fs::remove_file(from);
     }
     match link(from, to) {
-        Ok(()) => {
-            #[cfg(test)]
-            drive::claimed(to);
-            if !to.symlink_metadata().is_ok_and(|meta| meta.is_file())
-                || !crate::names::same_file(from, to)
-            {
-                return Err(io::ErrorKind::AlreadyExists.into());
-            }
-            return fs::remove_file(from);
-        }
+        Ok(()) => return finish_link(from, to),
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
         // A file has one name here, or this one is on another drive.
         Err(_) => {}
@@ -968,6 +973,16 @@ fn publish_waiting(from: &Path, to: &Path) -> io::Result<()> {
     {
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+fn finish_link(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    drive::claimed(to);
+    if !to.symlink_metadata().is_ok_and(|meta| meta.is_file()) || !crate::names::same_file(from, to)
+    {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    fs::remove_file(from)
 }
 
 /// Give the words of the staged file `from` the name `to` by writing them into

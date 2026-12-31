@@ -284,7 +284,7 @@ fn publish_no_clobber(
     before_first_publish(&file);
     let mut n = 1u64;
     loop {
-        match crate::atomic::publish_new(&staged, &file) {
+        match crate::atomic::publish_complete(&staged, &file) {
             Ok(()) => {
                 crate::atomic::sync_parent(&file);
                 return Ok(());
@@ -294,8 +294,12 @@ fn publish_no_clobber(
                 file = dir.join(format!("{stamp}-{n}.md"));
             }
             Err(e) => {
-                let _ = fs::remove_file(&staged);
-                return Err(e).with_context(|| format!("publishing {}", file.display()));
+                return Err(e).with_context(|| {
+                    format!(
+                        "WrOS couldn't publish the history version. The complete version is at {}.",
+                        staged.display()
+                    )
+                });
             }
         }
     }

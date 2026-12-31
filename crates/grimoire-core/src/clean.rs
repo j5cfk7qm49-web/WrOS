@@ -224,6 +224,12 @@ pub(crate) fn goes_on(text: &str, continued: bool) -> bool {
     slashes % 2 == 1 && (continued || slashes < text.len())
 }
 
+/// An existing continuation sign can be carried to an empty line only
+/// when the line is still inside the paragraph.
+pub(crate) fn can_carry_break(words: &str, scan: Scan) -> bool {
+    !words.is_empty() || scan.is_continued()
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct At {
     pub(crate) scan: Scan,
@@ -837,7 +843,8 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
         .filter(|(_, dropped)| !**dropped)
         .map(|(c, _)| c)
         .collect();
-    if same(&Line::read(&simple, kept).cells, &want) {
+    let stray = line.goes_on && simple == "\\" && !can_carry_break("", at.scan);
+    if !stray && same(&Line::read(&simple, kept).cells, &want) {
         let before = &drop[..first.from];
         let x = before.iter().filter(|dropped| !**dropped).count();
         return Changed::at(simple, x, look, kept);

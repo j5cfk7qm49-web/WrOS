@@ -4012,6 +4012,20 @@ pub(crate) fn apply_moves_in_turn(
                 from.file_name().unwrap_or_default().to_string_lossy()
             );
         }
+        #[cfg(unix)]
+        if from.parent() != to.parent()
+            && from.symlink_metadata()?.is_symlink()
+            && let link = fs::read_link(from)?
+            && link.is_relative()
+        {
+            let target = from.canonicalize()?;
+            let parent = to.parent().context("the outline item has no folder")?;
+            if parent.join(link).canonicalize().ok().as_ref() != Some(&target) {
+                bail!(
+                    "Moving this link would change where it points. The scene is still in its old folder."
+                );
+            }
+        }
         let moves = |(f, _): &(PathBuf, PathBuf)| f == to || crate::names::same_file(f, to);
         if to.exists() && !renames.iter().any(moves) {
             anyhow::bail!(
@@ -7544,11 +7558,7 @@ sections = [\"nested-keep\"]
         fs::write(other.join("Lamp.md"), "Other words.").unwrap();
         let link = first.join("01-Scene.md");
         symlink("../../characters/Lamp.md", &link).unwrap();
-        let moved = crate::moving::move_to(
-            root,
-            &link,
-            &crate::moving::Spot::First(next.clone()),
-        );
+        let moved = crate::moving::move_to(root, &link, &crate::moving::Spot::First(next.clone()));
         assert!(moved.is_err());
         assert_eq!(fs::read_to_string(&link).unwrap(), "The first words.");
         assert!(fs::read_dir(&next).unwrap().next().is_none());

@@ -3,7 +3,7 @@
 //! letter. Only the words can tell them apart.
 
 use crate::front;
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 /// How many letters in a row, blanks left out, make a place in a text that
 /// hardly any other text has: three or four words. In three long novels by one
@@ -42,11 +42,19 @@ fn shared(a: &str, b: &str) -> usize {
         };
     }
     let percent = |from: &[char], to: &[char], every| {
-        let there: HashSet<u64> = places(to, every).collect();
-        let (mut all, mut both) = (0, 0);
+        let mut there = HashMap::<u64, usize>::new();
+        for place in places(to, every) {
+            *there.entry(place).or_default() += 1;
+        }
+        let (mut all, mut both) = (0usize, 0usize);
         for place in places(from, every) {
             all += 1;
-            both += usize::from(there.contains(&place));
+            if let Some(left) = there.get_mut(&place)
+                && *left > 0
+            {
+                *left -= 1;
+                both += 1;
+            }
         }
         (both * 100).checked_div(all)
     };
@@ -98,7 +106,10 @@ mod tests {
         for (a, b) in [(&repeated, &distinct), (&distinct, &repeated)] {
             assert!(!same_scene(a, b));
         }
-        assert!(same_scene(&repeated, &(repeated.clone() + "Next came rain.")));
+        assert!(same_scene(
+            &repeated,
+            &(repeated.clone() + "Next came rain.")
+        ));
     }
 
     #[test]

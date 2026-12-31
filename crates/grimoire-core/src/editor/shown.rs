@@ -35,7 +35,7 @@ impl Editor {
         }
     }
 
-    fn dressed(&self, y: usize) -> Line {
+    pub(super) fn dressed(&self, y: usize) -> Line {
         Line::read(&self.lines[y], self.at(y))
     }
 
@@ -389,11 +389,9 @@ impl Editor {
         self.remember(Edit::Whole);
         if listed && line.cells.is_empty() {
             self.cx = line.side.sign().len();
-            self.write_line(
-                self.cy,
-                line.side.sign().to_string(),
-                Form::Keep(Block::Text, self.cy),
-            );
+            let text = line.side.sign().to_string();
+            self.measure_signs(self.cy, &text);
+            self.write_line(self.cy, text, Form::Keep(Block::Text, self.cy));
             self.edited();
             return true;
         }
@@ -412,12 +410,17 @@ impl Editor {
                 one,
                 match block {
                     Block::Number(n) => Block::Number(n.saturating_add(1)),
+                    Block::Bullet | Block::Quote => block,
                     _ => Block::Text,
                 },
             ),
             block => (one, block),
         };
-        let two = format!("{}{}{two}", line.side.sign(), block.sign());
+        let mut two = format!("{}{}{two}", line.side.sign(), block.sign());
+        if line.goes_on && two == "\\" && !clean::can_carry_break("", self.at(self.cy).after(&one))
+        {
+            two.clear();
+        }
         let start = self.cy;
         self.cy += 1;
         self.cx = 0;
@@ -499,6 +502,7 @@ impl Editor {
                 };
                 self.remember(Edit::Whole);
                 let text = clean::become_block(&self.lines[self.cy], &line, side, Block::Text).0;
+                self.measure_signs(self.cy, &text);
                 self.write_line(self.cy, text, Form::Keep(Block::Text, self.cy));
                 self.cx = self.line_start(self.cy);
                 self.edited();
@@ -612,7 +616,10 @@ impl Editor {
                 line.side.sign().to_string()
             };
             let mut now = clean::join(&left, &end.line, a, b);
-            if Line::read(last, b).goes_on && !Line::read(&now.line, a).goes_on {
+            if Line::read(last, b).goes_on
+                && !Line::read(&now.line, a).goes_on
+                && clean::can_carry_break(&now.line, a.scan)
+            {
                 now.line.push('\\');
             }
             let y = if keeps { from.0 } else { to.0 };
@@ -692,7 +699,18 @@ impl Editor {
             lines[last] = self.lines[y].clone();
         } else {
             lines[0].insert_str(0, &one);
-            lines[last].push_str(&two);
+            let stray = two == "\\"
+                && self.dressed(y).goes_on
+                && lines[last].is_empty()
+                && !clean::can_carry_break(
+                    "",
+                    lines[..last]
+                        .iter()
+                        .fold(self.at(y).scan, |at, line| at.after(line)),
+                );
+            if !stray {
+                lines[last].push_str(&two);
+            }
         }
         self.cy += last;
         self.cx = x;
@@ -897,11 +915,20 @@ impl Editor {
             Block::Number(_) => Block::Number(0),
             b => b,
         };
-        let faces: Vec<_> = rows
+        let mut faces: Vec<_> = rows
             .clone()
             .filter(|&y| !self.at(y).scan.is_continued())
             .map(|y| (y, self.dressed(y)))
             .collect();
+        let blank = |line: &Line| {
+            line.block == Block::Text
+                && line.side == Side::Left
+                && line.cells.is_empty()
+                && !line.goes_on
+        };
+        if faces.iter().any(|(_, line)| !blank(line)) {
+            faces.retain(|(_, line)| !blank(line));
+        }
         let side = side.map(|s| {
             let has = faces.iter().all(|(_, l)| l.side == s);
             if has { Side::Left } else { s }
@@ -912,9 +939,9 @@ impl Editor {
         });
         self.remember(Edit::Whole);
         let keep = self.selection().map(|_| self.anchor).unwrap_or_default();
-        let mut n = rows
-            .start()
-            .checked_sub(1)
+        let mut n = faces
+            .first()
+            .and_then(|(row, _)| row.checked_sub(1))
             .map_or(0, |above| match self.paragraph_at(above) {
                 Block::Number(n) => n,
                 _ => 0,

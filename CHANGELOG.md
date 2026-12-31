@@ -14,6 +14,7 @@
 - If a file gets in the way while an outline move is being undone, WrOS keeps both files and says
   where to find them.
 - Two windows rearranging the same project each wait their turn. Each move keeps the right scene.
+- WrOS leaves a linked scene in place if a move would point it at different words.
 - Notebook links can use titles and aliases that end in `.md`. Alias lists keep their remarks and
   save names like `24` as text.
 - Project settings can start with a Unicode byte order mark. You can still save your byline,

@@ -208,11 +208,20 @@ pub fn link_name(p: &Project, target: &str) -> String {
                     .strip_prefix(&p.root)
                     .is_ok_and(|at| at.with_extension("") == Path::new(stem))
             } else {
-                n.path.file_stem().is_some_and(|name| name == stem)
+                matches_name(&n.path, &n.title, target, |named| {
+                    names_of(&n.title, n.front.as_deref(), &|_| false)
+                        .iter()
+                        .any(|name| named(name))
+                })
             }
     });
     match there.next() {
-        Some((_, n)) if there.next().is_none() => n.title.clone(),
+        Some((_, n))
+            if (path || n.path.file_stem().is_some_and(|name| name == stem))
+                && there.next().is_none() =>
+        {
+            n.title.clone()
+        }
         _ if path => crate::titles::of_file(Path::new(stem)),
         _ => target.to_string(),
     }
@@ -223,12 +232,22 @@ pub(crate) fn matches_link(entry: &Entry, target: &str) -> bool {
     if target.contains('/') {
         return entry.note.with_extension("").ends_with(stem);
     }
+    matches_name(&entry.note, &entry.title, target, |named| {
+        entry.names.iter().any(|name| named(name))
+    })
+}
+
+fn matches_name(
+    path: &Path,
+    title: &str,
+    target: &str,
+    aliases: impl FnOnce(&dyn Fn(&str) -> bool) -> bool,
+) -> bool {
     // Older links can add an extension to a title or alias. Keep those working
     // while treating the literal name as another match for the uniqueness check.
+    let stem = target.strip_suffix(".md").unwrap_or(target);
     let named = |name: &str| name == target || name == stem;
-    named(&entry.title)
-        || entry.names.iter().any(|name| named(name))
-        || entry.note.file_stem().is_some_and(|name| name == stem)
+    named(title) || path.file_stem().is_some_and(|name| name == stem) || aliases(&named)
 }
 
 /// One scene that mentions a note.
