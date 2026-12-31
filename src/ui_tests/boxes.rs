@@ -313,6 +313,43 @@ fn a_finish_date_has_not_gone_by_when_words_were_cut_below_the_goal() {
 }
 
 #[test]
+fn a_note_without_its_last_other_name_keeps_only_its_words() {
+    if !shelf_home("boxes::a_note_without_its_last_other_name_keeps_only_its_words") {
+        return;
+    }
+    let mut d = box_desk();
+    let path = d.root.join("characters/Reed.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, "---\naliases:\n  - Kae\n---\n\nShe rows.\n").unwrap();
+    d.app.project = project::Project::load(&d.root).unwrap();
+    let at = |p: &project::Project| p.nodes.iter().position(|n| n.path == path).unwrap();
+    let i = at(&d.app.project);
+    assert_eq!(d.app.project.nodes[i].body, "She rows.\n");
+    d.app.project.nodes[i].set_meta_list("aliases", &[]);
+    d.app.project.nodes[i].dirty = true;
+    assert_eq!(d.app.project.save_dirty().saved, [i]);
+    let again = project::Project::load(&d.root).unwrap();
+    assert_eq!(again.nodes[at(&again)].body, "She rows.\n");
+}
+
+/// Obsidian leaves one when the last property goes, and so did WrOS.
+#[test]
+fn an_empty_block_of_keys_is_no_part_of_the_words() {
+    if !shelf_home("boxes::an_empty_block_of_keys_is_no_part_of_the_words") {
+        return;
+    }
+    let d = box_desk();
+    let path = d.root.join("characters/Reed.md");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    for block in ["---\n---\n", "---\n\n---\n"] {
+        fs::write(&path, format!("{block}\nShe rows.\n")).unwrap();
+        let p = project::Project::load(&d.root).unwrap();
+        let note = p.nodes.iter().find(|n| n.path == path).unwrap();
+        assert_eq!(note.body, "She rows.\n", "{block:?}");
+    }
+}
+
+#[test]
 fn box_escape_keeps_the_completed_move() {
     if !shelf_home("boxes::box_escape_keeps_the_completed_move") {
         return;
