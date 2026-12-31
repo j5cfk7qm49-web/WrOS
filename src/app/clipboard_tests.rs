@@ -109,6 +109,36 @@ fn internal_round_trip() {
 }
 
 #[test]
+fn r7_paste_action_works_only_in_a_box_views_text_field() {
+    if !crate::ui_tests::shelf_home_exact(
+        "app::clipboard_fallback_tests::r7_paste_action_works_only_in_a_box_views_text_field",
+    ) {
+        return;
+    }
+    let (_dir, mut app) = app();
+    app.background = false;
+    app.switch_desk_view(outline::DeskView::Help);
+    assert_eq!(app.desk_view, outline::DeskView::Help);
+    assert!(app.unavailable_action(&Action::Undo).is_some());
+    assert!(app.unavailable_action(&Action::Redo).is_some());
+    app.clip = "Writing".into();
+    app.run_action(Action::Paste);
+    app.box_view_pointer(|app| match &app.overlay {
+        Overlay::Help { query, reading, .. } => {
+            assert!(!reading);
+            assert_eq!(query, "Writing");
+        }
+        _ => panic!("expected the help search"),
+    });
+    app.box_view_pointer(|app| {
+        if let Overlay::Help { reading, .. } = &mut app.overlay {
+            *reading = true;
+        }
+    });
+    assert!(app.unavailable_action(&Action::Paste).is_some());
+}
+
+#[test]
 fn cut_copy_and_paste_work_without_clipboard_tools() {
     if isolated(
         "cut_copy_and_paste_work_without_clipboard_tools",

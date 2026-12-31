@@ -4,6 +4,56 @@
 use super::*;
 use grimoire_core::{history, search};
 
+#[test]
+fn r7_quit_cannot_discard_project_options_after_the_folder_goes_away() {
+    if !shelf_home("keeping::r7_quit_cannot_discard_project_options_after_the_folder_goes_away") {
+        return;
+    }
+    let root = book("away-options", true);
+    let away = root.with_extension("away");
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.app.run_action(palette::Action::ManuscriptLook);
+    d.key(KeyCode::Right);
+    fs::rename(&root, &away).unwrap();
+    d.key(KeyCode::Esc);
+    assert!(matches!(d.app.overlay, Overlay::Look { .. }));
+    let closed = d.app.try_quit();
+    fs::rename(&away, &root).unwrap();
+    assert!(
+        !closed,
+        "a failed options save must be resolved before leaving"
+    );
+    d.key(KeyCode::Esc);
+    assert!(d.app.try_quit(), "{}", d.app.msg);
+}
+
+#[test]
+fn r7_reloading_an_unreadable_replacement_keeps_unsaved_words() {
+    if !shelf_home("keeping::r7_reloading_an_unreadable_replacement_keeps_unsaved_words") {
+        return;
+    }
+    let root = book("unreadable-reload", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Tab);
+    d.typed("Words about a lantern.");
+    let expected = d.app.editor.text();
+    assert!(expected.contains("Words about a lantern."));
+    let replacement = root.join("replacement");
+    fs::write(&replacement, [0xff, 0xfe]).unwrap();
+    fs::rename(replacement, &scene).unwrap();
+    d.app.reload_tree().unwrap();
+    let pending = recovery::pending(&d.app.project);
+    assert!(
+        pending
+            .iter()
+            .any(|p| p.scene == scene && p.text.contains(&expected)),
+        "{expected}"
+    );
+    assert_eq!(fs::read(scene).unwrap(), [0xff, 0xfe]);
+    assert!(d.app.try_quit(), "{}", d.app.msg);
+}
+
 /// Words a desk couldn't save before it went, as a crash leaves them.
 fn left_behind(root: &Path, scene: &Path, body: &str) {
     recovery::keep(root, scene, body).unwrap();

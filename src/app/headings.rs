@@ -35,6 +35,36 @@ pub(crate) struct BigLetters {
     places: Vec<(Rect, usize, Edges)>,
 }
 
+#[cfg(test)]
+#[test]
+fn r7_a_heading_reply_may_be_late_but_a_closed_channel_stops_waiting() {
+    let waiting = || {
+        let (ask, _requests) = std::sync::mpsc::channel();
+        let (send, answers) = std::sync::mpsc::channel();
+        let headings = BigLetters {
+            press: Some(Press::with(ask, answers)),
+            ..BigLetters::default()
+        };
+        (headings, send)
+    };
+    let (mut headings, send) = waiting();
+    headings.begin(Headings::Book);
+    assert!(headings.busy());
+    drop(send);
+    headings.begin(Headings::Book);
+    assert!(!headings.busy());
+    assert!(headings.letters.is_none());
+
+    let (mut headings, send) = waiting();
+    headings.begin(Headings::Book);
+    assert!(headings.busy());
+    send.send(Told::Letters(Letters::default())).unwrap();
+    drop(send);
+    headings.begin(Headings::Book);
+    assert!(!headings.busy());
+    assert!(headings.letters.is_some());
+}
+
 impl BigLetters {
     pub(crate) fn busy(&self) -> bool {
         self.press.is_some()
