@@ -183,7 +183,13 @@ mod tests {
         assert_eq!(fs::read(&second).unwrap(), b"The edited export.");
         assert_eq!(fs::read(&file).unwrap(), b"The new export.");
         assert_eq!(second.extension().unwrap(), "docx");
-        assert!(second.file_stem().unwrap().to_string_lossy().contains(", 2)"));
+        assert!(
+            second
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .contains(", 2)")
+        );
     }
 
     #[test]

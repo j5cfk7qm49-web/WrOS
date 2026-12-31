@@ -3948,7 +3948,8 @@ pub fn settle_compared(
                     match sync::save_guarded(&to, &after, copy_seen) {
                         Ok(SaveOutcome::Written) => out.texts.push((to.clone(), before, after)),
                         _ => {
-                            out.warning = Some("The copy was moved. Its title was left alone.".into());
+                            out.warning =
+                                Some("The copy was moved. Its title was left alone.".into());
                         }
                     }
                 }

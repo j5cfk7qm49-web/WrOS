@@ -77,9 +77,8 @@ impl Side {
 impl Block {
     /// The signs that carry their meaning by themselves.
     fn signed(line: &str) -> (Block, usize) {
-        let hashes = line.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
-            return (Block::Heading(hashes as u8), hashes + 1);
+        if let Some((level, end)) = prose::heading_sign(line) {
+            return (Block::Heading(level), end);
         }
         if line.starts_with("> ") {
             return (Block::Quote, 2);

@@ -819,7 +819,9 @@ fn r6_a_move_leaves_the_source_record_intact_at_its_limit() {
     fs::create_dir_all(root.join("manuscript")).unwrap();
     fs::write(root.join("manuscript/01.md"), "A map.").unwrap();
     fs::create_dir(root.join(".grimoire")).unwrap();
-    let text: String = (0..1872).map(|n| format!("Grimoire source 1 {n:016x}\n")).collect();
+    let text: String = (0..1872)
+        .map(|n| format!("Grimoire source 1 {n:016x}\n"))
+        .collect();
     let home = dir.path().join("shelf");
     fs::write(root.join(SOURCES), &text).unwrap();
     assert!(move_to(&root, &home).is_err());

@@ -8,11 +8,19 @@ fn r6_text_inline_typst_content_does_not_become_a_heading_or_list() {
     fn structural(node: &SyntaxNode) -> bool {
         matches!(
             node.kind(),
-            SyntaxKind::Heading | SyntaxKind::ListItem | SyntaxKind::EnumItem | SyntaxKind::TermItem
+            SyntaxKind::Heading
+                | SyntaxKind::ListItem
+                | SyntaxKind::EnumItem
+                | SyntaxKind::TermItem
         ) || node.children().any(structural)
     }
 
-    for text in ["[= Door](place)", "_= Door_", "__+ Door__", "[7. Door](place)"] {
+    for text in [
+        "[= Door](place)",
+        "_= Door_",
+        "__+ Door__",
+        "[7. Door](place)",
+    ] {
         let typst = to_typst(text);
         assert!(!structural(&typst_syntax::parse(&typst)), "{text}: {typst}");
         assert_eq!(to_working(&typst), text);

@@ -870,10 +870,7 @@ fn draw_echo(
     let inks: Vec<_> = typed
         .new
         .chars()
-        .map(|c| {
-            let c = if c == ' ' { '\u{a0}' } else { c };
-            letters.drawn.get(&(c, look))
-        })
+        .map(|c| letters.ink(c, look))
         .collect::<Option<_>>()?;
     let px = |points: f32| (points * sheets.scale).round() as i32;
     let page = sheets.pages.get(from.page as usize)?;

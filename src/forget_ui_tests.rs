@@ -111,8 +111,26 @@ fn forgetting_distinguishes_drive_versions_from_the_bin() {
     fs::write(d.app.project.root.join(".grimoire/sync.json"), "{}").unwrap();
     d.app.open_forget();
     d.draw();
-    assert!(d.shows_wrapped("Drive keeps deleted files in its bin for 30 days."));
-    assert!(d.shows_wrapped("Earlier versions can stay longer."));
+    let screen = d.screen();
+    let (left, first) = d.place("Stays:").unwrap_or_else(|| panic!("{screen}"));
+    let buf = d.term.backend().buffer();
+    let stays = (first..buf.area.height)
+        .map(|y| {
+            (left..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .take_while(|&cell| cell != "│")
+                .collect::<String>()
+        })
+        .take_while(|row| !row.trim_start().starts_with("Type "))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let stays = stays.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        stays.contains(
+            "Drive keeps deleted files in its bin for 30 days. Earlier versions can stay longer."
+        ),
+        "{screen}"
+    );
 }
 
 #[test]

@@ -527,7 +527,6 @@ mod tests {
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             fs::create_dir_all(p.join("notes")).unwrap();
-            fs::create_dir(p.join("manuscript")).unwrap();
             fs::write(p.join("notes/source.md"), "## Plan\nUnique source words.\n").unwrap();
             Self(p)
         }

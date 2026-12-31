@@ -402,7 +402,10 @@ mod tests {
                 Some("Independent words."),
                 "{parent}"
             );
-            assert!(result.is_err() && is_under_way(&root), "{parent}: {result:?}");
+            assert!(
+                result.is_err() && is_under_way(&root),
+                "{parent}: {result:?}"
+            );
             fs::remove_file(root.join(parent)).unwrap();
             fs::rename(kept, root.join(parent)).unwrap();
             drop(store);
@@ -530,8 +533,24 @@ mod tests {
             };
             bytes.windows(RARE.len()).any(|w| w == RARE.as_bytes())
         };
-        let all = below(root).into_iter().filter(has);
-        let mut all: Vec<String> = all
+        // Check every regular file in the fixture, independently of what
+        // Forget's walk thinks belongs to it.
+        let mut pending = vec![root.to_path_buf()];
+        let mut files = Vec::new();
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    pending.push(entry.path());
+                } else if kind.is_file() {
+                    files.push(entry.path());
+                }
+            }
+        }
+        let mut all: Vec<String> = files
+            .into_iter()
+            .filter(has)
             .map(|p| {
                 p.strip_prefix(root)
                     .unwrap()

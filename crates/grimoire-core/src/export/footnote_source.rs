@@ -390,7 +390,8 @@ mod tests {
     #[test]
     fn r6_text_indented_picture_examples_keep_their_paths() {
         let source = "Example:\n\n    ![Mill](pictures/mill.png)\n\n![Actual](pictures/mill.png)";
-        let expected = "Example:\n\n    ![Mill](pictures/mill.png)\n\n![Actual](../pictures/mill.png)";
+        let expected =
+            "Example:\n\n    ![Mill](pictures/mill.png)\n\n![Actual](../pictures/mill.png)";
         assert_eq!(markdown_beside_pictures(source), expected);
     }
 

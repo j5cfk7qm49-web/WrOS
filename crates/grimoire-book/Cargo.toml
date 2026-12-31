@@ -17,7 +17,5 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 similar = "3"
-typst-syntax = "=0.15.1"
-
-[dev-dependencies]
 tempfile = { workspace = true }
+typst-syntax = "=0.15.1"

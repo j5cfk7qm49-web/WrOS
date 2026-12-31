@@ -2548,13 +2548,14 @@ class Copies(unittest.TestCase):
     def test_what_an_upload_left_behind_goes_after_a_day(self):
         folder = self.there / 'projects/a/red'
         folder.mkdir(parents=True)
-        now = int(datetime.now().timestamp())
+        now = 1_800_000_000
         # By its name: on Drive a file is as old as the one that was sent.
-        new, old = (f'.part-{now - hours * 3600}-ab' for hours in (1, 30))
+        new, old = (f'.part-{now - hours * 3600}-0123456789abcdef' for hours in (1, 30))
         for name in (new, old, '.part-whatever', 'old.wros'):
             (folder / name).write_bytes(b'words')
             os.utime(folder / name, (1, 1))
-        self.assertEqual([row['name'] for row in self.service.copy_list('projects')['files']], ['a/red/old.wros'])
+        with mock.patch.object(module.time, 'time', return_value=now):
+            self.assertEqual([row['name'] for row in self.service.copy_list('projects')['files']], ['a/red/old.wros'])
         left = [f'projects/a/red/{name}' for name in (new, '.part-whatever', 'old.wros')]
         self.assertEqual(self.files(), left)
 

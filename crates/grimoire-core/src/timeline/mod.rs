@@ -139,7 +139,8 @@ pub fn forget_outside(root: &Path) -> Result<()> {
             Ok(_) => {}
         }
         if sessions::try_claims(&repo, root)? {
-            clear_claimed_repository(&repo).with_context(|| format!("clearing {}", repo.display()))?;
+            clear_claimed_repository(&repo)
+                .with_context(|| format!("clearing {}", repo.display()))?;
         }
     }
     Ok(())
@@ -568,8 +569,19 @@ mod tests {
         write(&root, SCENE, "Words from before.\n");
         enable(&root).unwrap();
         let repo = sessions::outside_dir(&root).unwrap();
-        let blocked = repo.join("objects").join("blocked");
-        fs::create_dir(&blocked).unwrap();
+        // The old recursive removal could fail either before or after it
+        // removed the owner, depending on directory order. Put the failure
+        // after the owner to exercise the case that used to lose the claim.
+        for n in 0..64 {
+            fs::create_dir(repo.join(format!("blocked-{n}"))).unwrap();
+        }
+        let blocked = fs::read_dir(&repo)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .skip_while(|entry| entry.file_name() != "grimoire-book")
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("blocked-"))
+            .expect("a directory coming after the owner")
+            .path();
         fs::write(blocked.join("words"), "Words from before.").unwrap();
         fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
         // The normal writer cannot delete an entry in a read-only directory.

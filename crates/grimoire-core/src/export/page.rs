@@ -938,7 +938,7 @@ mod tests {
     #[test]
     fn r6_text_typeset_punctuation_covers_all_its_source_across_a_style_boundary() {
         let (root, p) = book("collapsed-punctuation", &["x"]);
-        let cases = [("*a-*-b", '—', (2, 5)), ("*a.*..b", '…', (2, 6))];
+        let cases = [(r"*a-*\-b", '—', (2, 6)), ("*a.*..b", '…', (2, 6))];
         let found = cases.map(|(text, sign, _)| {
             laid(&p, 0, text, 0)
                 .pieces

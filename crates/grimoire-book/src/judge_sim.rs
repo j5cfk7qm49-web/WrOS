@@ -770,8 +770,11 @@ fn check_answer(t: &Trial, pick: Pick, s: &State, known: &mut Known, d: usize) -
         }
         let wanted = known.of(w).is_some_and(|p| !p.is_empty());
         let kept = [&mine, &theirs].iter().any(|side| {
-            side.get(w)
-                .is_some_and(|places| places.iter().any(|(id, _)| kept_after_deletion.contains(id)))
+            side.get(w).is_some_and(|places| {
+                places
+                    .iter()
+                    .any(|(id, _)| kept_after_deletion.contains(id))
+            })
         });
         if have == 0 && (wanted || kept) && pick == Pick::Both {
             faults.push(format!("missing from the draft: {w}"));
@@ -837,7 +840,10 @@ fn r6_the_simulation_rejects_losing_an_edited_chapter_to_deletion() {
             check_answer(&trial, Pick::Both, &result.state(), &mut known.clone(), 0).is_empty()
         );
         let faults = check_answer(&trial, Pick::Both, &gone.state(), &mut known.clone(), 0);
-        assert!(!faults.is_empty(), "the checker accepted the deleted chapter");
+        assert!(
+            !faults.is_empty(),
+            "the checker accepted the deleted chapter"
+        );
     }
 }
 

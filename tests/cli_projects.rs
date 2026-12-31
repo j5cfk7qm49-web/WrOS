@@ -46,10 +46,7 @@ fn suggested_commands_pass_one_absolute_path_to_the_shell() {
         }
     }
     for (args, diagnostic) in [
-        (
-            &["new", "one", "extra"][..],
-            "new takes one project folder",
-        ),
+        (&["new", "one", "extra"][..], "new takes one project folder"),
         (
             &["copy", "one", "extra"],
             "usage: grimoire copy [project folder]",

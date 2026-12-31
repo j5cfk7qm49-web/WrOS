@@ -902,7 +902,7 @@ mod tests {
         let files = ["01-24 Hours.md", copy, "01-Bo.md", "02-Cy.md", "05-Dee.md"];
         let root = book("both", &files);
         let copy = root.join("manuscript").join(copy);
-        let seen = crate::sync::Fingerprint::read(&copy);
+        let seen = crate::sync::Fingerprint::read(&root.join("manuscript/01-24 Hours.md"));
         crate::project::settle(&root, &copy, crate::project::Settle::KeepBoth, seen).unwrap();
         assert_eq!(
             shown(&root, ""),

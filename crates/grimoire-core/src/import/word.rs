@@ -967,7 +967,8 @@ impl<'a, 'i> Reader<'a, 'i> {
             Some(number) => number,
             None => String::new(),
         };
-        if !text.is_empty() {
+        let named = !text.is_empty();
+        if named {
             self.out.push(match level {
                 0 => Block::Title(text),
                 _ => Block::Heading(level, text),
@@ -975,19 +976,30 @@ impl<'a, 'i> Reader<'a, 'i> {
         } else if ruled {
             self.out.push(Block::Break);
         }
-        self.out.extend(comments.into_iter().map(Block::Para));
-        self.references(notes);
+        self.out.extend(comments.into_iter().map(|comment| {
+            if named {
+                Block::HeadingNote(comment, vec![])
+            } else {
+                Block::Para(comment)
+            }
+        }));
+        self.references(notes, named);
     }
 
     /// A heading becomes a name in the outline, so the notes on it stand
     /// under it.
-    fn references(&mut self, notes: Vec<String>) {
+    fn references(&mut self, notes: Vec<String>, heading: bool) {
         if !notes.is_empty() {
             let text = notes
                 .iter()
                 .map(|label| format!("[^{label}]"))
                 .collect::<Vec<_>>();
-            self.out.push(Block::Noted(text.join(" "), notes));
+            let text = text.join(" ");
+            self.out.push(if heading {
+                Block::HeadingNote(text, notes)
+            } else {
+                Block::Noted(text, notes)
+            });
         }
     }
 
@@ -1021,12 +1033,12 @@ impl<'a, 'i> Reader<'a, 'i> {
                 } => {
                     self.out.push(Block::Break);
                     self.out.extend(comments.into_iter().map(Block::Para));
-                    self.references(notes);
+                    self.references(notes, false);
                 }
                 read if alone => {
                     self.out.push(Block::Para(read.marked));
                     self.out.extend(read.comments.into_iter().map(Block::Para));
-                    self.references(read.notes);
+                    self.references(read.notes, false);
                 }
                 read if !read.text.is_empty() => {
                     para.push(read.text);
@@ -1256,9 +1268,11 @@ impl<'a, 'i> Reader<'a, 'i> {
         std::mem::replace(&mut self.out, out)
             .into_iter()
             .filter_map(|b| match b {
-                Block::Title(t) | Block::Heading(_, t) | Block::Para(t) | Block::Noted(t, _) => {
-                    Some(t)
-                }
+                Block::Title(t)
+                | Block::Heading(_, t)
+                | Block::Para(t)
+                | Block::Noted(t, _)
+                | Block::HeadingNote(t, _) => Some(t),
                 Block::Break => None,
             })
             .collect()

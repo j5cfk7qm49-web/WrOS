@@ -155,8 +155,7 @@ fn book_widths(letters: &Letters, said: &[Said]) -> Option<Vec<usize>> {
 
 fn ink(letters: &Letters, c: char, style: Style) -> Option<&crate::page_worker::Ink> {
     let italic = style.add_modifier.contains(Modifier::ITALIC);
-    let c = if c == ' ' { '\u{a0}' } else { c };
-    letters.drawn.get(&(c, [italic, true]))
+    letters.ink(c, [italic, true])
 }
 
 fn rgb(c: Color) -> Option<[u8; 3]> {

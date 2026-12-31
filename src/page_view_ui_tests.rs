@@ -617,7 +617,11 @@ fn the_page_recovers_when_the_reply_channel_closes() {
             "Tide Table".into(),
         )]));
         l.draw();
-        assert!(asked.try_iter().any(|ask| matches!(ask, Ask::LayOut { .. })));
+        assert!(
+            asked
+                .try_iter()
+                .any(|ask| matches!(ask, Ask::LayOut { .. }))
+        );
     }
 }
 
@@ -677,13 +681,17 @@ fn a_shorter_replacement_page_is_drawn_before_it_is_shown() {
     }
     l.d.app.editor.names = std::sync::Arc::new(std::collections::HashMap::from([(
         "tide".into(),
-            "Tide Table".into(),
+        "Tide Table".into(),
     )]));
     l.draw();
     laid(720.0);
     l.draw();
     assert!(!l.d.app.page_is_new());
-    assert!(asked.try_iter().any(|ask| matches!(ask, Ask::Draw { cuts, .. } if !cuts.is_empty())));
+    assert!(
+        asked
+            .try_iter()
+            .any(|ask| matches!(ask, Ask::Draw { cuts, .. } if !cuts.is_empty()))
+    );
 }
 
 #[test]
@@ -694,6 +702,11 @@ fn desk_fix_old_page() {
     let mut l = review_leaf();
     l.d.app.run_action(palette::Action::Page);
     l.settle();
+    let page = l
+        .pictures
+        .iter()
+        .find_map(|picture| picture.bitmap().cloned())
+        .expect("the page is visible before the edit");
     let (asks, asked) = std::sync::mpsc::channel();
     let (tell, told) = std::sync::mpsc::channel();
     l.d.app
@@ -716,7 +729,11 @@ fn desk_fix_old_page() {
     l.draw();
     l.d.app.msg.clear();
     l.draw();
-    assert!(l.pictures.iter().any(|picture| picture.bitmap().is_some()));
+    assert!(l.pictures.iter().any(|picture| {
+        picture
+            .bitmap()
+            .is_some_and(|bitmap| std::sync::Arc::ptr_eq(bitmap, &page))
+    }));
     assert!(l.d.shows("last good page"), "{}", l.d.screen());
 }
 #[test]
@@ -751,8 +768,8 @@ fn r2_app_echo_expires() {
     l.d.app
         .page_view
         .press_is(crate::page_worker::Press::with(asks, told));
-    l.d.app.editor.place(2, 8);
-    l.d.key(KeyCode::Char('n'));
+    l.d.app.editor.place(2, 7);
+    l.d.key(KeyCode::Char(' '));
     l.draw();
     assert!(l.d.app.page_view.has_echo());
     l.d.key(KeyCode::Enter);
@@ -892,6 +909,15 @@ fn r3_app_draw_retry() {
     let (asks, asked) = std::sync::mpsc::channel();
     let (_tell, told) = std::sync::mpsc::channel();
     l.d.app.page_view.press_is(Press::with(asks, told));
+    l.draw();
+    assert!(!l.d.app.page_busy());
+    assert!(l.d.app.msg.contains("page helper stopped"));
+    assert!(
+        asked
+            .try_iter()
+            .all(|ask| !matches!(ask, Ask::LayOut { .. }))
+    );
+    l.d.key(KeyCode::Char('x'));
     l.draw();
     assert!(
         asked

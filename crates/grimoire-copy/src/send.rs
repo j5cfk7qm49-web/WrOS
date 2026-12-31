@@ -111,9 +111,8 @@ impl There<'_> {
         let candidates = self.files.get(&at).into_iter().flatten();
         let sizes: BTreeSet<_> = candidates
             .filter_map(|e| {
-                (size.is_none_or(|n| n == e.size)
-                    && e.sha256.as_ref().is_none_or(|sha| sha == sum))
-                .then_some(e.size)
+                (size.is_none_or(|n| n == e.size) && e.sha256.as_ref().is_none_or(|sha| sha == sum))
+                    .then_some(e.size)
             })
             .collect();
         for size in sizes {

@@ -733,7 +733,8 @@ impl Jukebox {
             self.workers = Some(Downloads::new()?);
         }
         let workers = self.workers.as_ref().context("No download workers")?;
-        let download = Download::start(workers, Arc::clone(&self.loader), track, i, budget, paused)?;
+        let download =
+            Download::start(workers, Arc::clone(&self.loader), track, i, budget, paused)?;
         let quick = download.result.recv_timeout(QUICK);
         self.download = Some(download);
         self.arrived(quick)

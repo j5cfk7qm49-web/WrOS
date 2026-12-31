@@ -81,16 +81,8 @@ enum Block {
     Para(String),
     /// A Word paragraph and the actual references in it.
     Noted(String, Vec<String>),
-}
-
-/// A heading's references and private annotations have no prose of their own.
-fn annotation(text: &str) -> bool {
-    let text = crate::notes::strip_notes(text);
-    text.split_whitespace().all(|word| {
-        word.strip_prefix("[^")
-            .and_then(|label| label.strip_suffix(']'))
-            .is_some_and(|label| !label.is_empty() && !label.contains(['[', ']']))
-    })
+    /// References or comments attached to a Word heading.
+    HeadingNote(String, Vec<String>),
 }
 
 /// The words of the footnotes in a Word file, by label.
@@ -1020,7 +1012,7 @@ fn titles_as_chapters(blocks: &mut [Block]) {
         match b {
             Block::Heading(..) => return,
             Block::Title(_) => titles.push((i, 0)),
-            Block::Break => {}
+            Block::Break | Block::HeadingNote(..) => {}
             Block::Para(t) if heading_text(t).is_some_and(|t| is_typed_chapter(&t)) => return,
             Block::Para(t) | Block::Noted(t, _) => {
                 if let Some(last) = titles.last_mut() {
@@ -1069,7 +1061,7 @@ fn contents_as_words(blocks: &mut [Block]) {
                     head.words += count_words(t);
                 }
             }
-            Block::Break => {}
+            Block::Break | Block::HeadingNote(..) => {}
         }
     }
     // One of them has the page or the name that the other leaves out.
@@ -1276,17 +1268,18 @@ fn build(
     let named_part = |i: usize| {
         let above = |b: &Block| matches!(b, Block::Heading(l, t) if chapter_level.is_some_and(|c| *l < c) && !is_plain_chapter(t));
         above(&blocks[i])
-            && matches!(blocks[i + 1..].iter().find(|b| match b {
-                Block::Break => false,
-                Block::Noted(t, _) | Block::Para(t) => !annotation(t),
-                _ => true,
-            }),
+            && matches!(blocks[i + 1..].iter().find(|b| !matches!(b, Block::Break | Block::HeadingNote(..))),
                 Some(b @ Block::Heading(l, t)) if heads_chapter(*l, t) && !is_part(t) && !above(b))
     };
     let parts_at: Vec<bool> = (0..blocks.len())
         .map(|i| matches!(&blocks[i], Block::Heading(_, t) if is_part(t)) || named_part(i))
         .collect();
+    let mut after_part = false;
     for (b, heads_a_part) in blocks.into_iter().zip(parts_at) {
+        // A part's own notes can start its first chapter. A standalone
+        // comment or reference has a place of its own in the draft.
+        let part_notes = after_part;
+        after_part = heads_a_part || (after_part && matches!(b, Block::HeadingNote(..)));
         let heads_a_chapter = match &b {
             Block::Heading(l, t) => heads_a_part || heads_chapter(*l, t),
             _ => false,
@@ -1297,7 +1290,7 @@ fn build(
                 Block::Title(t) | Block::Heading(_, t) | Block::Para(t) => {
                     before.paragraphs.push(t);
                 }
-                Block::Noted(t, labels) => {
+                Block::Noted(t, labels) | Block::HeadingNote(t, labels) => {
                     before.paragraphs.push(t);
                     before.references.extend(labels);
                 }
@@ -1338,10 +1331,7 @@ fn build(
             Block::Heading(l, t)
                 if heads_chapter(l, &t) || chapter_level.is_some_and(|c| l < c) =>
             {
-                if chapter.is_some()
-                    || scene_title.is_some()
-                    || !body.paragraphs.iter().all(|t| annotation(t))
-                {
+                if !part_notes {
                     let text = body.take(notes, &mut written)?;
                     close_scene(&mut chapter, &mut scene_title, text);
                     close_chapter(&mut chapters, &mut chapter);
@@ -1367,7 +1357,7 @@ fn build(
                 close_scene(&mut chapter, &mut scene_title, text);
             }
             Block::Para(t) => body.paragraphs.push(t),
-            Block::Noted(t, labels) => {
+            Block::Noted(t, labels) | Block::HeadingNote(t, labels) => {
                 body.paragraphs.push(t);
                 body.references.extend(labels);
             }
@@ -2543,12 +2533,18 @@ mod tests {
         let d = word_with(
             "annotated-parts",
             &body,
-            &[("word/footnotes.xml", &footnote), ("word/comments.xml", &comment)],
+            &[
+                ("word/footnotes.xml", &footnote),
+                ("word/comments.xml", &comment),
+            ],
         );
         let parts: Vec<_> = d.shape.parts.iter().map(|p| p.title.as_deref()).collect();
         assert_eq!(parts, [Some("Summer"), Some("Winter")]);
         let chapters = chapters_of(&d);
-        assert_eq!(chapters.iter().map(|c| c.0).collect::<Vec<_>>(), ["Chapter One", "Chapter Two"]);
+        assert_eq!(
+            chapters.iter().map(|c| c.0).collect::<Vec<_>>(),
+            ["Chapter One", "Chapter Two"]
+        );
         let first = chapters[0].1.join("\n");
         for words in ["Warm light.", "A long day.", "Check season."] {
             assert!(first.contains(words), "{first}");
@@ -2578,13 +2574,19 @@ mod tests {
     fn r6_text_word_heading_nine_does_not_hide_inferred_chapters() {
         for level in [8, 9] {
             let title = wps(&format!("<w:pStyle w:val='Heading{level}'/>"), "The Lamp");
-            let body = title + &wp("Chapter One") + &wp("Light at dawn.") + &wp("Chapter Two")
+            let body = title
+                + &wp("Chapter One")
+                + &wp("Light at dawn.")
+                + &wp("Chapter Two")
                 + &wp("Rain at dusk.");
             let d = word(&format!("deep-chapter-{level}"), &body);
             assert_eq!(d.title, "The Lamp");
             assert_eq!(
                 chapters_of(&d),
-                [("Chapter One", vec!["Light at dawn."]), ("Chapter Two", vec!["Rain at dusk."])]
+                [
+                    ("Chapter One", vec!["Light at dawn."]),
+                    ("Chapter Two", vec!["Rain at dusk."])
+                ]
             );
         }
     }

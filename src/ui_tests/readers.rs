@@ -184,9 +184,7 @@ fn the_export_box_fits_a_short_terminal_and_scrolls_to_the_cursor() {
                     return false;
                 }
                 let at = marker_column + if row < ticked_rows { 6 } else { 2 };
-                let rendered: String = (at..buf.area.width)
-                    .map(|x| buf[(x, y)].symbol())
-                    .collect();
+                let rendered: String = (at..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
                 rendered.starts_with(label)
             }),
             "row {row}: {label} and its cursor are on screen"

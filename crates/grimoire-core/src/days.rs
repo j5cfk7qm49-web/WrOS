@@ -267,7 +267,10 @@ mod tests {
         std::fs::create_dir(root.join(".grimoire")).unwrap();
         std::fs::write(path(root), b"\n2026-12-01 2 2\n\n\xff\n\n").unwrap();
         record(root, day("2026-12-01", 3, 3)).unwrap();
-        assert_eq!(std::fs::read(path(root)).unwrap(), b"\n\n\xff\n\n2026-12-01 3 3\n");
+        assert_eq!(
+            std::fs::read(path(root)).unwrap(),
+            b"\n\n\xff\n\n2026-12-01 3 3\n"
+        );
     }
 
     #[test]

@@ -623,11 +623,24 @@ pub(crate) fn atx_heading(line: &str) -> Option<(u8, &str)> {
     Some((level as u8, text))
 }
 
+/// A heading's sign in the page format, including its space.
+pub(crate) fn heading_sign(line: &str) -> Option<(u8, usize)> {
+    let hashes = line.bytes().take_while(|&b| b == b'#').count();
+    ((1..=6).contains(&hashes) && line[hashes..].starts_with(' '))
+        .then_some((hashes as u8, hashes + 1))
+}
+
 /// A line that only says "here the scene ends": `#` (how a manuscript does
 /// it), `***`, `* * *`, `---`, `~`, `§`, `⁂` and the like. A few on a line are
 /// always a break; one dash alone could be the start of a list or of a line
 /// of dialogue.
 pub fn is_scene_break(line: &str) -> bool {
+    // Cutting the words of a heading leaves its sign and the space intact.
+    if line.starts_with('#')
+        && heading_sign(line).is_some_and(|(_, end)| line[end..].trim().is_empty())
+    {
+        return false;
+    }
     // Other programs write a lone `#` or `*` as `\#`, `\*`.
     let marks = || line.chars().filter(|c| !c.is_whitespace() && *c != '\\');
     let (mut count, mut hashes) = (0, 0);
@@ -715,7 +728,10 @@ mod tests {
     #[test]
     fn r6_text_wiki_links_keep_literal_surrounding_brackets() {
         let text = "[[[place|Door]]] and [[[[place]]]]";
-        assert_eq!(without_links(text, str::to_uppercase), "[Door] and [[PLACE]]");
+        assert_eq!(
+            without_links(text, str::to_uppercase),
+            "[Door] and [[PLACE]]"
+        );
     }
     use crate::dice::many;
 

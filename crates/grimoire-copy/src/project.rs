@@ -79,18 +79,19 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
         }
     }
     // The newest dated copies first, and small files before big ones.
-    out.files.extend(packs.into_iter().rev().map(|(name, members)| {
-        let what = What::Pack {
-            members,
-            limit: Some(SMALL),
-        };
-        Source {
-            name,
-            what,
-            own: None,
-            must: None,
-        }
-    }));
+    out.files
+        .extend(packs.into_iter().rev().map(|(name, members)| {
+            let what = What::Pack {
+                members,
+                limit: Some(SMALL),
+            };
+            Source {
+                name,
+                what,
+                own: None,
+                must: None,
+            }
+        }));
     loose.sort();
     out.files
         .extend(loose.into_iter().map(|(_, at, path)| Source {
@@ -400,11 +401,21 @@ mod tests {
         let store = Store::create(&root).unwrap();
         let hidden = root.join(".grimoire");
         fs::create_dir_all(hidden.join("nested")).unwrap();
-        for at in ["grow.txt", "gone.txt", "link.txt", "nested/end.txt", "keep.txt"] {
+        for at in [
+            "grow.txt",
+            "gone.txt",
+            "link.txt",
+            "nested/end.txt",
+            "keep.txt",
+        ] {
             fs::write(hidden.join(at), "Words.").unwrap();
         }
         let listed = project(&store, &stage, "2026-12-25").unwrap();
-        let pack = listed.files.iter().find(|f| f.name == "hidden.zip").unwrap();
+        let pack = listed
+            .files
+            .iter()
+            .find(|f| f.name == "hidden.zip")
+            .unwrap();
         File::options()
             .write(true)
             .open(hidden.join("grow.txt"))
@@ -431,8 +442,9 @@ mod tests {
             ]
         );
         let zip = zip::ZipArchive::new(File::open(made.path).unwrap()).unwrap();
-        assert!(zip.file_names().any(|name| name == ".grimoire/keep.txt"));
-        assert!(!zip.file_names().any(|name| lost.contains(&name)));
+        let names: Vec<_> = zip.file_names().map(|name| name.unwrap()).collect();
+        assert!(names.iter().any(|name| name == ".grimoire/keep.txt"));
+        assert!(!names.iter().any(|name| lost.contains(&name.as_ref())));
     }
 
     #[test]

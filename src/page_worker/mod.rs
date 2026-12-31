@@ -96,7 +96,13 @@ pub struct Letters {
     pub height: usize,
     /// How far the top of the pictures is above the line.
     pub above: f32,
-    pub drawn: HashMap<(char, [bool; 2]), Ink>,
+    drawn: HashMap<(char, [bool; 2]), Ink>,
+}
+
+impl Letters {
+    pub(crate) fn ink(&self, c: char, look: [bool; 2]) -> Option<&Ink> {
+        self.drawn.get(&(c, look))
+    }
 }
 
 #[derive(Debug)]
@@ -618,7 +624,12 @@ mod tests {
         };
         let letters = printer.letters("Liberation Mono", 1.0).unwrap();
         for look in [[false, false], [false, true], [true, false], [true, true]] {
-            assert!(letters.drawn.get(&(' ', look)).is_some_and(|ink| ink.width > 1));
+            assert!(
+                letters
+                    .drawn
+                    .get(&(' ', look))
+                    .is_some_and(|ink| ink.width > 1)
+            );
         }
     }
 

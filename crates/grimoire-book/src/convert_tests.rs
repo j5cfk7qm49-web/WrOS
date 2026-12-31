@@ -511,17 +511,20 @@ fn r6_conversion_leaves_recovery_that_arrives_during_the_checks() {
 #[test]
 fn r6_retry_clears_only_its_own_interrupted_copy_after_rename() {
     let interrupted = |old: &Path| {
-        assert!(
-            std::panic::catch_unwind(|| {
-                AFTER_COPY.with(|flag| flag.set(true));
-                go(old).unwrap();
-            })
-            .is_err()
+        let interrupted = std::panic::catch_unwind(|| {
+            AFTER_COPY.set(true);
+            go(old)
+        })
+        .expect_err("the conversion did not reach the interruption");
+        assert_eq!(
+            interrupted.downcast_ref::<&str>(),
+            Some(&"interrupted after copying")
         );
         let pending = list()
             .unwrap()
             .1
             .into_iter()
+            .rev()
             .find(|m| m.trying && m.old == old)
             .unwrap();
         pending.hidden.unwrap()
@@ -545,6 +548,7 @@ fn r6_retry_clears_only_its_own_interrupted_copy_after_rename() {
         }
         let second = interrupted(&replacement);
         assert_ne!(first, second);
+        assert!(first.exists());
         go(&renamed).unwrap();
         assert!(
             !first.exists(),

@@ -304,9 +304,8 @@ pub(crate) fn publish_id(
     #[cfg(target_os = "linux")]
     let _turn = reservation()?;
     bases.extend(folders_in(&on_this_computer()).into_iter().filter(|base| {
-        Record::read(base).is_some_and(|r| {
-            r.directory.as_ref() == Some(&here) && r.has_id(previous)
-        })
+        Record::read(base)
+            .is_some_and(|r| r.directory.as_ref() == Some(&here) && r.has_id(previous))
     }));
     for base in bases {
         let path = base.join(Record::FILE);

@@ -2065,13 +2065,9 @@ mod tests {
             let xhtml = format!(
                 "<html><body><ol><li>{opening}</li><li><blockquote><p>Quote</p></blockquote><p>B</p></li></ol></body></html>"
             );
-            let chapter = super::super::parse_xhtml_chapter(
-                "list.xhtml",
-                &xhtml,
-                false,
-                &Default::default(),
-            )
-            .unwrap();
+            let chapter =
+                super::super::parse_xhtml_chapter("list.xhtml", &xhtml, false, &Default::default())
+                    .unwrap();
             let second = chapter.blocks.len() - 1;
             for view in [
                 ChapterLayout::layout_chapter(&chapter, options)
