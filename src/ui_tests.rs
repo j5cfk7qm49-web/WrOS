@@ -27,6 +27,8 @@ mod pdf;
 mod pdf_capture;
 #[cfg(target_os = "linux")]
 mod pdf_review;
+mod player;
+mod player_faults;
 mod readers;
 mod sessions;
 mod welcome;

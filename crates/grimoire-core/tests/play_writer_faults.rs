@@ -1,0 +1,197 @@
+//! What the random writer found on the page (`play_writer.rs`), each in its
+//! fewest steps. Every test here fails until its fault is fixed. Then the
+//! detour round it in `writer/page.rs` can go: look for the test's name.
+#![cfg(test)]
+
+use grimoire_core::clean::Block;
+use grimoire_core::editor::Editor;
+
+/// A page as it's set when WrOS is new: the signs are out of sight.
+fn page(text: &str) -> Editor {
+    let mut e = Editor::from_scene(text);
+    e.clean = true;
+    e
+}
+
+fn write(e: &mut Editor, words: &str) {
+    for c in words.chars() {
+        e.delete_selection();
+        e.insert(c);
+    }
+}
+
+/// Select from one line and letter to another, as the page counts them.
+fn choose(e: &mut Editor, from: (usize, usize), to: (usize, usize)) {
+    let place = |e: &Editor, (y, k): (usize, usize)| (y, e.face(y).place(k));
+    let (from, to) = (place(e, from), place(e, to));
+    e.select(from, to);
+}
+
+fn go(e: &mut Editor, y: usize, k: usize) {
+    let x = e.face(y).place(k);
+    e.place(y, x);
+}
+
+/// Each line as the page shows it: what it is, and its words.
+fn shown(e: &Editor) -> Vec<(Block, String)> {
+    let line = |y| {
+        let face = e.face(y);
+        (face.block, face.letters().into_iter().collect())
+    };
+    (0..e.lines.len()).map(line).collect()
+}
+
+fn text(words: &str) -> (Block, String) {
+    (Block::Text, words.into())
+}
+
+fn heading(words: &str) -> (Block, String) {
+    (Block::Heading(1), words.into())
+}
+
+/// A paragraph begins with a year. The writer selects from the paragraph above
+/// to the middle of the year and cuts. What's left of the line begins with
+/// `1. `, that's taken for the sign of a list, and three letters are gone.
+#[test]
+fn a_cut_that_ends_inside_a_number_keeps_the_rest_of_it() {
+    let mut e = page("It rained.\n1851. The lamp went out.");
+    choose(&mut e, (0, 2), (1, 3));
+    e.delete_selection();
+    assert_eq!(shown(&e), [text("It1. The lamp went out.")]);
+}
+
+/// *Edit › Format › Large heading* on an empty line, and then the title. The
+/// page shows `# The storm`, and that's what every export prints.
+#[test]
+fn a_heading_is_made_before_its_words() {
+    let mut e = page("");
+    e.set_paragraph(None, Some(Block::Heading(1)));
+    write(&mut e, "The storm");
+    assert_eq!(shown(&e), [heading("The storm")]);
+}
+
+/// Select the words of a heading and type others, or take them out one by one
+/// first. The signs show, the new words stand before them, and it's no heading.
+#[test]
+fn a_heading_can_be_written_again() {
+    let mut e = page("# Storm");
+    choose(&mut e, (0, 0), (0, 5));
+    write(&mut e, "Rain");
+    assert_eq!(shown(&e), [heading("Rain")]);
+
+    let mut e = page("# Storm");
+    go(&mut e, 0, 5);
+    for _ in 0..5 {
+        e.backspace();
+    }
+    write(&mut e, "Rain");
+    assert_eq!(shown(&e), [heading("Rain")]);
+}
+
+/// Select from a paragraph to the end of the heading below it, and delete.
+/// `# ` is left standing in the paragraph.
+#[test]
+fn what_is_cut_leaves_no_signs_behind() {
+    let mut e = page("It rained.\n# Storm\nIt stopped.");
+    choose(&mut e, (0, 2), (1, 5));
+    e.delete_selection();
+    assert_eq!(shown(&e), [text("It"), text("It stopped.")]);
+}
+
+/// Copy the first word of a heading, an item or a quotation, and paste it in
+/// the middle of a sentence. Its sign comes along and stands there as words.
+#[test]
+fn a_word_from_a_heading_is_pasted_as_a_word() {
+    for line in ["# Storm warning", "1. Storm warning", "> Storm warning"] {
+        let mut e = page(&format!("{line}\nThe  came."));
+        choose(&mut e, (0, 0), (0, 5));
+        let clip = e.selected_text().unwrap();
+        go(&mut e, 1, 4);
+        e.insert_str(&clip);
+        assert_eq!(shown(&e)[1], text("The Storm came."), "{line}");
+    }
+}
+
+/// Cut a heading or a quotation and paste it on an empty line. With another
+/// line in the same cut it stays what it was. Alone, it's words with a sign.
+#[test]
+fn a_heading_that_is_pasted_alone_is_one() {
+    let mut e = page("# Storm\nIt rained.\n");
+    choose(&mut e, (0, 0), (0, 5));
+    let clip = e.selected_text().unwrap();
+    go(&mut e, 2, 0);
+    e.insert_str(&clip);
+    assert_eq!(shown(&e)[2], heading("Storm"));
+
+    let mut e = page("> Storm\nIt rained.\n");
+    choose(&mut e, (0, 0), (0, 5));
+    let clip = e.selected_text().unwrap();
+    go(&mut e, 2, 0);
+    e.insert_str(&clip);
+    assert_eq!(shown(&e)[2], (Block::Quote, "Storm".into()));
+}
+
+/// `Ctrl-Shift-↓` selects a paragraph up to the first letter of the next one.
+/// If that's a heading or an item, its sign is copied too, and the paragraph
+/// that stands after the place it's pasted at gets it.
+#[test]
+fn what_is_copied_stops_before_the_next_heading() {
+    for sign in ["# ", "1. ", "> ", "{.center} "] {
+        let mut e = page(&format!("It rained.\n{sign}Storm\nIt stopped."));
+        e.extend_from_here();
+        e.paragraph_down();
+        let clip = e.selected_text().unwrap();
+        go(&mut e, 2, 0);
+        e.insert_str(&clip);
+        assert_eq!(shown(&e)[2..], [text("It rained."), text("It stopped.")]);
+    }
+}
+
+/// `Enter` after an item makes the next one. With an empty line under it,
+/// `Backspace` on that line, or `Delete` on the item, makes it the word `2. `.
+#[test]
+fn an_empty_item_stays_one() {
+    let mut e = page("1. one\n2. \n");
+    go(&mut e, 2, 0);
+    e.backspace();
+    assert_eq!(shown(&e)[1], (Block::Number(2), String::new()));
+
+    let mut e = page("1. one\n2. \n");
+    go(&mut e, 1, 0);
+    e.delete();
+    assert_eq!(shown(&e)[1], (Block::Number(2), String::new()));
+}
+
+/// `Shift-Enter` at the end of a scene break shows a backslash after it.
+#[test]
+fn a_scene_break_shows_no_backslash() {
+    let mut e = page("***");
+    go(&mut e, 0, 3);
+    e.line_break();
+    assert!(!shown(&e)[0].1.contains('\\'), "{:?}", shown(&e));
+}
+
+/// Two lines are joined, and what they make looks like an item, so its number
+/// is protected with a backslash. The cursor is left between the backslash and
+/// the dot. `Enter` there makes a line break in the paragraph, not a paragraph.
+#[test]
+fn enter_after_a_protected_number_parts_the_paragraph() {
+    let mut e = page("1\n. one");
+    go(&mut e, 1, 0);
+    e.backspace();
+    assert_eq!(shown(&e), [text("1. one")]);
+    e.newline();
+    assert_eq!(shown(&e), [text("1"), text(". one")]);
+    assert_eq!(e.text(), "1\n. one");
+}
+
+/// A backslash that's typed isn't on the page. It goes to the end of the line,
+/// where it says that the paragraph goes on, so the next one is joined to it.
+#[test]
+fn a_backslash_that_is_typed_stays() {
+    let mut e = page("\nThe lamp went out.");
+    write(&mut e, "either\\or");
+    let one = shown(&e);
+    assert!(!e.face(0).goes_on, "{:?}", e.text());
+    assert_eq!(one[0], text("either\\or"));
+}
