@@ -367,6 +367,27 @@ fn ebook_details_are_saved_and_a_cover_from_elsewhere_comes_along() {
     fs::remove_dir_all(&away).unwrap();
 }
 
+#[test]
+fn r7c_retry_an_external_cover() {
+    if !shelf_home("readers::r7c_retry_an_external_cover") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("lake.jpg");
+    let mut d = export_desk("retry-cover", "Words.");
+    d.app.open_ebook(None);
+    d.key(KeyCode::Down);
+    fill(&mut d, &image.to_string_lossy());
+    d.key(KeyCode::Esc);
+    assert_eq!(d.app.project.meta.ebook.cover, image.to_string_lossy());
+    fs::write(&image, JPEG).unwrap();
+    d.app.open_ebook(None);
+    d.key(KeyCode::Esc);
+    let cover = std::path::Path::new(&d.app.project.meta.ebook.cover);
+    assert!(cover.is_relative());
+    assert_eq!(fs::read(d.root.join(cover)).unwrap(), JPEG);
+}
+
 /// A cover that isn't there is said, and what was typed isn't lost.
 #[test]
 fn a_cover_that_isnt_there_is_said() {
