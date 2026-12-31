@@ -1094,6 +1094,26 @@ mod tests {
     }
 
     #[test]
+    fn a_repeated_merge_at_another_time_reuses_the_unchanged_copy() {
+        let f = Fixture::new("repeat-merge");
+        let source = f.book("Source");
+        let local = f.book("Book");
+        put(&source, "manuscript/Scene.md", "At the harbour.");
+        put(&local, "manuscript/Scene.md", "At the inn.");
+        let merge = |at| merge_into(&source, &local, "Laptop", at, &AtomicBool::new(false)).unwrap();
+        let first = merge(when());
+        let later = when() + chrono::Duration::minutes(1);
+        assert_eq!(first.conflicts.len(), 1);
+        assert!(merge(later).conflicts.is_empty());
+        put(&local, first.conflicts[0].to_str().unwrap(), "At dawn.");
+        let second = merge(later);
+        assert_eq!(second.conflicts.len(), 1);
+        assert_eq!(fs::read(local.join(&first.conflicts[0])).unwrap(), b"At dawn.");
+        assert_eq!(fs::read(local.join(&second.conflicts[0])).unwrap(), b"At the harbour.");
+        assert!(merge(later).conflicts.is_empty());
+    }
+
+    #[test]
     fn a_cancelled_merge_changes_neither_book() {
         let f = Fixture::new("merge-cancel");
         let source = f.book("Source");
