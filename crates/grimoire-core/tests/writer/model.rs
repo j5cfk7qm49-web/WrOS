@@ -437,16 +437,6 @@ pub fn signs_alone(letters: &[Letter]) -> bool {
     words.trim() != "" && all_signs(&words.replace('\\', ""))
 }
 
-impl Edit {
-    /// Would it leave a heading without words?
-    pub fn hollow(&self) -> bool {
-        let blank = |p: &Para| p.letters.iter().all(|l| l.c.is_whitespace());
-        let rows = self.text.iter().zip(&self.touch);
-        rows.filter(|(_, t)| **t != Touch::No)
-            .any(|(p, _)| matches!(p.block, Block::Heading(_)) && blank(p))
-    }
-}
-
 /// A place between two letters: the line, and how many letters before it.
 pub type Place = (usize, usize);
 

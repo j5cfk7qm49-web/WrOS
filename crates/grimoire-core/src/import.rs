@@ -1925,8 +1925,6 @@ mod tests {
             "draft.docx",
             &z.finish().unwrap().into_inner(),
         );
-        // A chapter is named by its folder, which can't hold a colon or a question mark
-        // everywhere. The draft itself still has them.
         let titles = |d: &Draft| -> Vec<String> {
             d.shape.parts[0]
                 .chapters
@@ -1934,16 +1932,15 @@ mod tests {
                 .map(|c| c.title.clone())
                 .collect()
         };
-        let folders = ["Chapter 1 The Wall", "Chapter 2 Who Is There"];
         assert_eq!(titles(&word), headings);
-        assert_eq!(outline_of(&word, "heading-marks-word"), folders);
+        assert_eq!(outline_of(&word, "heading-marks-word"), headings);
         let markdown: String = headings
             .iter()
             .map(|h| format!("# {h}\n\nWords.\n\n"))
             .collect();
         let markdown = read_bytes("heading-marks", "draft.md", markdown.as_bytes());
         assert_eq!(titles(&markdown), headings);
-        assert_eq!(outline_of(&markdown, "heading-marks-md"), folders);
+        assert_eq!(outline_of(&markdown, "heading-marks-md"), headings);
     }
 
     #[test]
@@ -2207,7 +2204,7 @@ mod tests {
             ]
         );
         let kept = outline_of(&d, "empty-parts");
-        assert!(kept.iter().any(|t| t == "Part Three The Sea"), "{kept:?}");
+        assert!(kept.iter().any(|t| t == "Part Three: The Sea"), "{kept:?}");
     }
 
     #[test]

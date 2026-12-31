@@ -600,6 +600,9 @@ def main():
     args.watch = Path(args.dir) / args.work / "watch"
     if args.report:
         return report(Path(args.out) / args.work / "results.jsonl")
+    if shutil.which("cc") is None:
+        print("Skipping the interrupted-write tests because there is no C compiler.")
+        return
     # /dev/shm/stop-anywhere/save/slot0/laptop
     args.deep = len((Path(args.dir) / args.work / "slot0" / "laptop").parts)
     args.watch.parent.mkdir(parents=True, exist_ok=True)

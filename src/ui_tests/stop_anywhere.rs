@@ -865,13 +865,26 @@ struct Laptop {
 }
 
 impl Laptop {
-    fn new(work: &'static str) -> Self {
+    fn new(work: &'static str) -> Option<Self> {
         let dir = tempfile::tempdir().unwrap();
         let new = Self {
             dir,
             work,
             disk_like: "",
         };
+        let code = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stop-anywhere/watch.c");
+        match std::process::Command::new("cc")
+            .arg("-o")
+            .arg(new.at("watch"))
+            .arg(code)
+            .status()
+        {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("Skipping the interrupted-write test because there is no C compiler.");
+                return None;
+            }
+            done => assert!(done.expect("starting the C compiler").success()),
+        }
         fs::create_dir_all(new.at("laptop/tmp")).unwrap();
         assert!(
             new.start("setup")
@@ -880,7 +893,7 @@ impl Laptop {
                 .status
                 .success()
         );
-        new
+        Some(new)
     }
 
     fn at(&self, path: &str) -> PathBuf {
@@ -924,19 +937,14 @@ impl Laptop {
     /// `("rename /state.toml", 1)`. Whether it came to that call.
     fn work(&self, stop: Option<(&str, u32)>) -> bool {
         let watch = self.at("watch");
-        if !watch.exists() {
-            let code = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/stop-anywhere/watch.c");
-            let cc = std::process::Command::new("cc")
-                .arg("-o")
-                .arg(&watch)
-                .arg(code)
-                .status();
-            assert!(cc.expect("a C compiler").success());
-        }
         let _ = fs::remove_dir_all(self.at("gate"));
         fs::create_dir(self.at("gate")).unwrap();
-        let work = self.start("work");
+        let mut work = self.start("work");
         while !self.at("gate/ready").exists() {
+            assert!(
+                work.try_wait().unwrap().is_none(),
+                "The test exited before reaching its start gate."
+            );
             std::thread::sleep(Duration::from_millis(1));
         }
         let mut seen = std::process::Command::new(watch);
@@ -972,7 +980,7 @@ impl Laptop {
 /// else.
 #[test]
 fn a_save_that_stops_halfway_keeps_the_scene_and_the_word_that_was_saved() {
-    let l = Laptop::new("save");
+    let Some(l) = Laptop::new("save") else { return };
     // The second save of *Lamp*, right before its new words get its name.
     assert!(l.work(Some(("rename 01-Harbour/02-Lamp.md", 2))));
     let scenes = l.look()["folders"]["Documents/The Lamp"]["scenes"].clone();
@@ -993,7 +1001,7 @@ fn a_save_that_stops_halfway_keeps_the_scene_and_the_word_that_was_saved() {
 /// folder has moved, but WrOS hasn't noted yet where to.
 #[test]
 fn a_project_that_moved_right_before_the_power_went_opens_again() {
-    let l = Laptop::new("home");
+    let Some(l) = Laptop::new("home") else { return };
     assert_eq!(l.look()["open"]["root"], "home/Writing/The Lamp");
     assert!(l.work(Some(("rename /state.toml", 1))));
     let look = l.look();
@@ -1005,7 +1013,9 @@ fn a_project_that_moved_right_before_the_power_went_opens_again() {
 /// there, but before WrOS says so, and the writer merges once more.
 #[test]
 fn a_merge_that_is_done_again_adds_the_same_scene_once() {
-    let l = Laptop::new("import-merge");
+    let Some(l) = Laptop::new("import-merge") else {
+        return;
+    };
     assert!(l.work(Some(("unlink .wros-import-", 1))));
     assert!(!l.work(None));
     let look = l.look();
@@ -1023,7 +1033,9 @@ fn a_merge_that_is_done_again_adds_the_same_scene_once() {
 /// between the two moves: the old one is aside, the new one isn't there yet.
 #[test]
 fn a_replaced_project_is_there_whenever_the_power_goes() {
-    let l = Laptop::new("import-replace");
+    let Some(l) = Laptop::new("import-replace") else {
+        return;
+    };
     assert!(l.work(Some(("rename .wros-import-", 2))));
     let look = l.look();
     let there: Vec<_> = look["folders"].as_object().unwrap().keys().collect();
@@ -1037,7 +1049,9 @@ fn a_replaced_project_is_there_whenever_the_power_goes() {
 /// is pulled out in the middle of it.
 #[test]
 fn a_save_that_stops_on_a_usb_stick_leaves_the_scene_in_its_chapter() {
-    let mut l = Laptop::new("save");
+    let Some(mut l) = Laptop::new("save") else {
+        return;
+    };
     l.disk_like = "exfat";
     // The old words are aside, the new ones don't have their name yet.
     assert!(l.work(Some(("renameat2 01-Harbour/.~lock.02-Lamp.md", 2))));
@@ -1050,7 +1064,9 @@ fn a_save_that_stops_on_a_usb_stick_leaves_the_scene_in_its_chapter() {
 /// An export over an older one, on the same kind of stick.
 #[test]
 fn an_older_export_is_there_until_the_new_one_is() {
-    let mut l = Laptop::new("export");
+    let Some(mut l) = Laptop::new("export") else {
+        return;
+    };
     l.disk_like = "exfat";
     let old = l.at("laptop/home/Documents/The Lamp/exports/the-lamp.epub");
     assert!(old.is_file());
@@ -1065,7 +1081,9 @@ fn an_older_export_is_there_until_the_new_one_is() {
 /// for the scene.
 #[test]
 fn a_scene_whose_move_stops_on_a_network_drive_keeps_its_words() {
-    let mut l = Laptop::new("move");
+    let Some(mut l) = Laptop::new("move") else {
+        return;
+    };
     l.disk_like = "plain";
     assert!(l.work(Some(("write .grimoire-moving-0", 1))));
     let look = l.look();
@@ -1087,7 +1105,9 @@ fn a_scene_whose_move_stops_on_a_network_drive_keeps_its_words() {
 /// The same drive, and a scene that is saved.
 #[test]
 fn a_scene_whose_save_stops_on_a_network_drive_keeps_its_words() {
-    let mut l = Laptop::new("save");
+    let Some(mut l) = Laptop::new("save") else {
+        return;
+    };
     l.disk_like = "plain";
     // The second time that this scene is saved.
     assert!(l.work(Some(("write 01-Harbour/02-Lamp.md", 2))));
@@ -1101,10 +1121,12 @@ fn a_scene_whose_save_stops_on_a_network_drive_keeps_its_words() {
         .expect("the scene");
     let text = lamp["text"].as_str().unwrap();
     assert!(
-        text.contains("first921 lamp201"),
+        text.starts_with("first921 lamp201 went out202.")
+            || text.starts_with("first921 second922 lamp201 went out202."),
         "{text:?}, {}",
         look["open"]["msg"]
     );
+    assert!(text.contains("*nobody203* saw204 it."), "{text:?}");
 }
 
 /// *Bring back* the notes from Google Drive, and the power goes right after the
@@ -1112,7 +1134,9 @@ fn a_scene_whose_save_stops_on_a_network_drive_keeps_its_words() {
 /// the places in them don't.
 #[test]
 fn notes_that_come_back_bring_the_places_in_the_books_whenever_the_power_goes() {
-    let l = Laptop::new("notes-back");
+    let Some(l) = Laptop::new("notes-back") else {
+        return;
+    };
     assert!(l.work(Some(("linkat reader/a.json", 1))));
     let look = l.look();
     let words = |name: &str| look["folders"][name]["notes"].to_string();

@@ -1329,7 +1329,11 @@ mod tests {
         let mut out = BTreeMap::new();
         everything(root, &mut out);
         // Grimoire's own folder, and the lock a move holds.
-        out.retain(|p, _| !p.ends_with(".grimoire") && !p.ends_with("outline.lock"));
+        out.retain(|p, _| {
+            !p.ends_with(".grimoire")
+                && !p.ends_with("outline.lock")
+                && !p.ends_with(titles::FOLDER_TITLE_FILE)
+        });
         out
     }
 
@@ -1722,7 +1726,10 @@ mod tests {
                         assert_eq!(outline(&ms), rest, "{at}: deleted");
                         if d.often(70) {
                             for (path, to) in gone.iter().zip(&went) {
-                                assert_eq!(&restore(&root, to).unwrap(), path, "{at}");
+                                let mark = mark_of(to);
+                                let back = restore(&root, to).unwrap();
+                                assert_eq!(back.parent(), path.parent(), "{at}");
+                                assert_eq!(mark_of(&back), mark, "{at}");
                             }
                             assert_eq!(outline(&ms), shown, "{at}: restored");
                             assert_eq!(versions(&root), copies, "{at}: the versions");

@@ -4976,7 +4976,10 @@ mod tests {
         let back = restore(&root, &went).unwrap();
         assert_eq!(back, ch.join("02-Scene-Two-2.md"));
         assert_eq!(fs::read_to_string(&back).unwrap(), "words");
-        assert_eq!(fs::read_to_string(&scene).unwrap(), "newer");
+        let neighbours = crate::moving::tree_entries(&ch);
+        assert_eq!(neighbours.len(), 2);
+        assert_eq!(&neighbours[0], &back);
+        assert_eq!(fs::read_to_string(&neighbours[1]).unwrap(), "newer");
         assert!(
             trashed_from(&root, &went).is_none(),
             "the record goes with it"

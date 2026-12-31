@@ -14,7 +14,6 @@ use crate::app::HistoryItem;
 use crate::app::page::Format;
 use crate::palette::Action;
 use grimoire_core::clean::{Block, Side};
-use grimoire_core::documents::Pane;
 use grimoire_core::editor::Editor;
 use grimoire_core::project::{Area, Kind};
 use grimoire_core::search;
@@ -65,8 +64,6 @@ struct Book {
     /// What the outline can undo: before and after.
     undo: Vec<Change>,
     redo: Vec<Change>,
-    /// Put back in the Trash by Undo.
-    adrift: HashSet<usize>,
     /// The folders that something in the Trash was in, from the inside out.
     homes: BTreeMap<usize, Vec<(Row, PathBuf)>>,
     ids: usize,
@@ -602,18 +599,12 @@ impl Player<'_> {
             let mut skip = false;
             for row in self.book.shape.book.iter().filter(|r| r.scene) {
                 let text = &self.book.leaves[&row.id].scene.now;
-                // One that's half in bold isn't found
-                // (`the_search_finds_what_the_page_shows`).
-                let halves =
-                    |p: &writer::model::Para| writer::model::half(p) && p.words().contains(&word);
                 // Nor is it said what a comment in a comment is.
                 let raw = self.book.leaves[&row.id].scene.raw();
                 let nested =
                     raw.contains(&word) && raw.lines().any(|l| l.matches("%%").count() > 2);
-                // It has rules of its own for a word beside an apostrophe, and
-                // one right after a sign like ❤️ isn't found
-                // (`the_search_finds_a_word_after_a_sign`).
-                let beside = |c: char| "’'".contains(c) || detour() && c == '\u{fe0f}';
+                // Apostrophes follow Find's contraction and possessive rules.
+                let beside = |c: char| "’'".contains(c);
                 let odd = text.iter().any(|p| {
                     let words = p.words();
                     let mut at = words.match_indices(&word);
@@ -621,7 +612,7 @@ impl Player<'_> {
                         words[..i].ends_with(beside) || words[i + word.len()..].starts_with(beside)
                     })
                 });
-                if detour() && text.iter().any(halves) || nested || odd {
+                if nested || odd {
                     skip = true;
                     break;
                 }
@@ -769,29 +760,7 @@ impl Player<'_> {
         })
     }
 
-    /// Scenes with the same name in both panes: one that gets the other's file
-    /// name stops the saving
-    /// (`a_scene_that_is_moved_beside_an_open_one_is_still_saved`).
-    fn twins(&self) -> bool {
-        let app = &self.desk.app;
-        let name = |pane| Some(app.project.nodes.get(app.view_open(pane)?)?.title.clone());
-        let one = name(Pane::Primary);
-        one.is_some() && one == name(Pane::Secondary)
-    }
-
     fn one(&mut self, step: Step, dice: &mut Dice) -> Done {
-        let moves = matches!(
-            step,
-            Step::Move
-                | Step::Trash
-                | Step::Restore
-                | Step::Rename
-                | Step::TreeUndo
-                | Step::TreeRedo
-        );
-        if detour() && moves && self.twins() {
-            return Ok(());
-        }
         match step {
             Step::Page(act) => {
                 let Some(id) = self.at_the_page(dice)? else {
@@ -800,13 +769,6 @@ impl Player<'_> {
                 let raw = self.book.leaves[&id].scene.raw();
                 let fresh = (self.replaced.as_ref())
                     .is_some_and(|all| all.get(&id).map(String::as_str) == Some(raw));
-                // The next Ctrl-Z puts the new word back
-                // (`undoing_on_after_a_replacement_never_brings_it_back`).
-                let taken_back = matches!(self.book.redo.last(), Some(Change::Words(_)));
-                let undoes = matches!(act, Act::Undo | Act::UndoAll);
-                if detour() && fresh && undoes && taken_back {
-                    return Ok(());
-                }
                 match act {
                     Act::Undo | Act::Redo | Act::UndoAll if fresh => {
                         self.tree_undo(!matches!(act, Act::Redo), false)
@@ -855,18 +817,6 @@ impl Player<'_> {
                 };
                 let before = self.book.shape.clone();
                 let row = before.book[i].clone();
-                // Two that have the same number stand by their names
-                // (`a_new_name_moves_nothing`).
-                let number = |id: usize| {
-                    let path = &self.book.paths[&id];
-                    let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    let digits: String = name.chars().take_while(char::is_ascii_digit).collect();
-                    (path.parent().map(Path::to_path_buf), digits)
-                };
-                let same = |r: &&Row| r.id != row.id && number(r.id) == number(row.id);
-                if detour() && before.book.iter().any(|r| same(&r)) {
-                    return Ok(());
-                }
                 let title = self.a_title(row.scene, dice);
                 let said = format!("renames {} to {title}", row.title);
                 self.round.did("renames", said);
@@ -1153,11 +1103,6 @@ impl Player<'_> {
         if self.twin(&row, &before.trash) {
             return Ok(());
         }
-        // Where it was is forgotten when it's put back by Undo
-        // (`a_scene_that_is_brought_back_twice_is_in_its_chapter`).
-        if detour() && self.book.adrift.contains(&row.id) {
-            return Ok(());
-        }
         // A folder gets a number after its name when that is taken.
         let taken = |r: &Row| !r.scene && !row.scene && r.title == row.title;
         if before.book.iter().any(taken) {
@@ -1179,20 +1124,6 @@ impl Player<'_> {
                 .cloned()
                 .unwrap_or_default(),
         );
-        // A chapter that was moved or got another name isn't found, and one is
-        // made again (`a_scene_comes_back_to_its_chapter_wherever_that_is`).
-        let moved = homes.iter().any(|(r, path)| {
-            let now = self
-                .book
-                .paths
-                .get(&r.id)
-                .filter(|_| before.book.contains(r));
-            let there = before.book.iter().any(|b| b.id == r.id);
-            there && now != Some(path)
-        });
-        if detour() && moved {
-            return Ok(());
-        }
         let said = format!("brings back {}", row.title);
         self.round.did("brings back from the Trash", said);
         self.pick(row.id)?;
@@ -1245,9 +1176,6 @@ impl Player<'_> {
         }
         self.desk.key(KeyCode::Char('y'));
         self.book.was_in(&before.book, i);
-        for r in &before.book[whole(&before.book, i)] {
-            self.book.adrift.remove(&r.id);
-        }
         let mut after = before.clone();
         let gone = pulled_out(&mut after.book, i);
         after.trash.extend(gone);
@@ -1299,9 +1227,6 @@ impl Player<'_> {
                         i = all.end;
                     }
                 }
-                let gone = to.trash.iter().map(|r| r.id);
-                let back_there = gone.filter(|id| now.book.iter().any(|r| r.id == *id));
-                self.book.adrift.extend(back_there);
                 self.settle_tree(to)?;
             }
             Change::Made => {}
@@ -1409,12 +1334,6 @@ impl Player<'_> {
             return Ok(());
         };
         let was = self.book.leaves[&id].scene.now.clone();
-        // So does an empty quotation (`an_empty_line_in_a_poem_stays_one`).
-        let hollow =
-            |p: &writer::model::Para| p.block == Block::Quote && p.words().trim().is_empty();
-        if detour() && was.iter().any(hollow) {
-            return Ok(());
-        }
         self.desk.run(Action::Source);
         if self.desk.app.overlay != Overlay::Source {
             return fault("the source doesn't open", self.desk.screen());
@@ -1440,9 +1359,6 @@ impl Player<'_> {
                 }
                 want.push(writer::model::Para::plain(&words));
             }
-            // A line that begins with a number becomes a piece of Typst
-            // (`words_typed_before_a_date_in_source_stay_words`).
-            2 if detour() && was[0].words().starts_with(|c: char| c.is_ascii_digit()) => {}
             2 if text(&was[0])
                 && was[0].letters[0].c.is_alphanumeric()
                 && was[0].side == Side::Left =>
@@ -1588,10 +1504,6 @@ impl Player<'_> {
             let mut now = leaf.scene.now.clone();
             let mut found = false;
             for p in &mut now {
-                let after_a_sign = p.words().contains(&format!("\u{fe0f}{old}"));
-                if (writer::model::half(p) || after_a_sign) && p.words().contains(&old) {
-                    return Ok(());
-                }
                 if places(p, &old).is_empty() {
                     continue;
                 }
@@ -1824,7 +1736,6 @@ fn first_look(root: &Path) -> Book {
         undo: Vec::new(),
         redo: Vec::new(),
         homes: BTreeMap::new(),
-        adrift: HashSet::new(),
         ids: 0,
     };
     for there in real(&p, Area::Manuscript) {

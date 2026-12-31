@@ -520,17 +520,13 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
         import::make_book(&new, &draft).unwrap();
         let p = Project::load(&new).unwrap();
         let mut there = draft.before.clone();
-        // `a_line_in_the_middle_comes_back_without_signs`.
-        let sides = ["<div align=\"center\">", "<div align=\"right\">", "</div>"].map(bare);
         let mut below = Vec::new();
         let back = rows(&p);
         for (_, scene, title, body) in &back {
             let _ = writeln!(there, "\n{title}");
             if *scene {
                 let page = read_afresh(body.trim_matches('\n'));
-                let mut words = prose(&page, true).0;
-                words.retain(|w| !(detour() && sides.contains(w)));
-                there += &words.join("\n");
+                there += &prose(&page, true).0.join("\n");
                 below.extend(prose(&page, true).1);
             }
         }

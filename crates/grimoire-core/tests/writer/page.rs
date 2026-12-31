@@ -317,17 +317,6 @@ impl<H: Hands> Page<'_, H> {
         let last = self.scene.now.len() - 1;
         let end = (last, self.scene.now[last].letters.len());
         let all = a == (0, 0) && b == end;
-        // A heading that loses its words shows its signs, and what's typed next
-        // stands before them (`a_heading_can_be_written_again`).
-        let heading = |y: usize| matches!(self.scene.now[y].block, Block::Heading(_));
-        let mut after = self.edit(a);
-        after.cut(a, b);
-        let rest = &self.scene.now[b.0].letters[b.1..];
-        let blank = rest.iter().all(|l| l.c.is_whitespace());
-        let left_over = b.0 > a.0 && blank && heading(b.0);
-        let before = &self.scene.now[a.0].letters[..a.1];
-        let hanging = !before.is_empty() && before.iter().all(|l| l.c.is_whitespace());
-        let left_over = left_over || b.0 > a.0 && hanging && heading(a.0);
         let (first, last) = (&self.scene.now[a.0].letters, &self.scene.now[b.0].letters);
         let middle = &first[a.1..if a.0 == b.0 { b.1 } else { first.len() }];
         let pieces = [
@@ -338,7 +327,7 @@ impl<H: Hands> Page<'_, H> {
             middle,
         ];
         let signs = pieces.into_iter().any(signs_alone);
-        if detour() && (after.hollow() || left_over || signs) {
+        if detour() && signs {
             return Ok(None);
         }
         if all {
@@ -457,18 +446,8 @@ impl<H: Hands> Page<'_, H> {
                 };
                 self.go(at, dice)?;
                 let mut want = self.edit(at);
-                // It shows its backslash (`a_scene_break_shows_no_backslash`).
                 let (one, two) = self.scene.now[at.0].letters.split_at(at.1);
                 if detour() && (signs_alone(one) || signs_alone(two)) {
-                    return Ok(());
-                }
-                let mut after = want.clone();
-                if act.is_enter() {
-                    after.newline();
-                } else {
-                    after.line_break();
-                }
-                if detour() && after.hollow() {
                     return Ok(());
                 }
                 if act.is_enter() {
@@ -505,9 +484,6 @@ impl<H: Hands> Page<'_, H> {
                     } else {
                         want.delete()
                     };
-                    if detour() && want.hollow() {
-                        return Ok(());
-                    }
                     self.hands.press(key);
                     if !gone {
                         // It's only selected now.
@@ -541,9 +517,6 @@ impl<H: Hands> Page<'_, H> {
                 let (a, b) = if back { (to, at) } else { (at, to) };
                 if a != b {
                     want.cut(a, b);
-                }
-                if detour() && want.hollow() {
-                    return Ok(());
                 }
                 let what = if back {
                     "deletes the word before"
@@ -668,9 +641,6 @@ impl<H: Hands> Page<'_, H> {
                 }
                 let mut want = self.edit((a, 0));
                 want.format(a, b, side, block);
-                if detour() && want.hollow() {
-                    return Ok(());
-                }
                 self.round
                     .did(what, format!("{what} for {said} {a} to {b}"));
                 self.hands.press(Press::Format(side, block));

@@ -400,7 +400,7 @@ mod tests {
                 }
                 if e.path().is_dir() {
                     dirs.push(e.path());
-                } else {
+                } else if e.file_name() != crate::titles::FOLDER_TITLE_FILE {
                     out.insert(e.path(), fs::read(e.path()).unwrap());
                 }
             }
@@ -678,6 +678,7 @@ mod tests {
                         .map(|e| e.unwrap().path()),
                 );
                 let path = d.pick(&can).clone();
+                let previous_title = path.is_dir().then(|| crate::titles::of_folder(&path));
                 // Its own title once more, another one's, or one that nothing
                 // else has.
                 let new = if d.often(10) {
@@ -697,6 +698,9 @@ mod tests {
                     continue;
                 };
                 let after = files(&root);
+                if previous_title.is_some() && crate::titles::is_manuscript_folder(&done.to) {
+                    assert_eq!(crate::titles::of_folder(&done.to), front::one_line(&new));
+                }
                 let is = notes(&root);
                 // The conflict copies come along.
                 let mut moved = vec![(done.from.clone(), done.to.clone())];
@@ -767,6 +771,9 @@ mod tests {
                 if d.often(70) {
                     let say = format!("{seed}/{turn}: {} \"{new}\"", path.display());
                     let back = rename_back(&done, &|w| w == "Low").unwrap();
+                    if let Some(previous) = &previous_title {
+                        assert_eq!(crate::titles::of_folder(&back.to), *previous);
+                    }
                     same(&files(&root), &before, &format!("undo {say}"));
                     if d.often(60) {
                         rename_back(&back, &|w| w == "Low").unwrap();
