@@ -1522,3 +1522,47 @@ fn r5_recovery_refuses_a_parent_swapped_for_a_link() {
     assert!(writing.is_file());
     assert_eq!(fs::read(alternate).unwrap(), stopped);
 }
+
+#[test]
+fn r7_chapter_changes_stop_merge_save_and_publication() {
+    for remove in [false, true] {
+        for save in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let empty = root.join("manuscript/01-Part/03-Dawn");
+            if remove {
+                fs::create_dir(&empty).unwrap();
+            }
+            let mut store = Store::create(&root).unwrap();
+            let far = from_far(&store, dir.path());
+            accept(&mut store, &far);
+            if remove {
+                fs::remove_dir(&empty).unwrap();
+            } else {
+                fs::create_dir(&empty).unwrap();
+            }
+            let result = if save {
+                store.save()
+            } else {
+                store.write_out(guarded).map(drop)
+            };
+            assert!(result.is_err());
+            assert_eq!(empty.exists(), !remove);
+            assert!(!book_file(&root, WRITING).exists());
+        }
+    }
+}
+
+#[test]
+fn r7_editing_a_copy_keeps_leading_breaks_after_the_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let at = "typst/notes/ideas/Later.typ";
+    let copy = format!("{}\n\n\n\nAlpha", head_of(at));
+    fs::write(root.join(at), copy).unwrap();
+    let edit = store.edited_copies().unwrap().remove(0);
+    store.take_copy(&edit, guarded).unwrap();
+    let pages = store.book.working().pages;
+    assert_eq!(pages["notes/ideas/Later.md"].typst, "\n\nAlpha");
+}

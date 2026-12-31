@@ -623,3 +623,60 @@ fn r5_one_reader_can_read_two_projects_with_equal_file_stats() {
         assert_eq!(reader.read(&root).unwrap().pages[at].raw(), words);
     }
 }
+
+#[test]
+fn r7_replaced_project_and_page_with_old_times_have_new_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut reader = Reader::default();
+    let at = "notes/ideas/Later.md";
+    for words in ["Rain.", "Wind.", "Snow."] {
+        if words == "Wind." {
+            fs::rename(&root, dir.path().join("before")).unwrap();
+            project(dir.path());
+        }
+        let path = root.join(at);
+        fs::rename(&path, root.join("previous")).unwrap();
+        fs::write(&path, words).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        assert_eq!(reader.read(&root).unwrap().pages[at].raw(), words);
+    }
+}
+
+#[test]
+fn r7_equal_paragraphs_keep_both_ids_on_undo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let path = root.join("notes/ideas/Later.md");
+    let words = "Start.\n\nYes.\n\nYes.\n\nEnd.";
+    fs::write(&path, words).unwrap();
+    let mut book = taken(&root);
+    let ids = id_of(&book, "Yes.");
+    assert_eq!(ids.len(), 2);
+    for raw in ["Start.\n\nEnd.", words] {
+        fs::write(&path, raw).unwrap();
+        book.take_in(&Reader::default().read(&root).unwrap(), true)
+            .unwrap();
+    }
+    assert_eq!(id_of(&book, "Yes."), ids);
+}
+
+#[test]
+fn r7_page_copy_keeps_its_leading_breaks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let at = "notes/ideas/Later.md";
+    let mut now = Reader::default().read(&root).unwrap();
+    now.pages.get_mut(at).unwrap().typst = "\n\nAlpha".into();
+    let mut book = Book::new();
+    book.take_in(&now, true).unwrap();
+    let state = book.state();
+    let (id, page) = state.texts.iter().find(|(_, t)| t.place == at).unwrap();
+    book.take_copy(id, &page.typst).unwrap();
+    assert_eq!(book.working().pages[at].typst, "\n\nAlpha");
+}

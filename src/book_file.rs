@@ -623,6 +623,27 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
+    fn r7_publication_never_follows_a_substituted_chapter() {
+        for text in [Some("New"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let scene = root.join(SCENE);
+            let old = fs::read_to_string(&scene).unwrap();
+            BEFORE_PUT.with(|hook| {
+                hook.set(Some(|path| {
+                    let chapter = path.parent().unwrap();
+                    let outside = chapter.ancestors().nth(4).unwrap().join("outside");
+                    fs::rename(chapter, &outside).unwrap();
+                    std::os::unix::fs::symlink(outside, chapter).unwrap();
+                }));
+            });
+            assert!(put(&root, &scene, text, Some(&old)).is_err());
+            assert_eq!(fs::read_to_string(&scene).unwrap(), old);
+        }
+    }
+
+    #[test]
     fn r3_a_save_during_publication_wins() {
         let dir = tempfile::tempdir().unwrap();
         let root = project(dir.path());

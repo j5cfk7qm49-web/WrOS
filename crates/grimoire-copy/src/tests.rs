@@ -1051,3 +1051,18 @@ fn r5_concurrent_first_copies_use_the_one_retained_device() {
     let saved = Device::existing(data.path()).unwrap();
     assert!(ids.iter().all(|id| id == &saved));
 }
+
+#[test]
+fn r7_fetch_checks_even_a_manifest_built_by_the_caller() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    let mut one = look(&shelf).unwrap().found.remove(0).manifest;
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    for name in ["../outside", outside.to_str().unwrap()] {
+        one.files[0].name = name.into();
+        let got = fetch(&shelf, &one, &dir.path().join("new"), &mut |_| true);
+        assert!(matches!(got, Err(Trouble::Damaged(_))));
+        assert!(!outside.exists());
+    }
+}
