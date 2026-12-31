@@ -85,6 +85,26 @@ impl Editor {
             if !fresh && source.is_none() && scan == at.scan && restart.is_none() {
                 break;
             }
+            // An empty line has only its sign to go on in the next one, and with
+            // nothing above to go on from it would be a backslash.
+            if self.clean
+                && !fresh
+                && !source_here
+                && at.scan.is_continued()
+                && !scan.is_continued()
+                && Side::of(text).1 == "\\"
+            {
+                text.pop();
+                let end = text.chars().count();
+                if y == self.cy {
+                    self.cx = self.cx.min(end);
+                }
+                if let Some((row, x)) = &mut self.anchor
+                    && *row == y
+                {
+                    *x = (*x).min(end);
+                }
+            }
             if !source_here {
                 let form = if fresh {
                     forms[y - start]

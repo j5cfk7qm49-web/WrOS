@@ -866,7 +866,7 @@ fn makes_marks(c: char) -> bool {
 
 /// Keep the words of an ordinary paragraph from beginning like something else.
 /// Returns the character position of the backslash that does it.
-fn protect(line: &Line, text: &mut String, at: At) -> Option<usize> {
+pub(crate) fn protect(line: &Line, text: &mut String, at: At) -> Option<usize> {
     if line.block != Block::Text {
         return None;
     }
@@ -1086,14 +1086,14 @@ pub(crate) fn split_sides(
 ) -> (String, String, Look) {
     let (mut one, mut two, look) = split(text, x, at);
     if let Some((a, b)) = sides {
-        // The line took the first words of the second side for its sign.
-        if second_side(&two).letters() != second_side(b).letters() {
-            return (a.clone(), b.clone(), look);
-        }
         for (now, was, at) in [(&mut one, a, at), (&mut two, b, At::for_words())] {
             if restyled(&Line::read(now, at).cells, &Line::read(was, at).cells) {
                 now.clone_from(was);
             }
+        }
+        // With no words left the line couldn't go on in the next one.
+        if b == "\\" {
+            two.clone_from(b);
         }
     }
     (one, two, look)
@@ -1122,18 +1122,20 @@ pub(crate) fn insert_sides(
     let want = [&Line::read(&left.line, at).cells[..], &right.cells].concat();
     let read = |line: &str| Line::read(line, at).cells;
     let (is, other) = (read(&now.line), read(&made.line));
-    let letters = |cells: &[Cell]| cells.iter().map(|c| c.c).collect::<String>();
-    // The line took the first words of the second side for its sign.
-    let moved =
-        Line::read(b, At::for_words()).front > right.front && letters(&is) != letters(&want);
-    if (moved || restyled(&is, &want))
-        && letters(&other) == letters(&want)
-        && !restyled(&other, &want)
-    {
+    let mut now = if restyled(&is, &want) && !restyled(&other, &want) {
         made
     } else {
         now
+    };
+    // With no words left the line couldn't go on in the next one.
+    if b == "\\"
+        && !Line::read(&now.line, at).goes_on
+        && can_carry_break(&now.line, at.scan)
+        && !prose::is_scene_break(&now.line)
+    {
+        now.line.push('\\');
     }
+    now
 }
 
 /// [`insert`] for something pasted, which can have italics or bold of its own.

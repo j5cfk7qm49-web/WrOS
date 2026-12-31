@@ -344,6 +344,12 @@ impl Editor {
         }
     }
 
+    /// Whether what was just cut left only a break behind it, and no words that
+    /// the line could go on with.
+    fn went_on(&self) -> bool {
+        self.sides.as_ref().is_some_and(|(_, right)| right == "\\")
+    }
+
     /// The two lines this one makes when it's parted at the cursor.
     fn parted(&self) -> (String, String) {
         let at = self.at(self.cy);
@@ -439,7 +445,7 @@ impl Editor {
             ),
             block => (one, block),
         };
-        let two = if line.goes_on && two == "\\" {
+        let two = if (line.goes_on || self.went_on()) && two == "\\" {
             ""
         } else {
             &two
@@ -610,15 +616,11 @@ impl Editor {
         }
         let (first, last) = (&self.lines[from.0], &self.lines[to.0]);
         let sides = (self.clean && !a.source && !b.source).then(|| {
-            let line = Line::read(first, a);
-            let left = if from.0 < to.0 && line.slot(from.1) == 0 {
-                line.side.sign().to_string()
-            } else {
-                clean::split(first, from.1, a).0
-            };
-            (left, clean::split(last, to.1, b).1)
+            let (left, ..) = clean::split(first, from.1, a);
+            let (_, right, _) = clean::split(last, to.1, b);
+            (left, right)
         });
-        let (now, form) = if a.source || b.source {
+        let (mut now, form) = if a.source || b.source {
             // Cut source to the letter, keeping the marks of any prose whole.
             let mut line: String = if a.source {
                 first.chars().take(from.1).collect()
@@ -668,11 +670,32 @@ impl Editor {
             now.look = kept.look.or(now.look).filter(|look| *look != same);
             (now, self.keep(y))
         };
+        // Words that were in the middle of a line begin it now, and stay words.
+        let line = Line::read(first, a);
+        let whole = from.0 < to.0 && line.slot(from.1) == 0;
+        if sides.is_some() {
+            let mut kept = if whole {
+                Line::read(last, b)
+            } else {
+                line.clone()
+            };
+            if whole && kept.slot(to.1) == kept.cells.len() && line.side != Side::Left {
+                kept.side = line.side;
+            }
+            if clean::protect(&kept, &mut now.line, a).is_some() {
+                let before = if whole { 0 } else { line.slot(from.1) };
+                now.x = Line::read(&now.line, a).place(before);
+            }
+        }
         (self.cy, self.cx) = (from.0, now.x);
         self.write_rows(from.0..to.0 + 1, [(now.line, form)]);
         self.edited();
         self.look = now.look;
-        self.sides = sides;
+        self.sides = sides.map(|(left, right)| {
+            // The form of the first paragraph went with it.
+            let form = whole.then(|| self.face(from.0).signs());
+            (form.unwrap_or(left), right)
+        });
         true
     }
 
@@ -689,10 +712,12 @@ impl Editor {
         if let [part] = parts {
             // An empty line that goes on holds only the sign for it. A
             // pasted backslash would run into that sign.
-            let goes_on =
-                self.lines[self.cy] == "\\" && self.face(self.cy).goes_on && !part.ends_with('\\');
-            if origin == Origin::Paste && (goes_on || self.lines[self.cy].is_empty()) {
-                let mut text = if goes_on {
+            let line = &self.lines[self.cy];
+            let goes_on = !part.ends_with('\\')
+                && (line == "\\" && self.face(self.cy).goes_on
+                    || line.is_empty() && self.went_on());
+            if origin == Origin::Paste && (goes_on || line.is_empty()) {
+                let mut text = if goes_on && self.at(self.cy).scan.is_continued() {
                     (*part).to_string()
                 } else {
                     paste_paragraph(part)
@@ -774,7 +799,7 @@ impl Editor {
             let scan = above.fold(self.at(y).scan, |at, line| at.after(line));
             let alone = lines[last].is_empty() && !clean::can_carry_break("", scan);
             let stray = two == "\\"
-                && self.dressed(y).goes_on
+                && (self.dressed(y).goes_on || self.went_on())
                 && (alone || crate::prose::is_scene_break(&lines[last]));
             if !stray {
                 (lines[last], x) = clean::beside(&lines[last], &two, At::default());
