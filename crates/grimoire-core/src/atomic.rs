@@ -2437,7 +2437,10 @@ mod r2_tests {
         drive::FILL_AT.set(Some(path.clone()));
         assert!(swap_by_hand(&tmp, &path, &|_| true).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "The old words.");
-        assert_eq!(fs::read_to_string(&tmp).unwrap(), "The new words, and more.");
+        assert_eq!(
+            fs::read_to_string(&tmp).unwrap(),
+            "The new words, and more."
+        );
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 2, "nothing else");
     }
 

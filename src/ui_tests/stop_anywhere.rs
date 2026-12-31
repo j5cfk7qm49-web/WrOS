@@ -1101,7 +1101,10 @@ fn an_unidentified_empty_claim_never_hides_the_previous_scene() {
 
 #[test]
 fn a_move_stopped_before_linking_keeps_rope_in_storm() {
-    for call in ["linkat .~lock.02-Rope.md", "linkat .~lock..grimoire-moving-2"] {
+    for call in [
+        "linkat .~lock.02-Rope.md",
+        "linkat .~lock..grimoire-moving-2",
+    ] {
         let Some(mut l) = Laptop::new("move") else {
             return;
         };
@@ -1111,9 +1114,12 @@ fn a_move_stopped_before_linking_keeps_rope_in_storm() {
         let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
             .as_array()
             .unwrap();
-        assert!(scenes.iter().any(|s| s["folder"] == "Storm"
-            && s["title"] == "Rope"
-            && s["text"].as_str().unwrap().contains("rope501 held502")), "{call}: {scenes:?}");
+        assert!(
+            scenes.iter().any(|s| s["folder"] == "Storm"
+                && s["title"] == "Rope"
+                && s["text"].as_str().unwrap().contains("rope501 held502")),
+            "{call}: {scenes:?}"
+        );
     }
 }
 
