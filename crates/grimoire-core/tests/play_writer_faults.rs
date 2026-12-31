@@ -109,26 +109,39 @@ fn a_word_from_a_heading_is_pasted_as_a_word() {
         go(&mut e, 1, 4);
         e.insert_str(&clip);
         assert_eq!(shown(&e)[1], text("The Storm came."), "{line}");
+        e.scene_end();
+        e.newline();
+        e.insert_str(&clip);
+        assert_eq!(shown(&e)[2], text("Storm"), "{line}");
     }
 }
 
-/// Cut a heading or a quotation and paste it on an empty line. With another
-/// line in the same cut it stays what it was. Alone, it's words with a sign.
+/// Paste text with a paragraph sign into its own line. The desk test covers
+/// cutting those paragraphs from a scene as well.
 #[test]
 fn a_heading_that_is_pasted_alone_is_one() {
-    let mut e = page("# Storm\nIt rained.\n");
-    choose(&mut e, (0, 0), (0, 5));
-    let clip = e.selected_text().unwrap();
-    go(&mut e, 2, 0);
-    e.insert_str(&clip);
-    assert_eq!(shown(&e)[2], heading("Storm"));
+    for (clip, kind) in [("# Storm", Block::Heading(1)), ("> Storm", Block::Quote)] {
+        let mut e = page("It rained.\n");
+        go(&mut e, 1, 0);
+        e.insert_str(clip);
+        assert_eq!(shown(&e)[1], (kind, "Storm".into()));
+    }
+}
 
-    let mut e = page("> Storm\nIt rained.\n");
-    choose(&mut e, (0, 0), (0, 5));
-    let clip = e.selected_text().unwrap();
-    go(&mut e, 2, 0);
-    e.insert_str(&clip);
-    assert_eq!(shown(&e)[2], (Block::Quote, "Storm".into()));
+#[test]
+fn typing_paragraph_signs_and_pasting_beside_words_keeps_them_literal() {
+    for raw in ["# Storm", "- milk", "1. First", "> words"] {
+        let mut e = page("");
+        write(&mut e, raw);
+        assert_eq!(shown(&e), [text(raw)]);
+
+        for (at, want) in [(0, format!("{raw}Rain")), (4, format!("Rain{raw}"))] {
+            let mut e = page("Rain");
+            go(&mut e, 0, at);
+            e.insert_str(raw);
+            assert_eq!(shown(&e), [text(&want)]);
+        }
+    }
 }
 
 /// `Ctrl-Shift-↓` selects a paragraph up to the first letter of the next one.
@@ -194,4 +207,43 @@ fn a_backslash_that_is_typed_stays() {
     let one = shown(&e);
     assert!(!e.face(0).goes_on, "{:?}", e.text());
     assert_eq!(one[0], text("either\\or"));
+}
+
+#[test]
+fn part_and_chapter_titles_keep_the_typed_words_when_made_and_renamed() {
+    use grimoire_core::project::{self, Project};
+    use std::fs;
+    use std::path::Path;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let manuscript = root.join("manuscript");
+    fs::create_dir(&manuscript).unwrap();
+    let check = |path: &Path, title| {
+        let p = Project::load(root).unwrap();
+        let node = p.nodes.iter().find(|n| n.path == path).unwrap();
+        assert_eq!(node.title, title);
+    };
+    let names = ["Rain.", "Who?", "Twenty-Seven", "A/B", "🌧️"];
+    for (title, next) in names.into_iter().zip(names.into_iter().cycle().skip(1)) {
+        let part = project::create(&manuscript, title, true).unwrap();
+        assert_eq!(part.parent(), Some(manuscript.as_path()));
+        let chapter = project::create(&part, title, true).unwrap();
+        assert_eq!(chapter.parent(), Some(part.as_path()));
+        check(&part, title);
+        check(&chapter, title);
+        let changed = project::rename_with_dictionary(&chapter, next, &|_| false).unwrap();
+        check(&changed.to, next);
+        let back = project::rename_back(&changed, &|_| false).unwrap();
+        check(&back.to, title);
+        let changed = project::rename(&part, next).unwrap();
+        check(&changed, next);
+        let chapter = changed.join(chapter.file_name().unwrap());
+        check(&chapter, title);
+        let external = changed.with_file_name("99-A-Different-Name");
+        fs::rename(&changed, &external).unwrap();
+        check(&external, "A Different Name");
+        check(&external.join(chapter.file_name().unwrap()), title);
+        fs::remove_dir_all(external).unwrap();
+    }
 }

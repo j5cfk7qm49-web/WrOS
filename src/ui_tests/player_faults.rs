@@ -243,3 +243,58 @@ fn a_scene_that_is_brought_back_twice_is_in_its_chapter() {
     let ferry = nodes.iter().find(|n| n.title == "Ferry").unwrap();
     assert_eq!(ferry.path, home.join("02-Ferry.md"));
 }
+
+#[test]
+fn a_whole_heading_or_quotation_can_be_cut_and_pasted() {
+    use grimoire_core::clean::Block;
+
+    for (sign, kind) in [("# ", Block::Heading(1)), ("> ", Block::Quote)] {
+        let body = format!("{sign}Storm\nIt rained.\n");
+        let mut d = small("cut-paragraph", &[("Lamp", &body)]);
+        pick(&mut d, "Lamp", 0);
+        d.key(KeyCode::Enter);
+        d.app.focus = Focus::Editor;
+        d.app.background = false;
+        let face = d.app.editor.face(0);
+        d.app.editor.select((0, face.place(0)), (0, face.end()));
+        d.app.cut();
+        d.app.editor.place(2, 0);
+        let clip = d.app.clip.clone();
+        d.app.paste(&clip);
+        let pasted = d.app.editor.face(2);
+        assert_eq!(pasted.block, kind);
+        assert_eq!(pasted.letters().into_iter().collect::<String>(), "Storm");
+    }
+}
+
+#[test]
+fn one_line_pasted_on_a_blank_paragraph_keeps_its_kind_after_saving() {
+    use grimoire_core::clean::Block;
+
+    for (line, kind, words) in [
+        ("# The Storm", Block::Heading(1), "The Storm"),
+        ("- milk", Block::Bullet, "milk"),
+        ("1. First", Block::Number(1), "First"),
+        ("> words", Block::Quote, "words"),
+        ("1984. That was the year", Block::Text, "1984. That was the year"),
+    ] {
+        let mut d = small("paste-paragraph", &[("Lamp", "")]);
+        pick(&mut d, "Lamp", 0);
+        d.key(KeyCode::Enter);
+        d.app.focus = Focus::Editor;
+        d.app.paste(line);
+        let face = d.app.editor.face(0);
+        assert_eq!(face.block, kind, "{line}");
+        assert_eq!(face.letters().into_iter().collect::<String>(), words);
+        d.ctrl('z');
+        assert!(shown(&d).trim().is_empty());
+        d.ctrl('y');
+        assert!(d.app.commit_saves(), "{}", d.app.msg);
+        let mut reopened = Desk::open(d.root.clone(), 100, 40);
+        pick(&mut reopened, "Lamp", 0);
+        reopened.key(KeyCode::Enter);
+        let face = reopened.app.editor.face(0);
+        assert_eq!(face.block, kind, "{line}");
+        assert_eq!(face.letters().into_iter().collect::<String>(), words);
+    }
+}
