@@ -2471,6 +2471,17 @@ mod tests {
     }
 
     #[test]
+    fn r7c_cut_dictionary_does_not_hide_later_metadata() {
+        let tail = format!("5 0 obj\n{RDF}\nendobj\n").into_bytes();
+        let cut = b"3 0 obj\n<< /Type /Page /Resources <<".to_vec();
+        let windows = [(0, cut.clone()), (8192, tail.clone())];
+        assert_eq!(document_xmp_packet(&windows, 4096), Some(RDF));
+        let stale = format!("3 0 obj\n{RDF}\nendobj\n3 0 obj\n<<").into_bytes();
+        assert_eq!(document_xmp_packet(&[(0, stale), (8192, tail)], 4096), None);
+        assert_eq!(document_xmp_packet(&[(0, cut)], 4096), None);
+    }
+
+    #[test]
     fn a_partial_stream_marker_does_not_discard_other_windows() {
         for first in [format!("2 0 obj\n{RDF}\nendobj\n"), String::new()] {
             let prefix = format!("{first}3 0 obj\n<< /Length 1 >>\nstream\nA\nendst");
@@ -2508,7 +2519,7 @@ mod tests {
         );
         END_MARKER_SCAN.set(0);
         let (_, end) = stream_data_end(data.as_bytes(), None).unwrap();
-        assert!(data[end..].ends_with("endobj"));
+        assert_eq!(&data[end..], "\nendobj");
         assert!(END_MARKER_SCAN.get() <= data.len() * 2);
     }
 

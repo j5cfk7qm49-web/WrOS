@@ -1179,9 +1179,19 @@ mod tests {
     }
 
     #[test]
+    fn r7c_restore_leaves_unrelated_hidden_folders_alone() {
+        let mut red = laptop(|red| drop(red.project()));
+        let old = red.documents().join(".bring-back-research");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("draft"), "A first line").unwrap();
+        red.bring().unwrap();
+        assert_eq!(fs::read_to_string(old.join("draft")).unwrap(), "A first line");
+    }
+
+    #[test]
     fn one_window_at_a_time_and_what_a_power_cut_left_goes() {
         let mut red = laptop(|red| drop(red.project()));
-        let old = red.documents().join(".bring-back-old");
+        let old = hidden(&red.documents()).unwrap().keep();
         fs::create_dir_all(old.join("got")).unwrap();
         let other = alone(&red.dir.path().join("state")).unwrap();
         let why = red.bring().unwrap_err();
