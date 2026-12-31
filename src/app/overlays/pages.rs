@@ -143,7 +143,7 @@ fn as_published(typed: &str, today: NaiveDate) -> String {
 }
 
 fn inside_project(root: &Path, file: &Path) -> bool {
-    matches!((root.canonicalize(), file.canonicalize()), (Ok(root), Ok(file)) if file.starts_with(root))
+    matches!((root.canonicalize(), file.canonicalize()), (Ok(root), Ok(file)) if file.starts_with(&root))
 }
 
 /// What the cover's row says: which picture the ebook gets, as things are.
