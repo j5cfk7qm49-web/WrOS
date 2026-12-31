@@ -348,6 +348,58 @@ fn empty_lines_stay_in_the_paragraph_when_its_first_words_are_replaced() {
     }
 }
 
+/// One line or several, over the first line of an address.
+#[test]
+fn a_dash_pasted_in_place_of_a_first_line_makes_an_item() {
+    for put in ["- x", "one\n- x"] {
+        let mut e = page("two\\\nthree");
+        choose(&mut e, (0, 0), (0, 3));
+        e.replace_selection_with(put);
+        let y = e.lines.len() - 2;
+        assert_eq!(shown(&e)[y], (Block::Bullet, "x".into()), "{put:?}");
+        assert!(e.face(y).goes_on);
+    }
+}
+
+#[test]
+fn a_sign_that_is_words_stays_words_when_something_is_pasted_behind_it() {
+    for sign in ["#", ">", "•"] {
+        for rest in [" two", " **two**", "**two**"] {
+            for put in [" one", " one\nthree", " *one*\nthree"] {
+                let mut e = page(&format!("\\{sign}{rest}"));
+                go(&mut e, 0, 1);
+                e.insert_str(put);
+                let line = shown(&e).swap_remove(0);
+                assert_eq!(line.0, Block::Text, "{put:?}: {:?}", e.text());
+                assert!(
+                    line.1.starts_with(&format!("{sign} one")),
+                    "{rest:?} {put:?} {line:?} {:?}",
+                    e.text()
+                );
+            }
+        }
+    }
+}
+
+/// Alone, what is left of the line could be a scene break.
+#[test]
+fn a_sign_that_is_words_stays_words_when_something_is_pasted_before_it() {
+    for original in ["*two* \\#", "*two* \\* \\*", "two \\#"] {
+        for put in ["one", "*one*", "three\none", "three\n*one*"] {
+            let mut e = page(original);
+            let words = shown(&e).swap_remove(0).1.split_off(3);
+            go(&mut e, 0, 3);
+            e.insert_str(put);
+            let line = shown(&e).pop().unwrap();
+            assert!(
+                line.1.ends_with(&format!("one{words}")),
+                "{put:?} {line:?} {:?}",
+                e.text()
+            );
+        }
+    }
+}
+
 /// Two lines become one, and the second goes on with what looks like a sign.
 #[test]
 fn no_sign_is_lost_from_the_middle_of_a_line_when_two_are_joined() {
