@@ -30,7 +30,7 @@ the dashboard)`. The dashboard selects **Install WrOS to disk**; it and
 
 Current NixOS checks are [live-session](../nixos/tests/live-session.nix) for
 automatic entry and installer cancellation/handoff,
-[live-graphical](../nixos/tests/live-graphical.nix) for the default graphical
+[wayland-live](../nixos/tests/wayland-live.nix) for the default graphical
 session remaining alive, and [install-encrypted](../nixos/tests/install-encrypted.nix)
 for installation and reboot.
 
