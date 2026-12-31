@@ -22,10 +22,10 @@ Keep projects side by side. WrOS also lists older projects nested within its usu
 | `project.md` | a map of the project, if you ask for one |
 | `.grimoire/` | history, recovery, the Trash, and where you left off |
 | `.grimoire/book/` | the book file WrOS keeps behind the folder |
-| `typst/` | a plain copy of each chapter and note, for reading in other programs; Google Drive sync leaves it out |
+| `typst/` | a plain copy of each chapter and note, for reading in other programs. Google Drive sync leaves out the generated copies |
 | `.grimoire/project-id` | the ID used to find the project's writing history |
 
-A project from RC36 or earlier has no `.grimoire/book/` and no `typst/` until you move it to the new format. See *Your projects*.
+A project from RC36 or earlier gets `.grimoire/book/` when you move it to the new format. If you made a `typst/` folder there yourself, move that folder out first. See *Your projects*.
 
 Folders are containers, at any depth, and `.md` files are scenes or notes. A leading number like `01-` sets the order and is hidden in the outline.
 

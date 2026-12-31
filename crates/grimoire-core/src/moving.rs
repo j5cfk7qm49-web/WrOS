@@ -366,6 +366,7 @@ pub fn move_to(root: &Path, path: &Path, spot: &Spot) -> Result<Moved> {
         bail!("it can't go there");
     }
     let turn = outline_lock(root)?;
+    crate::project::reject_linked_ancestors(root, dir, "outline")?;
     let here = tree_entries(dir);
     let place_of = |other: &Path| {
         let mut others = here.iter().filter(|p| *p != path);
@@ -520,6 +521,7 @@ fn place(
     at: usize,
     turn: &OutlineTurn,
 ) -> Result<Moved> {
+    crate::project::reject_linked_ancestors(root, dir, "outline")?;
     let mut order: Vec<Item> = tree_entries(dir)
         .into_iter()
         .map(|path| Item {
@@ -708,6 +710,37 @@ mod tests {
 
     use super::*;
     use crate::dice::{Dice, many};
+
+    #[cfg(unix)]
+    #[test]
+    fn r6_moving_refuses_a_destination_folder_that_became_a_link() {
+        use std::os::unix::fs::symlink;
+        for late in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().join("project");
+            let from = root.join("manuscript/01-Mine/01-Scene.md");
+            let to = root.join("manuscript/02-Next");
+            fs::create_dir_all(from.parent().unwrap()).unwrap();
+            fs::create_dir_all(&to).unwrap();
+            fs::write(&from, "My draft.").unwrap();
+            fs::create_dir(root.join("other")).unwrap();
+            fs::write(root.join("other/01.md"), "Other draft.").unwrap();
+            let replace = |root: &Path| {
+                let to = root.join("manuscript/02-Next");
+                fs::remove_dir(&to).unwrap();
+                symlink(root.join("other"), to).unwrap();
+            };
+            if late {
+                BEFORE_MOVING.set(Some(replace));
+            } else {
+                replace(&root);
+            }
+            assert!(move_to(&root, &from, &Spot::First(to)).is_err());
+            assert_eq!(fs::read(&from).unwrap(), b"My draft.");
+            assert_eq!(fs::read(root.join("other/01.md")).unwrap(), b"Other draft.");
+            assert_eq!(fs::read_dir(root.join("other")).unwrap().count(), 1);
+        }
+    }
     use crate::project::{create, rename, restore, trash};
     use std::collections::BTreeMap;
     use std::fs;
@@ -869,7 +902,7 @@ mod tests {
         let files = ["01-24 Hours.md", copy, "01-Bo.md", "02-Cy.md", "05-Dee.md"];
         let root = book("both", &files);
         let copy = root.join("manuscript").join(copy);
-        let seen = crate::sync::Fingerprint::read(&copy);
+        let seen = crate::sync::Fingerprint::read(&root.join("manuscript/01-24 Hours.md"));
         crate::project::settle(&root, &copy, crate::project::Settle::KeepBoth, seen).unwrap();
         assert_eq!(
             shown(&root, ""),

@@ -398,7 +398,7 @@ pub(super) fn draw_forget(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             stays.push("copies and exports you made".into());
             stays.push("an old folder from before the new format".into());
             stays.push(if synced {
-                "other computers' copies, and Google Drive's own bin and versions, which Google clears after about 30 days".into()
+                "other computers' copies. Drive keeps deleted files in its bin for 30 days. Earlier versions can stay longer".into()
             } else {
                 "anything on Google Drive from when this project synced".into()
             });

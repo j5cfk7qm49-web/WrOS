@@ -32,6 +32,89 @@ fn guarded(path: &Path, text: Option<&str>) -> Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unlocked_drive_still_allows_only_one_local_book_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    UNLOCKED_DRIVE.set(true);
+    let first = Store::create(&root).unwrap();
+    let duplicate = Store::open(&root);
+    drop(first);
+    let busy = matches!(duplicate, Err(e) if e.is::<Busy>());
+    let next = Store::open(&root);
+    UNLOCKED_DRIVE.set(false);
+    assert!(busy);
+    assert!(next.is_ok());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r6_book_reads_do_not_wait_for_pipes() {
+    use std::os::unix::fs::FileTypeExt as _;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (say, said) = mpsc::channel();
+    let targets = [
+        BOOK,
+        BEFORE,
+        CHANGES,
+        SEEN,
+        WRITING,
+        "forgetting.json",
+        "forgot.json",
+        HARBOUR,
+    ];
+    for (i, at) in targets.into_iter().enumerate() {
+        let base = dir.path().join(i.to_string());
+        fs::create_dir(&base).unwrap();
+        let root = project(&base);
+        let store = Store::create(&root).unwrap();
+        let path = if at == HARBOUR {
+            root.join(at)
+        } else {
+            book_file(&root, at)
+        };
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let say = say.clone();
+        std::thread::spawn(move || {
+            match at {
+                HARBOUR => {
+                    assert!(store.edited_copies().unwrap().is_empty());
+                    assert!(!store.is_plain_copy(HARBOUR));
+                }
+                "forgot.json" => assert_eq!(crate::forget::count(&root), 0),
+                _ => {
+                    drop(store);
+                    assert!(Store::open(&root).is_err());
+                }
+            }
+            assert!(path.symlink_metadata().unwrap().file_type().is_fifo());
+            say.send(at).unwrap();
+        });
+    }
+    drop(say);
+    let until = Instant::now() + Duration::from_secs(20);
+    let mut waiting: BTreeSet<_> = targets.into_iter().collect();
+    while !waiting.is_empty() {
+        let at = said
+            .recv_timeout(until.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|e| panic!("did not finish reading {waiting:?}: {e}"));
+        waiting.remove(at);
+    }
+}
+
 #[test]
 fn making_a_book_changes_nothing_that_was_there() {
     let dir = tempfile::tempdir().unwrap();
@@ -255,6 +338,48 @@ fn a_copy_changed_outside_is_offered_and_never_written_over() {
     let edited = store.edited_copies().unwrap();
     assert!(store.take_copy(&edited[0], guarded).is_err());
     assert!(!store.edited_copies().unwrap().is_empty(), "still offered");
+}
+
+#[test]
+fn a_changed_copy_must_still_match_what_was_offered() {
+    for take in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        change(&root, HARBOUR, "Nobody came.", "Everybody came.");
+        let offered = store.edited_copies().unwrap().remove(0);
+        change(&root, HARBOUR, "Everybody came.", "Somebody came.");
+        let current = fs::read_to_string(root.join(HARBOUR)).unwrap();
+        let before = own(&root);
+        let result = if take {
+            store.take_copy(&offered, guarded).map(drop)
+        } else {
+            store.leave_copy(&offered)
+        };
+        assert!(result.is_err());
+        assert_eq!(own(&root), before);
+        assert_eq!(fs::read_to_string(root.join(HARBOUR)).unwrap(), current);
+        assert_eq!(store.edited_copies().unwrap()[0].typst, current);
+    }
+}
+
+#[test]
+fn a_changed_copy_cannot_take_the_place_of_newer_scene_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    change(&root, HARBOUR, "Nobody came.", "Everybody came.");
+    let offered = store.edited_copies().unwrap().remove(0);
+    change(&root, WREN, "went out", "burned");
+    store.take_in(false).unwrap();
+    assert!(store.take_copy(&offered, guarded).is_err());
+    assert!(
+        fs::read_to_string(root.join(WREN))
+            .unwrap()
+            .contains("burned")
+    );
+    let up_to_date = store.edited_copies().unwrap().remove(0);
+    store.take_copy(&up_to_date, guarded).unwrap();
 }
 
 const STORM: &str = "typst/manuscript/01-Part/02-Storm.typ";

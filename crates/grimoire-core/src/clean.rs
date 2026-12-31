@@ -77,9 +77,8 @@ impl Side {
 impl Block {
     /// The signs that carry their meaning by themselves.
     fn signed(line: &str) -> (Block, usize) {
-        let hashes = line.bytes().take_while(|&b| b == b'#').count();
-        if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
-            return (Block::Heading(hashes as u8), hashes + 1);
+        if let Some((level, end)) = prose::heading_sign(line) {
+            return (Block::Heading(level), end);
         }
         if line.starts_with("> ") {
             return (Block::Quote, 2);
@@ -185,13 +184,14 @@ impl Scan {
 
     pub(crate) fn advance(&mut self, text: &str) {
         let (_, words) = Side::of(text);
-        match self.kind(text).0 {
+        let (kind, sign) = self.kind(text);
+        match kind {
             Block::Number(n) => self.last = n,
             Block::Heading(_) if !self.continued => self.last = 0,
             _ if !self.continued && prose::is_scene_break(words) => self.last = 0,
             _ => {}
         }
-        self.continued = goes_on(text);
+        self.continued = goes_on(&words[sign..], self.continued);
     }
 
     pub(crate) fn after(mut self, text: &str) -> Self {
@@ -217,9 +217,11 @@ impl Scan {
     }
 }
 
-fn goes_on(text: &str) -> bool {
+/// A backslash of its own continues a paragraph. An otherwise empty line
+/// can carry on only when it is already inside the paragraph.
+pub(crate) fn goes_on(text: &str, continued: bool) -> bool {
     let slashes = text.bytes().rev().take_while(|&b| b == b'\\').count();
-    slashes % 2 == 1 && slashes < text.len()
+    slashes % 2 == 1 && (continued || slashes < text.len())
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -443,8 +445,7 @@ impl Line {
         let starts: Vec<usize> = body.char_indices().map(|(i, _)| i).collect();
         let index = |byte: usize| starts.partition_point(|&b| b < byte);
         let chars: Vec<char> = body.chars().collect();
-        let slashes = chars.iter().rev().take_while(|&&c| c == '\\').count();
-        line.goes_on = slashes % 2 == 1 && slashes < chars.len();
+        line.goes_on = goes_on(body, at.scan.is_continued());
         let end = chars.len() - usize::from(line.goes_on);
 
         // Marks are looked for in the line without what is one thing.

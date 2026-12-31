@@ -42,4 +42,4 @@ pub use manifest::{FORMAT, Held, Kind, Manifest, Waiting};
 pub use project::{Project, project, stamp, unfold};
 pub use send::{Outgoing, Sent, explain, forget_before, send};
 pub use shelf::{Entry, Mark, Result, Shelf, Trouble};
-pub use source::{Marks, Source, What};
+pub use source::{Marks, PackMember, Source, What};

@@ -19185,6 +19185,33 @@ fn desk_fix_close_second() {
     assert_eq!(d.app.editor.text(), original);
 }
 #[test]
+fn write_uses_the_primary_editor_after_tree_focus_in_second() {
+    if !shelf_home("write_uses_the_primary_editor_after_tree_focus_in_second") {
+        return;
+    }
+    use crate::app::outline::DeskView;
+    use grimoire_core::documents::Pane;
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app.activate_paired_view(DeskView::Second);
+    assert!(d.app.second_apart());
+    let saved = d.app.view_editor(Pane::Secondary).unwrap().text();
+    let primary_before = d.app.view_editor(Pane::Primary).unwrap().text();
+    d.app.focus = Focus::Tree;
+    d.app.activate_paired_view(DeskView::Write);
+    assert_eq!(d.app.focus, Focus::Tree);
+    d.app.focus = d.app.editor_focus();
+    d.key(KeyCode::Char('x'));
+    assert_eq!(d.app.view_editor(Pane::Secondary).unwrap().text(), saved);
+    assert_ne!(
+        d.app.view_editor(Pane::Primary).unwrap().text(),
+        primary_before
+    );
+}
+
+#[test]
 fn desk_fix_unfiled() {
     if !shelf_home("desk_fix_unfiled") {
         return;

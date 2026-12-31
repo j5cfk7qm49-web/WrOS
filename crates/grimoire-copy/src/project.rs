@@ -5,12 +5,14 @@
 
 use crate::manifest::{Waiting, places};
 use crate::shelf::{Mark, Result, Trouble};
-use crate::source::{Source, What, copy_root, stamp_files};
+use crate::source::{PackMember, Source, What, copy_root, stamp_files};
 use grimoire_book::forget;
 use grimoire_book::store::{BOOK, COPIES, DIR, Store, to_file};
 use grimoire_book::working::{Reader, working};
 use grimoire_book::{Newer, Working};
 use grimoire_core::atomic;
+use grimoire_core::book_copy::open_regular;
+use grimoire_core::project::DEFAULT_GITIGNORE;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read as _};
@@ -61,7 +63,7 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
     let mut held: BTreeSet<String> = now.prose().into_keys().collect();
     held.extend(now.files.into_keys());
 
-    let mut packs: BTreeMap<String, Vec<(String, PathBuf)>> = BTreeMap::new();
+    let mut packs: BTreeMap<String, Vec<PackMember>> = BTreeMap::new();
     let mut loose = Vec::new();
     for (at, size) in all {
         let copy = at.starts_with(&format!("{COPIES}/"));
@@ -70,20 +72,28 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
         }
         let path = root.join(&at);
         match pack_of(&at, today).filter(|_| size <= SMALL) {
-            Some(pack) => packs.entry(pack).or_default().push((at, path)),
+            Some(pack) => packs.entry(pack).or_default().push(PackMember {
+                relative: PathBuf::from(&at),
+                name: at,
+                root: root.clone(),
+            }),
             None => loose.push((size, at, path)),
         }
     }
     // The newest dated copies first, and small files before big ones.
-    out.files.extend(packs.into_iter().rev().map(|(name, all)| {
-        let what = What::Pack(all);
-        Source {
-            name,
-            what,
-            own: None,
-            must: None,
-        }
-    }));
+    out.files
+        .extend(packs.into_iter().rev().map(|(name, members)| {
+            let what = What::Pack {
+                members,
+                limit: Some(SMALL),
+            };
+            Source {
+                name,
+                what,
+                own: None,
+                must: None,
+            }
+        }));
     loose.sort();
     out.files
         .extend(loose.into_iter().map(|(_, at, path)| Source {
@@ -100,9 +110,10 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
 pub fn stamp(root: &Path) -> String {
     let mut all = Vec::new();
     let mut chapters = Vec::new();
-    walk(root, "", &mut all, &mut chapters, &mut Vec::new());
+    let mut left = Vec::new();
+    walk(root, "", &mut all, &mut chapters, &mut left);
     let files = stamp_files(all.into_iter().map(|(at, _)| (root.join(&at), at)));
-    let contents = Mark::of_bytes(format!("{files} {chapters:?}").as_bytes()).sha256;
+    let contents = Mark::of_bytes(format!("{files} {chapters:?} {left:?}").as_bytes()).sha256;
     match forget::count(root) {
         0 => contents,
         n => format!("{contents} {n}"),
@@ -145,11 +156,11 @@ fn walk(
             continue;
         };
         let at = format!("{dir}{name}");
-        if is_passing(&at) {
+        if is_passing(&at) || (at == ".gitignore" && default_gitignore(&entry.path())) {
             continue;
         }
         if name.starts_with('.') && !at.starts_with(HIDDEN) && at != ".grimoire" {
-            leave(&at, "it's hidden, and WrOS didn't make it".into());
+            leave(&at, "it's a hidden file outside WrOS's own data".into());
             continue;
         }
         match fs::symlink_metadata(entry.path()) {
@@ -169,6 +180,18 @@ fn walk(
     for folder in folders {
         walk(root, &folder, out, chapters, left);
     }
+}
+
+fn default_gitignore(path: &Path) -> bool {
+    let expected = DEFAULT_GITIGNORE.as_bytes();
+    let Ok(file) = open_regular(path) else {
+        return false;
+    };
+    let mut bytes = Vec::new();
+    file.take(expected.len() as u64 + 1)
+        .read_to_end(&mut bytes)
+        .is_ok()
+        && bytes == expected
 }
 
 /// Is it only for now, or only for this computer? The link to the readable
@@ -377,6 +400,105 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn only_the_default_gitignore_is_left_out_of_the_copy_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let stage = dir.path().join("stage");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&stage).unwrap();
+        fs::write(root.join("project.toml"), "title = \"The Lamp\"\n").unwrap();
+        let store = Store::create(&root).unwrap();
+        let ignore = root.join(".gitignore");
+        let includes_ignore = |copy: &Project| {
+            copy.files
+                .iter()
+                .any(|file| file.name.ends_with(".gitignore"))
+        };
+        fs::write(&ignore, ".grimoire/\n").unwrap();
+        let made = project(&store, &stage, "2026-12-25").unwrap();
+        assert!(made.left.is_empty(), "{:?}", made.left);
+        assert!(!includes_ignore(&made));
+
+        fs::write(&ignore, "own-drafts/\n").unwrap();
+        let made = project(&store, &stage, "2026-12-25").unwrap();
+        assert_eq!(made.left.len(), 1);
+        assert_eq!(made.left[0].name, ".gitignore");
+        assert!(!includes_ignore(&made));
+    }
+
+    #[test]
+    fn newly_omitted_project_files_change_the_stamp() {
+        let root = tempfile::tempdir().unwrap();
+        let before = stamp(root.path());
+        let hidden = root.path().join(".journal");
+        fs::write(&hidden, "My words.").unwrap();
+        assert_ne!(stamp(root.path()), before);
+        fs::remove_file(hidden).unwrap();
+        assert_eq!(stamp(root.path()), before);
+    }
+
+    #[test]
+    fn r6_project_pack_names_changed_members_without_reading_links() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let stage = dir.path().join("stage");
+        let outside = dir.path().join("outside");
+        for path in [&root, &stage, &outside] {
+            fs::create_dir(path).unwrap();
+        }
+        fs::write(root.join("project.toml"), "title = \"The Lamp\"\n").unwrap();
+        let store = Store::create(&root).unwrap();
+        let hidden = root.join(".grimoire");
+        fs::create_dir_all(hidden.join("nested")).unwrap();
+        for at in [
+            "grow.txt",
+            "gone.txt",
+            "link.txt",
+            "nested/end.txt",
+            "keep.txt",
+        ] {
+            fs::write(hidden.join(at), "Words.").unwrap();
+        }
+        let listed = project(&store, &stage, "2026-12-25").unwrap();
+        let pack = listed
+            .files
+            .iter()
+            .find(|f| f.name == "hidden.zip")
+            .unwrap();
+        File::options()
+            .write(true)
+            .open(hidden.join("grow.txt"))
+            .unwrap()
+            .set_len(SMALL + 1)
+            .unwrap();
+        fs::remove_file(hidden.join("gone.txt")).unwrap();
+        fs::remove_file(hidden.join("link.txt")).unwrap();
+        fs::remove_dir_all(hidden.join("nested")).unwrap();
+        fs::write(outside.join("end.txt"), "Private words.").unwrap();
+        symlink(outside.join("end.txt"), hidden.join("link.txt")).unwrap();
+        symlink(&outside, hidden.join("nested")).unwrap();
+
+        let made = pack.ready(&stage).unwrap();
+        let mut lost: Vec<_> = made.lost.iter().map(|f| f.name.as_str()).collect();
+        lost.sort_unstable();
+        assert_eq!(
+            lost,
+            [
+                ".grimoire/gone.txt",
+                ".grimoire/grow.txt",
+                ".grimoire/link.txt",
+                ".grimoire/nested/end.txt",
+            ]
+        );
+        let zip = zip::ZipArchive::new(File::open(made.path).unwrap()).unwrap();
+        let names: Vec<_> = zip.file_names().map(|name| name.unwrap()).collect();
+        assert!(names.iter().any(|name| name == ".grimoire/keep.txt"));
+        assert!(!names.iter().any(|name| lost.contains(&name.as_ref())));
+    }
 
     #[test]
     fn a_folder_that_cant_be_read_to_its_end_is_named() {

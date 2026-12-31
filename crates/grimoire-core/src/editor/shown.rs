@@ -455,7 +455,10 @@ impl Editor {
         let here = (self.cy, self.cx);
         self.measure_range(here, here, "\n", Origin::Typing);
         let look = self.look();
-        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
+        let (one, mut two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
+        if line.goes_on && two.is_empty() {
+            two.push('\\');
+        }
         // A sign at the start of a line means something, and here it's a word.
         let two = if At::for_block(Block::Text).kind(&two).1 > 0 || two.starts_with('{') {
             format!("\\{two}")
@@ -609,6 +612,9 @@ impl Editor {
                 line.side.sign().to_string()
             };
             let mut now = clean::join(&left, &end.line, a, b);
+            if Line::read(last, b).goes_on && !Line::read(&now.line, a).goes_on {
+                now.line.push('\\');
+            }
             let y = if keeps { from.0 } else { to.0 };
             let same = Line::read(&now.line, self.at(y)).look_at(now.x);
             now.look = kept.look.or(now.look).filter(|look| *look != same);
@@ -740,7 +746,10 @@ impl Editor {
                         first = Line::read(&line, at).place(self.face(y).slot(from.1));
                     }
                 }
-                let form = if y == from.0 && self.face(y).slot(from.1) > 0 {
+                let inside = y == from.0
+                    && (self.face(y).slot(from.1) > 0
+                        || self.clean && from.0 == to.0 && !whole_rows);
+                let form = if inside {
                     line = clean::split(&line, first, at).1;
                     Form::Keep(Block::Text, y)
                 } else {
@@ -1290,6 +1299,58 @@ mod tests {
         e.place(0, 2);
         e.backspace();
         assert_eq!(e.text(), "One\nIt rained.");
+    }
+
+    #[test]
+    fn r6_cutting_words_keeps_the_paragraph_sign_in_the_scene() {
+        let words = "One two";
+        for sign in ["# ", "• ", "> ", "1. "] {
+            let start = sign.chars().count();
+            for end in [3, words.len()] {
+                let mut e = page(&format!("{sign}{words}"));
+                e.select((0, start), (0, start + end));
+                let copied = e.selected_text().unwrap();
+                assert_eq!(copied, &words[..end]);
+                assert!(e.delete_selection());
+                e.insert_str(&copied);
+                assert_eq!(e.text(), format!("{sign}{words}"));
+            }
+        }
+    }
+
+    #[test]
+    fn r6_cut_across_continued_lines_keeps_the_last_break() {
+        let text = "one\\\ntwo\\\nthree";
+        let mut e = page(text);
+        e.select((0, 2), (1, 3));
+        assert!(e.delete_selection());
+        assert_eq!(e.text(), "on\\\nthree");
+        assert!(e.face(0).goes_on);
+        assert!(e.undo());
+        assert_eq!(e.text(), text);
+    }
+
+    #[test]
+    fn r6_line_break_before_an_existing_break_stays_in_the_paragraph() {
+        let text = "one\\\ntwo";
+        let mut e = page(text);
+        e.place(0, 3);
+        e.line_break();
+        assert!(e.face(1).goes_on);
+        write(&mut e, "x");
+        assert_eq!(e.text(), "one\\\nx\\\ntwo");
+        assert!(!page("\\").face(0).goes_on);
+    }
+
+    #[test]
+    fn r6_cutting_a_list_start_with_a_fence_restarts_after_a_heading() {
+        let text = "# Title\n1. First\nA pause\n1. Another\n````\ncode\n````\n2. Last";
+        let mut e = page(text);
+        e.select((3, 0), (7, 0));
+        assert!(e.delete_selection());
+        assert_eq!(e.text(), "# Title\n1. First\nA pause\n1. Last");
+        assert!(e.undo());
+        assert_eq!(e.text(), text);
     }
 
     #[test]

@@ -223,19 +223,44 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
     let mut stream = Decompress::new(true);
     let mut block = [0; 8192];
     let mut picture = false;
+    let mut pixels = false;
+    let mut palette = false;
+    let indexed = bytes[25] == 3;
     loop {
         let len = u32::from_be_bytes(bytes.get(at..at + 4)?.try_into().ok()?);
         let name = bytes.get(at + 4..at + 8)?;
         // The length, the name, what is in it, and four bytes to check it by.
         let next = at.checked_add(12)?.checked_add(len as usize)?;
-        if next > bytes.len() {
+        let checksum = next - 4;
+        let part = bytes.get(at + 4..checksum)?;
+        let want = u32::from_be_bytes(bytes.get(checksum..next)?.try_into().ok()?);
+        let mut crc = flate2::Crc::new();
+        crc.update(part);
+        if crc.sum() != want {
             return None;
         }
+        if name == b"PLTE" {
+            let colours = len / 3;
+            if pixels
+                || palette
+                || colours == 0
+                || colours > 256
+                || !len.is_multiple_of(3)
+                || indexed && colours > 1 << bytes[24]
+            {
+                return None;
+            }
+            palette = true;
+        }
         if name == b"IEND" {
-            return Some(picture);
+            return Some(picture && len == 0);
         }
         if name == b"IDAT" {
-            let mut input = &bytes[at + 8..next - 4];
+            if indexed && !palette {
+                return None;
+            }
+            pixels = true;
+            let mut input = &part[4..];
             if picture && !input.is_empty() {
                 return None;
             }
@@ -629,6 +654,37 @@ pub(crate) mod samples {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn r6_png_chunks_have_to_match_their_checksums() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        let good = samples::png(1, 1);
+        fs::write(&path, &good).unwrap();
+        assert!(read(&path).is_ok());
+        for checksum in [29, good.len() - 13, good.len() - 1] {
+            let mut damaged = good.clone();
+            damaged[checksum] ^= 1;
+            fs::write(&path, damaged).unwrap();
+            assert!(read(&path).is_err(), "checksum at {checksum}");
+        }
+    }
+
+    #[test]
+    fn r6_indexed_png_needs_a_palette_before_pixels() {
+        // One black pixel, with and without its one-colour palette.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("map.png");
+        let mut image = samples::png_from_rows(1, 1, 0, &[0, 0]);
+        image[25] = 3;
+        image[29..33].copy_from_slice(&0x28cb34bbu32.to_be_bytes());
+        fs::write(&path, &image).unwrap();
+        assert!(read(&path).is_err());
+        let palette = b"\0\0\0\x03PLTE\0\0\0\xa7\x7a\x3d\xda";
+        image.splice(33..33, palette.iter().copied());
+        fs::write(&path, &image).unwrap();
+        assert!(read(&path).is_ok());
+    }
 
     #[test]
     fn r5_a_picture_path_accepts_current_directory_but_not_parent_paths() {

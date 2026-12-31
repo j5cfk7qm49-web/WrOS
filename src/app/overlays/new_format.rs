@@ -52,7 +52,7 @@ fn words_for(step: Step) -> String {
 
 impl App {
     pub(crate) fn can_move_format(&self) -> bool {
-        convert::is_old(&self.project.root) && !convert::has_moved(&self.project.root)
+        convert::can_move(&self.project.root)
     }
 
     pub(crate) fn changed_copies(&self) -> usize {
@@ -77,6 +77,21 @@ impl App {
             self.deck.shell.notices.push(
                 "WrOS has a new format for this project · Project › This project › Where this project is kept",
             );
+        }
+    }
+
+    pub(crate) fn note_saved_after_move(&mut self, root: &Path) {
+        if self.book_file.is_some() || !convert::is_old(root) {
+            return;
+        }
+        if let Some(new) = convert::moved_to(root) {
+            let notice = format!(
+                "Your words were saved in the old project. You can copy them into the new project at {}.",
+                books::pretty(&new)
+            );
+            if !self.deck.shell.notices.iter().any(|said| said == notice) {
+                self.deck.shell.notices.push(&notice);
+            }
         }
     }
 

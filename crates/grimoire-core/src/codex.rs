@@ -199,21 +199,21 @@ pub fn link_at_root(
 /// What a reader sees of a link to `target` that says no words of its own:
 /// the title of the note, when the writer pointed at a file.
 pub fn link_name(p: &Project, target: &str) -> String {
-    let target = target.strip_suffix(".md").unwrap_or(target);
-    let path = target.contains('/');
+    let stem = target.strip_suffix(".md").unwrap_or(target);
+    let path = stem.contains('/');
     let mut there = p.nodes.iter().enumerate().filter(|(i, n)| {
         is_note(p, *i)
             && if path {
                 n.path
                     .strip_prefix(&p.root)
-                    .is_ok_and(|at| at.with_extension("") == Path::new(target))
+                    .is_ok_and(|at| at.with_extension("") == Path::new(stem))
             } else {
-                n.path.file_stem().is_some_and(|stem| stem == target)
+                n.path.file_stem().is_some_and(|name| name == stem)
             }
     });
     match there.next() {
         Some((_, n)) if there.next().is_none() => n.title.clone(),
-        _ if path => crate::titles::of_file(Path::new(target)),
+        _ if path => crate::titles::of_file(Path::new(stem)),
         _ => target.to_string(),
     }
 }
@@ -348,6 +348,17 @@ mod tests {
             ),
             Some(1)
         );
+    }
+
+    #[test]
+    fn r6_link_name_keeps_literal_extensions_when_no_filename_matches() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(root.join("notes/01-References.md"), "The list.").unwrap();
+        let p = Project::load(root).unwrap();
+        assert_eq!(link_name(&p, "APPENDIX.md"), "APPENDIX.md");
+        assert_eq!(link_name(&p, "notes/01-References.md"), "References");
     }
 
     #[test]

@@ -20,7 +20,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - Hold `Shift` with the arrows, `Home`, `End`, `PgUp` or `PgDn` to select as you go.
 - Typing over a selection replaces it. `Backspace` or `Delete` removes it.
 - `Esc` lets go of a selection. With nothing selected, `Esc` opens the menu.
-- `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo. A space pasted after words in italics leaves them in italics.
+- `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo. A space pasted after words in italics leaves them in italics. With formatting shown, cutting the words of a heading, list item or quotation keeps its formatting, even if you cut all the words.
 - `Ctrl-A` selects the whole scene (*Select the whole scene* in `Ctrl-K`).
 
 ## Italics and bold
@@ -47,7 +47,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
   `24. December` stays as written unless 24 is the next item. To keep it as text there too, type
   `24\. December` with the signs showing. You can take out or add an item and WrOS counts the others again.
 - **In the middle** and **On the right** set where the lines stand.
-- **New line in the paragraph** (`Shift-Enter`) goes on in a new line without starting a new paragraph. The text console can't tell `Shift-Enter` from `Enter`, so use the menu there.
+- **New line in the paragraph** (`Shift-Enter`) goes on in a new line without starting a new paragraph. You can add an empty line between lines of the same paragraph. The text console can't tell `Shift-Enter` from `Enter`, so use the menu there.
 
 ## Pictures
 
@@ -82,7 +82,7 @@ In `Ctrl-K` these are **Give the chapter the whole screen** and **Keep the outli
 - The numbers at the top of each page are a guess until you export, since WrOS lays out one chapter at a time.
 - The page needs the desk. The text console has text only.
 
-While the page catches up, some letters or the cursor may wait for the next drawing. Tables and formulas still open in Source. If drawing stops, WrOS tries the layout again. If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
+While the page catches up, some letters or the cursor may wait for the next drawing. Tables and formulas still open in Source. If the page helper stops, WrOS tries again after your next edit. If WrOS can't lay out a change, it labels the last good page and keeps it in view. Press `Ctrl-P` to see your current text when writing on the page. If no page is ready yet, you can still write in the text.
 
 You can select text across a locked block, but cut, paste and typing leave that selection in place. Clear the selection and press `Enter` on the block to edit it in Source.
 

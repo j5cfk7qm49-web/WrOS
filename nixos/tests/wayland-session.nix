@@ -15,6 +15,9 @@ pkgs.testers.runNixOSTest {
     wayland = encryptedDisk.mkInstalledNode {
       wros.boot.plymouth.enable = true;
       wros.wayland.enable = true;
+      # Sound that hangs while it stops, but only once the test asks for it.
+      systemd.user.services.pipewire.serviceConfig.ExecStop =
+        "${pkgs.runtimeShell} -c 'test ! -e /run/wros-test-sound-stuck || ${pkgs.coreutils}/bin/sleep 600'";
     };
   };
 
@@ -235,6 +238,36 @@ pkgs.testers.runNixOSTest {
         # The unsaved marker must be flushed to the project or recovery file on disk.
         found = wayland.execute(f"grep -oa 'CRASHRECOVER[A-Za-z]*' {shlex.quote(scene)} {shlex.quote(recovery)}")[1]
         assert wayland.execute(probe + "true")[0] == 10, f"Missing crash marker after exit: {found!r}"
+
+    with subtest("Sound that won't stop doesn't hold up the next sign-in"):
+        # Ten seconds after a sign-out, systemd stops the writer's background services, and a
+        # sign-in in that moment waits for them. Sound got stuck there once.
+        def sign_in():
+            wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+            time.sleep(2)
+            wayland.send_chars("writer\n")
+            time.sleep(1)
+            wayland.send_chars("writer-secret-password\n")
+
+        sign_in()
+        wayland.wait_until_succeeds("pgrep -u writer -x grimoire", timeout=150)
+        wayland.succeed("touch /run/wros-test-sound-stuck")
+        wayland.succeed("pkill -TERM -u writer -x sway")
+        wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
+        stopping = "systemctl show -P ActiveState user@1000.service | grep -x deactivating"
+        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
+        time.sleep(2)
+        wayland.send_chars("writer\n")
+        wayland.wait_until_succeeds(stopping, timeout=30)
+        wayland.send_chars("writer-secret-password\n")
+        begun = time.monotonic()
+        wayland.wait_until_succeeds("pgrep -u writer -x grimoire", timeout=25)
+        print(f"signed in {time.monotonic() - begun:.1f} s after the password, with sound stuck")
+        wayland.succeed("rm /run/wros-test-sound-stuck")
+        wayland.wait_until_succeeds("pgrep -u writer -x pipewire", timeout=30)
+        wayland.succeed("pkill -TERM -u writer -x sway")
+        wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
+        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
 
     with subtest("Forced writing-sway startup failure falls back to console and latches after two failures"):
         # greetd does not pass its service environment into sessions, so the

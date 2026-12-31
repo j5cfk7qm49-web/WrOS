@@ -81,6 +81,8 @@ enum Block {
     Para(String),
     /// A Word paragraph and the actual references in it.
     Noted(String, Vec<String>),
+    /// References or comments attached to a Word heading.
+    HeadingNote(String, Vec<String>),
 }
 
 /// The words of the footnotes in a Word file, by label.
@@ -1010,7 +1012,7 @@ fn titles_as_chapters(blocks: &mut [Block]) {
         match b {
             Block::Heading(..) => return,
             Block::Title(_) => titles.push((i, 0)),
-            Block::Break => {}
+            Block::Break | Block::HeadingNote(..) => {}
             Block::Para(t) if heading_text(t).is_some_and(|t| is_typed_chapter(&t)) => return,
             Block::Para(t) | Block::Noted(t, _) => {
                 if let Some(last) = titles.last_mut() {
@@ -1059,7 +1061,7 @@ fn contents_as_words(blocks: &mut [Block]) {
                     head.words += count_words(t);
                 }
             }
-            Block::Break => {}
+            Block::Break | Block::HeadingNote(..) => {}
         }
     }
     // One of them has the page or the name that the other leaves out.
@@ -1195,28 +1197,27 @@ fn build(
     };
     // The chapters are the level most "Chapter …" headings sit at; with
     // none named that way, the highest level that isn't a part.
-    let named: Vec<u8> = blocks
-        .iter()
-        .filter_map(|b| match b {
-            Block::Heading(l, t)
-                if is_plain_chapter(t) && t.to_lowercase().starts_with("chapter") =>
-            {
-                Some(*l)
-            }
-            _ => None,
-        })
-        .collect();
-    let chapter_level = if named.is_empty() {
-        blocks
-            .iter()
-            .filter_map(|b| match b {
-                Block::Heading(l, t) if !is_part(t) => Some(*l),
-                _ => None,
-            })
-            .min()
-    } else {
-        (1..=9u8).max_by_key(|l| named.iter().filter(|&&n| n == *l).count())
-    };
+    let mut named = [0; 256];
+    for block in &blocks {
+        if let Block::Heading(level, title) = block
+            && is_plain_chapter(title)
+            && title.to_lowercase().starts_with("chapter")
+        {
+            named[usize::from(*level)] += 1;
+        }
+    }
+    let chapter_level = (1..=u8::MAX)
+        .filter(|&level| named[usize::from(level)] > 0)
+        .max_by_key(|&level| named[usize::from(level)])
+        .or_else(|| {
+            blocks
+                .iter()
+                .filter_map(|b| match b {
+                    Block::Heading(l, t) if !is_part(t) => Some(*l),
+                    _ => None,
+                })
+                .min()
+        });
     // "Prologue" above the chapters' level is a chapter too.
     let heads_chapter = |l: u8, t: &str| {
         Some(l) == chapter_level || (is_plain_chapter(t) && chapter_level.is_some_and(|c| l <= c))
@@ -1267,13 +1268,18 @@ fn build(
     let named_part = |i: usize| {
         let above = |b: &Block| matches!(b, Block::Heading(l, t) if chapter_level.is_some_and(|c| *l < c) && !is_plain_chapter(t));
         above(&blocks[i])
-            && matches!(blocks[i + 1..].iter().find(|b| **b != Block::Break),
+            && matches!(blocks[i + 1..].iter().find(|b| !matches!(b, Block::Break | Block::HeadingNote(..))),
                 Some(b @ Block::Heading(l, t)) if heads_chapter(*l, t) && !is_part(t) && !above(b))
     };
     let parts_at: Vec<bool> = (0..blocks.len())
         .map(|i| matches!(&blocks[i], Block::Heading(_, t) if is_part(t)) || named_part(i))
         .collect();
+    let mut after_part = false;
     for (b, heads_a_part) in blocks.into_iter().zip(parts_at) {
+        // A part's own notes can start its first chapter. A standalone
+        // comment or reference has a place of its own in the draft.
+        let part_notes = after_part;
+        after_part = heads_a_part || (after_part && matches!(b, Block::HeadingNote(..)));
         let heads_a_chapter = match &b {
             Block::Heading(l, t) => heads_a_part || heads_chapter(*l, t),
             _ => false,
@@ -1284,7 +1290,7 @@ fn build(
                 Block::Title(t) | Block::Heading(_, t) | Block::Para(t) => {
                     before.paragraphs.push(t);
                 }
-                Block::Noted(t, labels) => {
+                Block::Noted(t, labels) | Block::HeadingNote(t, labels) => {
                     before.paragraphs.push(t);
                     before.references.extend(labels);
                 }
@@ -1325,9 +1331,11 @@ fn build(
             Block::Heading(l, t)
                 if heads_chapter(l, &t) || chapter_level.is_some_and(|c| l < c) =>
             {
-                let text = body.take(notes, &mut written)?;
-                close_scene(&mut chapter, &mut scene_title, text);
-                close_chapter(&mut chapters, &mut chapter);
+                if !part_notes {
+                    let text = body.take(notes, &mut written)?;
+                    close_scene(&mut chapter, &mut scene_title, text);
+                    close_chapter(&mut chapters, &mut chapter);
+                }
                 // "1" alone isn't a name anyone could find in the outline.
                 let title = if t.chars().all(|c| c.is_ascii_digit() || c == '.') && !t.is_empty() {
                     format!("Chapter {}", t.trim_end_matches('.'))
@@ -1349,7 +1357,7 @@ fn build(
                 close_scene(&mut chapter, &mut scene_title, text);
             }
             Block::Para(t) => body.paragraphs.push(t),
-            Block::Noted(t, labels) => {
+            Block::Noted(t, labels) | Block::HeadingNote(t, labels) => {
                 body.paragraphs.push(t);
                 body.references.extend(labels);
             }
@@ -2490,6 +2498,100 @@ mod tests {
     }
 
     #[test]
+    fn r6_text_word_numbering_aliases_share_a_definition_and_counter() {
+        let lists = "<w:abstractNum w:abstractNumId='02'><w:lvl w:ilvl='0'><w:numFmt w:val='decimal'/><w:lvlText w:val='%1.'/></w:lvl></w:abstractNum>            <w:num w:numId='3'><w:abstractNumId w:val='+2'/><w:lvlOverride w:ilvl='0'><w:startOverride w:val='7'/></w:lvlOverride></w:num>";
+        let item = |id, words| {
+            wps(
+                &format!("<w:numPr><w:numId w:val='{id}'/></w:numPr>"),
+                words,
+            )
+        };
+        let d = word_with(
+            "numbering-aliases",
+            &(item("03", "Seven") + &item("3", "Eight")),
+            &[("word/numbering.xml", lists)],
+        );
+        assert_eq!(chapters_of(&d)[0].1, ["7. Seven\n\n8. Eight"]);
+    }
+
+    #[test]
+    fn r6_text_word_part_headings_keep_their_names_and_annotations() {
+        let part = |name| {
+            format!(
+                "<w:p><w:pPr><w:pStyle w:val='Heading1'/></w:pPr><w:r><w:t>{name}</w:t><w:footnoteReference w:id='1'/><w:commentReference w:id='1'/></w:r></w:p>"
+            )
+        };
+        let chapter = |name| wps("<w:pStyle w:val='Heading2'/>", name);
+        let body = part("Summer")
+            + &chapter("Chapter One")
+            + &wp("Warm light.")
+            + &part("Winter")
+            + &chapter("Chapter Two")
+            + &wp("Cold light.");
+        let footnote = format!("<w:footnote w:id='1'>{}</w:footnote>", wp("A long day."));
+        let comment = format!("<w:comment w:id='1'>{}</w:comment>", wp("Check season."));
+        let d = word_with(
+            "annotated-parts",
+            &body,
+            &[
+                ("word/footnotes.xml", &footnote),
+                ("word/comments.xml", &comment),
+            ],
+        );
+        let parts: Vec<_> = d.shape.parts.iter().map(|p| p.title.as_deref()).collect();
+        assert_eq!(parts, [Some("Summer"), Some("Winter")]);
+        let chapters = chapters_of(&d);
+        assert_eq!(
+            chapters.iter().map(|c| c.0).collect::<Vec<_>>(),
+            ["Chapter One", "Chapter Two"]
+        );
+        let first = chapters[0].1.join("\n");
+        for words in ["Warm light.", "A long day.", "Check season."] {
+            assert!(first.contains(words), "{first}");
+        }
+    }
+
+    #[test]
+    fn r6_text_word_comments_keep_percent_signs_inside_one_note() {
+        let body = "<w:p><w:r><w:t>The bell.</w:t><w:commentReference w:id='1'/></w:r></w:p>";
+        let comment = format!(
+            "<w:comment w:id='1' w:author='A%%B'>{}</w:comment>",
+            wp("Keep 50%% and increase by 10%")
+        );
+        let d = word_with("comment-percent", body, &[("word/comments.xml", &comment)]);
+        let chapters = chapters_of(&d);
+        let scene = chapters[0].1[0];
+        let ranges = crate::notes::note_ranges(scene);
+        assert_eq!(ranges.len(), 1, "{scene}");
+        let (start, end) = ranges[0];
+        assert_eq!(
+            &scene[start..end],
+            "%% A%\\%B: Keep 50%\\% and increase by 10% %%"
+        );
+    }
+
+    #[test]
+    fn r6_text_word_heading_nine_does_not_hide_inferred_chapters() {
+        for level in [8, 9] {
+            let title = wps(&format!("<w:pStyle w:val='Heading{level}'/>"), "The Lamp");
+            let body = title
+                + &wp("Chapter One")
+                + &wp("Light at dawn.")
+                + &wp("Chapter Two")
+                + &wp("Rain at dusk.");
+            let d = word(&format!("deep-chapter-{level}"), &body);
+            assert_eq!(d.title, "The Lamp");
+            assert_eq!(
+                chapters_of(&d),
+                [
+                    ("Chapter One", vec!["Light at dawn."]),
+                    ("Chapter Two", vec!["Rain at dusk."])
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn r5_text_word_matches_numeric_notes_and_comments() {
         let body = "<w:p><w:r><w:t>The lamp.</w:t><w:footnoteReference w:id='7'/><w:endnoteReference w:id='08'/><w:commentReference w:id='+9'/></w:r></w:p>";
         let note = format!("<w:footnote w:id='07'>{}</w:footnote>", wp("Blue wick."));
@@ -3015,7 +3117,7 @@ After.";
         assert_eq!(d.title, "The Door");
         assert_eq!(
             d.before,
-            "%% Ada Quill: A better name? %%\n\nIt was dark %% Bo: How dark? 100% Say it. %%, and cold."
+            "%% Ada Quill: A better name? %%\n\nIt was dark %% Bo: How dark? 100%\\% Say it. %%, and cold."
         );
         assert_eq!(
             chapters_of(&d),

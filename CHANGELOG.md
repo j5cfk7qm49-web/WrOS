@@ -2,9 +2,13 @@
 
 ## Next release
 
+- Signing in again right after you sign out no longer gets stuck while the sound shuts down.
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted.
+- Empty headings no longer add scene breaks to an export.
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
+- Read aloud keeps a name like J. Smith in the same sentence.
+- Changing Jellyfin or Plex tracks keeps music paused.
 - Percent signs in inline code stay as written. They can't hide a private note's warning.
 - Fixing a name keeps its possessive ending.
 - If a file gets in the way while an outline move is being undone, WrOS keeps both files and says
@@ -123,6 +127,7 @@
   Bringing in a draft:
   - Word endnotes come in as footnotes, and comments as notes to yourself. Text boxes and moved text
     come in once. A missing footnote no longer refuses the whole draft.
+  - A Word title styled as Heading 9 no longer hides chapters named in plain text.
   - A draft that stops halfway leaves nothing that looks like a finished project.
 
   Smaller things:

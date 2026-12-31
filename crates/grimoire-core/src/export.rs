@@ -1570,16 +1570,21 @@ fn side_alone(line: &str) -> bool {
         .any(|side| line == side.sign().trim_end())
 }
 
+/// The sign was read before trimming, so `# ` is still a heading rather
+/// than a scene break. An aligned quotation can also end with just its sign.
+fn empty_sign(line: &str, (kind, sign): (crate::clean::Block, usize)) -> bool {
+    use crate::clean::Block as Sign;
+    let (side, words) = Side::of(line);
+    (matches!(kind, Sign::Heading(_)) || (kind == Sign::Quote && side != Side::Left))
+        && words.get(sign..).is_none_or(|s| s.trim().is_empty())
+}
+
 /// The first paragraph of `text`, and what comes after it. That is a line,
 /// and the next one too where a backslash ends it.
 fn paragraph(text: &str) -> (&str, &str) {
     let line = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
-    let goes_on = |line: &str| {
-        let slashes = line.bytes().rev().take_while(|&b| b == b'\\').count();
-        slashes % 2 == 1 && slashes < line.len()
-    };
     let (mut start, mut end) = (0, line(0));
-    while goes_on(text[start..end].trim()) {
+    while crate::clean::goes_on(text[start..end].trim(), start > 0) {
         let next = line((end + 1).min(text.len()));
         if end == text.len() || text[end + 1..next].trim().is_empty() {
             // Nothing comes after it, so it says nothing.
@@ -1628,11 +1633,12 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
         }
         y += count;
         rest = after.strip_prefix('\n').unwrap_or(after);
-        let (side, mark, words) = signs(l, kind);
-        let block = if l.is_empty() || side_alone(l) {
+        if l.is_empty() || side_alone(l) || empty_sign(l, kind) {
             gap = true;
             continue;
-        } else if let Some(found) = alone(words) {
+        }
+        let (side, mark, words) = signs(l, kind);
+        let block = if let Some(found) = alone(words) {
             if code.as_mut().is_some_and(|inside| inside(offset)) {
                 Block::Para(l)
             } else {
@@ -3610,6 +3616,78 @@ mod tests {
             trim: None,
             parts: None,
             scope: Scope::Whole,
+        }
+    }
+
+    fn exports_with_empty_paragraphs(
+        marks: &str,
+        notes: bool,
+    ) -> (String, Vec<(String, String)>, String) {
+        let footnote = if notes {
+            "\nThe tide came in[^a].\n\n[^a]: The dock was quiet.\n"
+        } else {
+            ""
+        };
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "novel.toml", "title = \"The Lantern\"\n");
+        put(
+            dir.path(),
+            "manuscript/01-Chapter/01-Scene.md",
+            &format!("The lamp was lit.\n{marks}\n#\nThere was a knock.\n{footnote}"),
+        );
+        let project = Project::load(dir.path()).unwrap();
+        let files = export(&project, &all_options()).unwrap().files;
+        let read = |suffix| {
+            let path = files
+                .iter()
+                .find(|path| path.extension().is_some_and(|ext| ext == suffix))
+                .unwrap();
+            fs::read(path).unwrap()
+        };
+        let markdown = String::from_utf8(read("md")).unwrap();
+        let word = docx_paragraphs(text_of(&unzip_bytes(&read("docx")), "word/document.xml"));
+        let ebook = unzip_bytes(&read("epub"))
+            .into_iter()
+            .filter_map(|(_, bytes)| String::from_utf8(bytes).ok())
+            .find(|text| text.contains("The lamp was lit."))
+            .unwrap();
+        (markdown, word, ebook)
+    }
+
+    fn assert_one_scene_break(notes: bool) {
+        let (markdown, word, ebook) = exports_with_empty_paragraphs("# ", notes);
+        let md = markdown.lines().filter(|line| *line == "\\#").count();
+        let docx = word
+            .iter()
+            .filter(|(style, _)| style == "SceneBreak")
+            .count();
+        let epub = ebook.matches("class=\"break\"").count();
+        assert_eq!([md, docx, epub], [1; 3], "Markdown, Word and EPUB");
+    }
+
+    #[test]
+    fn empty_headings_do_not_print_as_scene_breaks() {
+        assert_one_scene_break(false);
+    }
+
+    #[test]
+    fn empty_headings_do_not_print_as_scene_breaks_with_footnotes() {
+        assert_one_scene_break(true);
+    }
+
+    #[test]
+    fn empty_aligned_paragraphs_do_not_stop_exporting() {
+        let (markdown, word, ebook) =
+            exports_with_empty_paragraphs("{.center} ## \n{.right} > \n{.right} > \\\n", false);
+        let word = word
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for text in [markdown, word, ebook] {
+            let lamp = text.find("The lamp was lit.").unwrap();
+            let knock = text.find("There was a knock.").unwrap();
+            assert!(lamp < knock, "{text}");
         }
     }
 

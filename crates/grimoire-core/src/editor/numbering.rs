@@ -96,14 +96,15 @@ impl Editor {
                 };
                 let rebase = matches!(form, Form::Keep(Block::Number(n), origin)
                     if n > 1 && restart.is_some_and(|first| origin > first));
-                if rebase
-                    || matches!(form, Form::Continue(_))
-                    || !scan.is_continued()
-                        && (matches!(scan.kind(text).0, Block::Heading(_))
-                            || crate::prose::is_scene_break(Side::of(text).1))
-                    || matches!(form, Form::Keep(Block::Number(1), origin)
-                        if restart.is_some_and(|first| origin >= first))
-                    || matches!(form, Form::Read) && scan.kind(text).0 == Block::Number(1)
+                if y >= start
+                    && (rebase
+                        || matches!(form, Form::Continue(_))
+                        || !scan.is_continued()
+                            && (matches!(scan.kind(text).0, Block::Heading(_))
+                                || crate::prose::is_scene_break(Side::of(text).1))
+                        || matches!(form, Form::Keep(Block::Number(1), origin)
+                            if restart.is_some_and(|first| origin >= first))
+                        || matches!(form, Form::Read) && scan.kind(text).0 == Block::Number(1))
                 {
                     restart = None;
                 }

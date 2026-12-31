@@ -60,9 +60,12 @@ pub fn step_aside(root: &Path, path: &Path) -> Result<Option<PathBuf>> {
             1 => String::new(),
             n => format!(", {n}"),
         };
-        let aside = path.with_file_name(format!("{stem} (changed {day}{more}).{ext}"));
-        match crate::atomic::publish_new(path, &aside) {
-            Ok(()) => return Ok(Some(aside)),
+        let end = format!(" (changed {day}{more}).{ext}");
+        match crate::names::with_affixes("", &stem, &end, |name| {
+            let aside = path.with_file_name(name);
+            crate::atomic::publish_new(path, &aside).map(|()| aside)
+        }) {
+            Ok(aside) => return Ok(Some(aside)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 1000 => tries += 1,
             Err(e) => {
                 return Err(e).with_context(|| {
@@ -162,6 +165,32 @@ fn remember(root: &Path, path: &Path, print: Fingerprint) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r6_long_export_names_leave_room_for_the_preserved_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = root.join(format!("{}a.docx", "é".repeat(124)));
+        let date = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        fs::write(&file, "The earlier export.").unwrap();
+        fs::File::open(&file).unwrap().set_modified(date).unwrap();
+        let first = step_aside(root, &file).unwrap().unwrap();
+        fs::write(&file, "The edited export.").unwrap();
+        fs::File::open(&file).unwrap().set_modified(date).unwrap();
+        let second = put(root, &file, b"The new export.").unwrap().unwrap();
+        assert_eq!(fs::read(&first).unwrap(), b"The earlier export.");
+        assert_eq!(fs::read(&second).unwrap(), b"The edited export.");
+        assert_eq!(fs::read(&file).unwrap(), b"The new export.");
+        assert_eq!(second.extension().unwrap(), "docx");
+        assert!(
+            second
+                .file_stem()
+                .unwrap()
+                .to_string_lossy()
+                .contains(", 2)")
+        );
+    }
 
     #[test]
     fn a_project_that_went_away_isnt_made_again_for_the_list() {

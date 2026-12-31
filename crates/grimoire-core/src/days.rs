@@ -74,8 +74,9 @@ pub fn record(root: &Path, day: Day) -> Result<()> {
         Err(e) => return Err(e.into()),
     };
     let mut lines: Vec<&[u8]> = before
-        .split(|&b| b == b'\n')
-        .filter(|l| !l.is_empty() && day_on(l).is_none_or(|d| d.date != day.date))
+        .split_inclusive(|&b| b == b'\n')
+        .map(|l| l.strip_suffix(b"\n").unwrap_or(l))
+        .filter(|l| day_on(l).is_none_or(|d| d.date != day.date))
         .collect();
     let after = lines
         .iter()
@@ -256,6 +257,20 @@ mod tests {
             written,
             without_footnotes: None,
         }
+    }
+
+    #[test]
+    fn r6_record_keeps_blank_lines_and_unreadable_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("manuscript")).unwrap();
+        std::fs::create_dir(root.join(".grimoire")).unwrap();
+        std::fs::write(path(root), b"\n2026-12-01 2 2\n\n\xff\n\n").unwrap();
+        record(root, day("2026-12-01", 3, 3)).unwrap();
+        assert_eq!(
+            std::fs::read(path(root)).unwrap(),
+            b"\n\n\xff\n\n2026-12-01 3 3\n"
+        );
     }
 
     #[test]

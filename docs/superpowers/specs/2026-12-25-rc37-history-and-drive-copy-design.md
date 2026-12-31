@@ -165,7 +165,7 @@ The screen lists what will go, with counts, and what stays. The writer types the
 | The timeline here, and on Drive | The old folder from before the conversion |
 | The Trash, milestones and scene variants | Other devices, until they have been online |
 | Sync's own copies of the last agreed text | Anything other programs or people copied from Drive |
-| On Drive: old copies, dated folders and the timeline | Drive's own bin and the earlier versions of the readable files, which Google keeps for about 30 days |
+| On Drive: old copies, dated folders and the timeline | Drive's own bin, which keeps deleted files for 30 days. Earlier versions of readable files can stay longer, including versions marked Keep forever. |
 
 - Milestones, variants and the Trash can be kept with one switch. The list says how many there are.
 - **Order:** write down that a Forget is under way; make the new book without a past; check that it says exactly what the old one said; then clear.

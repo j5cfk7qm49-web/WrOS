@@ -341,8 +341,18 @@ enum WordId<'a> {
 
 impl<'a> WordId<'a> {
     fn read(node: Xml<'a, '_>) -> Option<Self> {
-        let id = attr(node, "id")?;
-        Some(id.trim().parse().map_or(Self::Literal(id), Self::Decimal))
+        attr(node, "id").map(Self::parse)
+    }
+
+    fn parse(id: &'a str) -> Self {
+        id.trim().parse().map_or(Self::Literal(id), Self::Decimal)
+    }
+
+    fn canonical(id: &'a str) -> String {
+        match WordId::parse(id) {
+            Self::Decimal(id) => id.to_string(),
+            Self::Literal(id) => id.to_owned(),
+        }
     }
 }
 
@@ -382,7 +392,7 @@ impl ListRef {
     fn read(props: Option<Xml>) -> ListRef {
         let list = props.and_then(|p| child(p, "numPr"));
         ListRef {
-            id: list.and_then(|n| val(n, "numId")).map(String::from),
+            id: list.and_then(|n| val(n, "numId")).map(WordId::canonical),
             level: list
                 .and_then(|n| val(n, "ilvl"))
                 .map(|n| n.parse().unwrap_or(u8::MAX)),
@@ -569,7 +579,8 @@ impl Lists {
             match word(n) {
                 "num" => {
                     if let (Some(id), Some(plan)) = (attr(n, "numId"), val(n, "abstractNumId")) {
-                        out.plans.insert(id.to_string(), plan.to_string());
+                        let id = WordId::canonical(id);
+                        out.plans.insert(id.clone(), WordId::canonical(plan));
                         for change in n.children().filter(|c| word(*c) == "lvlOverride") {
                             if let Some(at @ 0..=8) =
                                 attr(change, "ilvl").and_then(|s| s.parse::<usize>().ok())
@@ -577,7 +588,7 @@ impl Lists {
                                 let start = number(change, "startOverride");
                                 let level = child(change, "lvl").map(ListLevel::read);
                                 if start.is_some() || level.is_some() {
-                                    out.overrides.entry(id.to_string()).or_default()[at] =
+                                    out.overrides.entry(id.clone()).or_default()[at] =
                                         Some(LevelOverride { start, level });
                                 }
                             }
@@ -593,7 +604,7 @@ impl Lists {
                             continue;
                         };
                         out.levels
-                            .insert((plan.to_string(), at), ListLevel::read(level));
+                            .insert((WordId::canonical(plan), at), ListLevel::read(level));
                     }
                 }
                 _ => {}
@@ -956,7 +967,8 @@ impl<'a, 'i> Reader<'a, 'i> {
             Some(number) => number,
             None => String::new(),
         };
-        if !text.is_empty() {
+        let named = !text.is_empty();
+        if named {
             self.out.push(match level {
                 0 => Block::Title(text),
                 _ => Block::Heading(level, text),
@@ -964,19 +976,30 @@ impl<'a, 'i> Reader<'a, 'i> {
         } else if ruled {
             self.out.push(Block::Break);
         }
-        self.out.extend(comments.into_iter().map(Block::Para));
-        self.references(notes);
+        self.out.extend(comments.into_iter().map(|comment| {
+            if named {
+                Block::HeadingNote(comment, vec![])
+            } else {
+                Block::Para(comment)
+            }
+        }));
+        self.references(notes, named);
     }
 
     /// A heading becomes a name in the outline, so the notes on it stand
     /// under it.
-    fn references(&mut self, notes: Vec<String>) {
+    fn references(&mut self, notes: Vec<String>, heading: bool) {
         if !notes.is_empty() {
             let text = notes
                 .iter()
                 .map(|label| format!("[^{label}]"))
                 .collect::<Vec<_>>();
-            self.out.push(Block::Noted(text.join(" "), notes));
+            let text = text.join(" ");
+            self.out.push(if heading {
+                Block::HeadingNote(text, notes)
+            } else {
+                Block::Noted(text, notes)
+            });
         }
     }
 
@@ -1010,12 +1033,12 @@ impl<'a, 'i> Reader<'a, 'i> {
                 } => {
                     self.out.push(Block::Break);
                     self.out.extend(comments.into_iter().map(Block::Para));
-                    self.references(notes);
+                    self.references(notes, false);
                 }
                 read if alone => {
                     self.out.push(Block::Para(read.marked));
                     self.out.extend(read.comments.into_iter().map(Block::Para));
-                    self.references(read.notes);
+                    self.references(read.notes, false);
                 }
                 read if !read.text.is_empty() => {
                     para.push(read.text);
@@ -1225,13 +1248,14 @@ impl<'a, 'i> Reader<'a, 'i> {
             }
             let who = attr(comment, "author").unwrap_or("").trim();
             let who = if who.is_empty() { "Comment" } else { who };
-            let words = format!("{who}: {words}")
-                .replace("%\\%", "%")
-                .replace("%%", "%");
-            found.pieces.push(Piece::Comment(format!(
-                "%% {} %%",
-                words.trim().trim_end_matches('%')
-            )));
+            let who = marked(&[Run {
+                text: who.to_owned(),
+                italic: false,
+                bold: false,
+            }]);
+            found
+                .pieces
+                .push(Piece::Comment(format!("%% {who}: {} %%", words.trim())));
         }
     }
 
@@ -1244,9 +1268,11 @@ impl<'a, 'i> Reader<'a, 'i> {
         std::mem::replace(&mut self.out, out)
             .into_iter()
             .filter_map(|b| match b {
-                Block::Title(t) | Block::Heading(_, t) | Block::Para(t) | Block::Noted(t, _) => {
-                    Some(t)
-                }
+                Block::Title(t)
+                | Block::Heading(_, t)
+                | Block::Para(t)
+                | Block::Noted(t, _)
+                | Block::HeadingNote(t, _) => Some(t),
                 Block::Break => None,
             })
             .collect()

@@ -157,6 +157,10 @@ impl Sheets {
         self.top_of(self.pages.len() as u32)
     }
 
+    fn clamp_scroll(&self, scroll: f32, high: f32) -> f32 {
+        scroll.clamp(0.0, (self.height() - high).max(0.0)).round()
+    }
+
     fn left(&self, page: u32, area: Rect) -> f32 {
         let width = self.pages.get(page as usize).map_or(0.0, |p| p.width);
         let room = f32::from(area.width) * CELL.0 - (width * self.scale).round();
@@ -261,21 +265,39 @@ impl PageView {
         if self.press.as_ref().is_some_and(|p| p.ask(ask)) {
             return true;
         }
-        self.press = None;
-        self.coming = None;
-        self.drawing = false;
-        self.letters_for = None;
-        self.says = Some("The page helper stopped. Your words are safe.".into());
+        self.disconnected();
         false
+    }
+
+    fn disconnected(&mut self) {
+        self.press = None;
+        self.letters_for = None;
+        self.stopped("The page helper stopped. Your words are safe.".into());
+    }
+
+    fn stopped(&mut self, message: String) {
+        let asked = self.asked.take();
+        let coming = self.coming.take();
+        if let Some((_, sheets)) = asked.or(coming) {
+            self.failed = Some(sheets.revision);
+        } else if self.failed.is_none() {
+            self.failed = self.shown.as_ref().map(|s| s.revision.clone());
+        }
+        self.drawing = false;
+        self.says = Some(message);
     }
 
     /// What the page's helper has said since.
     fn hear(&mut self) {
-        let Some(press) = &self.press else {
-            return;
-        };
-        let news: Vec<Told> = press.told.try_iter().collect();
-        for told in news {
+        while let Some(press) = &self.press {
+            let told = match press.told.try_recv() {
+                Ok(told) => told,
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.disconnected();
+                    break;
+                }
+            };
             match told {
                 Told::Letters(letters) => self.letters = Some(letters),
                 Told::Laid(turn, laid) => self.laid(turn, laid),
@@ -287,15 +309,7 @@ impl PageView {
                     }
                 }
                 Told::Drawn(turn, drawn) => self.drawn(turn, drawn),
-                Told::Gone(why) => {
-                    // The words are where they were. It starts again at the
-                    // next change.
-                    let waited = self.asked.take().or(self.coming.take());
-                    let about = waited.as_ref().map(|w| &w.1).or(self.shown.as_ref());
-                    self.failed = about.map(|s| s.revision.clone());
-                    self.drawing = false;
-                    self.says = Some(format!("{why} · your words are safe"));
-                }
+                Told::Gone(why) => self.stopped(format!("{why} · your words are safe")),
             }
         }
     }
@@ -366,10 +380,12 @@ impl PageView {
             (None, Some(sheets)) if self.asked.is_none() => (self.turn, sheets),
             _ => return,
         };
-        let cuts = sheets.missing(&sheets.in_view(self.scroll, high));
+        let scroll = sheets.clamp_scroll(self.scroll, high);
+        let cuts = sheets.missing(&sheets.in_view(scroll, high));
         if cuts.is_empty() {
             // A page with nothing in view would never be shown.
             if let Some((_, sheets)) = self.coming.take() {
+                self.scroll = scroll;
                 self.shown = Some(sheets);
                 self.echo = None;
             }
@@ -643,8 +659,7 @@ impl App {
             }
             view.caret = at;
         }
-        let most = (sheets.height() - high).max(0.0);
-        view.scroll = view.scroll.clamp(0.0, most).round();
+        view.scroll = sheets.clamp_scroll(view.scroll, high);
     }
 
     /// The row the cursor goes to with Up, Down and their like. False: the
@@ -855,10 +870,7 @@ fn draw_echo(
     let inks: Vec<_> = typed
         .new
         .chars()
-        .map(|c| {
-            let c = if c == ' ' { '\u{a0}' } else { c };
-            letters.drawn.get(&(c, look))
-        })
+        .map(|c| letters.ink(c, look))
         .collect::<Option<_>>()?;
     let px = |points: f32| (points * sheets.scale).round() as i32;
     let page = sheets.pages.get(from.page as usize)?;

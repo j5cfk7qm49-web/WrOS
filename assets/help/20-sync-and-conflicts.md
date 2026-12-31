@@ -120,9 +120,10 @@ as your files take here. The page says how much that is before you say yes.
   Anything left waits for the next run.
 - It waits while the battery is at 20% or less.
 - The first copy also waits if sync is running.
-- The Backups page says when the last copy was made, and names files that can't be copied. If a copy
-  has been behind for a day, WrOS tells you. If a check fails, the page shows the problem
-  until WrOS can check again.
+- The Backups page says when the last copy was made. If files can't be copied, the page marks the
+  copy as incomplete. It counts the missing files and names up to five of them. If a copy has been
+  behind for a day, WrOS tells you.
+  If a check fails, the page shows the problem until WrOS can check again.
 - The list includes reading places too large to copy. A reading place can be up to 1 MB.
 - *Copy everything now* looks right away. While it runs, that line shows the copy is running.
   *Stop keeping a complete copy* stops uploads of complete copies in every window. What is on
@@ -142,6 +143,7 @@ two of each project. WrOS keeps the newest copy and prefers a complete older one
 Keep project sync on until Drive confirms that Forget history has cleared earlier copies. With sync off, old copies can stay on Drive. If the newest copy is
 damaged, try the other one.
 If several files have the same name, WrOS looks for one that matches the copy. To unpack your notes, you need 512 MiB free plus twice the size of your notes.
+WrOS can keep using a verified file on Drive even if another file has the same name. If a file changes while WrOS is packing it, it may wait for the next copy.
 The latest copy from the same laptop comes first even if its clock went back or you renamed the project.
 If an upload disappears before it finishes or its file list is too big to bring back,
 WrOS reports the problem and keeps the previous copy.

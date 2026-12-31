@@ -106,6 +106,34 @@ fn history_is_forgotten_only_after_the_name_is_typed() {
 }
 
 #[test]
+fn forgetting_distinguishes_drive_versions_from_the_bin() {
+    let mut d = talkative("forget-drive-versions");
+    fs::write(d.app.project.root.join(".grimoire/sync.json"), "{}").unwrap();
+    d.app.open_forget();
+    d.draw();
+    let screen = d.screen();
+    let (left, first) = d.place("Stays:").unwrap_or_else(|| panic!("{screen}"));
+    let buf = d.term.backend().buffer();
+    let stays = (first..buf.area.height)
+        .map(|y| {
+            (left..buf.area.width)
+                .map(|x| buf[(x, y)].symbol())
+                .take_while(|&cell| cell != "│")
+                .collect::<String>()
+        })
+        .take_while(|row| !row.trim_start().starts_with("Type "))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let stays = stays.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        stays.contains(
+            "Drive keeps deleted files in its bin for 30 days. Earlier versions can stay longer."
+        ),
+        "{screen}"
+    );
+}
+
+#[test]
 fn the_trash_stays_if_the_writer_says_so() {
     let mut d = talkative("forget-keep");
     let root = d.app.project.root.clone();

@@ -104,6 +104,68 @@ fn lamp_later() -> Files {
 }
 
 #[test]
+fn r6_bad_sequence_names_do_not_advance_the_copy_counter() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    shelf.files.borrow_mut().insert(
+        "projects/the-lamp/red/copy-18446744073709551615-0000000000000000.json".into(),
+        vec![b"damaged list".to_vec()],
+    );
+    assert_eq!(copy(&shelf, &lamp_later(), "red", 2).number, 2);
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp(), "red", 3);
+    out.last = u64::MAX;
+    assert!(matches!(
+        send(&shelf, &out, &mut Marks::default(), &mut || true),
+        Err(Trouble::Here(_))
+    ));
+}
+
+#[test]
+fn r6_copy_checks_unhashed_files_before_reuse_or_retention() {
+    let shelf = StandIn::default();
+    copy(&shelf, &lamp(), "red", 1);
+    copy(&shelf, &lamp_later(), "red", 2);
+    let at = format!(
+        "projects/the-lamp/files/{}",
+        Mark::of_bytes(b"a better map").sha256
+    );
+    shelf
+        .files
+        .borrow_mut()
+        .insert(at.clone(), vec![b"a broken map".to_vec()]);
+    copy(&shelf, &files(&[(BOOK, "Dawn.")]), "red", 3);
+    assert_eq!(look(&shelf).unwrap().found[1].manifest.number, 1);
+
+    shelf
+        .files
+        .borrow_mut()
+        .insert(at.clone(), vec![b"a broken map".to_vec()]);
+    assert_eq!(copy(&shelf, &lamp_later(), "red", 4).waiting.len(), 0);
+    assert_eq!(shelf.files.borrow()[&at], [b"a better map".to_vec()]);
+}
+
+#[test]
+fn r6_copy_reuses_a_verified_duplicate_without_trying_to_replace_it() {
+    for sums in [true, false] {
+        let shelf = StandIn::default();
+        shelf.sums.set(sums);
+        copy(&shelf, &lamp(), "red", 1);
+        let at = format!(
+            "projects/the-lamp/files/{}",
+            Mark::of_bytes(b"a map").sha256
+        );
+        let copies = vec![b"a mat".to_vec(), b"a map".to_vec()];
+        shelf.files.borrow_mut().insert(at.clone(), copies.clone());
+        let sent = copy(&shelf, &lamp(), "red", 2);
+        assert!(sent.waiting.is_empty());
+        assert_eq!(sent.uploaded, 0);
+        assert_eq!(shelf.files.borrow()[&at], copies);
+        assert_eq!(newest(&shelf, "red").unwrap(), lamp());
+    }
+}
+
+#[test]
 fn a_copy_comes_back_whole() {
     let shelf = StandIn::default();
     let sent = copy(&shelf, &lamp(), "red", 1);
@@ -231,13 +293,14 @@ fn a_damaged_or_missing_file_is_named_and_the_copy_before_is_whole() {
     assert_eq!(look(&shelf).unwrap().found[0].missing, ["notes/map.png"]);
     assert_eq!(copy(&shelf, &lamp_later(), "red", 4).uploaded, 1);
     assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
-    // Two files of one name, and one of them wrong.
+    // Two files of one name, and one of them wrong. Keep the good one safe.
     shelf.sums.set(true);
     let mut two = good.clone();
     two.insert(0, b"Wren lit the odd lamp.".to_vec());
-    shelf.files.borrow_mut().insert(at.clone(), two);
+    shelf.files.borrow_mut().insert(at.clone(), two.clone());
     copy(&shelf, &lamp_later(), "red", 5);
-    assert_eq!(shelf.files.borrow()[&at], good);
+    assert_eq!(shelf.files.borrow()[&at], two);
+    assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
 }
 
 #[test]
@@ -265,7 +328,15 @@ fn a_damaged_list_is_refused_and_replaced() {
         shelf.files.borrow_mut().insert(name.clone(), good);
     }
     shelf.files.borrow_mut().get_mut(&name).unwrap()[0].clear();
-    assert_eq!(copy(&shelf, &lamp_later(), "red", 3).number, 3);
+    let dir = tempfile::tempdir().unwrap();
+    let mut out = outgoing(dir.path(), &lamp_later(), "red", 3);
+    out.last = 2; // The laptop still knows the number of the damaged copy.
+    assert_eq!(
+        send(&shelf, &out, &mut Marks::default(), &mut || true)
+            .unwrap()
+            .number,
+        3
+    );
     assert!(!shelf.names().contains(&name));
     assert!(look(&shelf).unwrap().refused.is_empty());
     assert_eq!(newest(&shelf, "red").unwrap(), lamp_later());
@@ -909,13 +980,23 @@ fn r5_a_pack_uses_its_current_member_names() {
         .unwrap();
     out.files.push(Source {
         name: "places.zip".into(),
-        what: What::Pack(vec![("first/place.json".into(), path.clone())]),
+        what: What::Pack {
+            members: vec![PackMember {
+                name: "first/place.json".into(),
+                root: dir.path().to_path_buf(),
+                relative: "place.json".into(),
+            }],
+            limit: Some(1024 * 1024),
+        },
         own: None,
         must: None,
     });
     let mut marks = Marks::default();
     send(&shelf, &out, &mut marks, &mut || true).unwrap();
-    out.files[1].what = What::Pack(vec![("second/place.json".into(), path)]);
+    let What::Pack { members, .. } = &mut out.files[1].what else {
+        unreachable!();
+    };
+    members[0].name = "second/place.json".into();
     send(&shelf, &out, &mut marks, &mut || true).unwrap();
     let current = look(&shelf).unwrap().found.remove(0).manifest;
     let (got, bad) = bring(&shelf, &current);

@@ -191,7 +191,13 @@ impl Places {
         } else {
             spot.at.col
         };
-        Some(At { col, ..spot.at })
+        let to = At { col, ..spot.at };
+        if self.stands(to).is_none_or(|(there, _)| there == row) {
+            return Some(to);
+        }
+        // Where a row breaks inside a word, its end is the start of the next.
+        // Before its last letter the cursor stays in it.
+        spots.last().map(|last| last.at)
     }
 
     /// The place nearest to a point on a page.
@@ -212,14 +218,7 @@ impl Places {
         let row = row
             .checked_add_signed(rows)
             .filter(|r| *r < self.rows.len())?;
-        let to = self.in_row(row, x)?;
-        if self.stands(to).is_none_or(|(there, _)| there == row) {
-            return Some(to);
-        }
-        // Where a row breaks inside a word, its end is the start of the next.
-        // Before its last letter the cursor stays in it.
-        let last = self.spots[self.rows[row].spots.clone()].last()?;
-        Some(last.at)
+        self.in_row(row, x)
     }
 
     /// The two ends of the row the cursor is in.
@@ -335,6 +334,14 @@ mod tests {
         let end = places.ends(at(0, 1)).unwrap().1;
         assert_eq!(end, at(0, 4));
         assert_eq!(places.caret(end).unwrap().baseline, 15.0);
+    }
+
+    #[test]
+    fn r6_click_at_the_end_of_a_wrap_stays_on_that_row() {
+        let places = laid(&["Thelampwentout"]);
+        assert_eq!(places.at(0, 49.0, 15.0), Some(at(0, 4)));
+        let one = laid(&["Then"]);
+        assert_eq!(one.at(0, 49.0, 15.0), Some(at(0, 4)));
     }
 
     #[test]

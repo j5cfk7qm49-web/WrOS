@@ -522,6 +522,7 @@ impl Download {
         track: TrackRef,
         index: usize,
         budget: u64,
+        paused: bool,
     ) -> Result<Download> {
         let (tx, result) = std::sync::mpsc::channel();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -546,7 +547,7 @@ impl Download {
         }))?;
         Ok(Download {
             index,
-            paused: false,
+            paused,
             result,
             cancelled,
         })
@@ -705,7 +706,16 @@ impl Jukebox {
     /// A slow server isn't waited for: its track starts when it has come, and
     /// until then what's playing can be paused, or another one chosen.
     fn load(&mut self, i: usize) -> Result<()> {
-        self.download = None;
+        let paused = self.download.take().map_or_else(
+            || {
+                self.started
+                    && self
+                        .sink
+                        .as_ref()
+                        .is_some_and(|sink| !sink.empty() && sink.is_paused())
+            },
+            |next| next.paused,
+        );
         let Some(track) = self.queue.get(i).cloned() else {
             return Ok(());
         };
@@ -723,7 +733,8 @@ impl Jukebox {
             self.workers = Some(Downloads::new()?);
         }
         let workers = self.workers.as_ref().context("No download workers")?;
-        let download = Download::start(workers, Arc::clone(&self.loader), track, i, budget)?;
+        let download =
+            Download::start(workers, Arc::clone(&self.loader), track, i, budget, paused)?;
         let quick = download.result.recv_timeout(QUICK);
         self.download = Some(download);
         self.arrived(quick)
@@ -1405,6 +1416,15 @@ mod tests {
     }
     #[test]
     fn a_slow_track_holds_up_neither_pause_nor_next() {
+        changing_slow_tracks(true);
+    }
+
+    #[test]
+    fn a_replacement_track_keeps_playback_paused() {
+        changing_slow_tracks(false);
+    }
+
+    fn changing_slow_tracks(resume_and_pause: bool) {
         use std::sync::Mutex;
         use std::sync::mpsc::{Receiver, channel};
         let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
@@ -1479,9 +1499,11 @@ mod tests {
 
         // Another one instead: the second never starts, even when it comes.
         p.step(1).unwrap();
-        p.toggle().unwrap();
-        assert_eq!(now(), ("one".into(), false));
-        p.toggle().unwrap();
+        if resume_and_pause {
+            p.toggle().unwrap();
+            assert_eq!(now(), ("one".into(), false));
+            p.toggle().unwrap();
+        }
         go.send(()).unwrap();
         go.send(()).unwrap();
         wait_for_track(&mut p).unwrap();

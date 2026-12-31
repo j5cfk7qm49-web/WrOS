@@ -200,7 +200,11 @@ fn sentence_end(
         .map(|p| &p[p.iter().take_while(|c| opening.contains(c)).count()..]);
     let paired = end == signs && matches!(chars.get(gap..), Some([c, '.', ..]) if c.is_uppercase())
         || matches!(previous, Some([c, '.']) if c.is_uppercase());
-    let initials = (word.contains('.') || paired)
+    let name_at_start = previous.is_none()
+        && word != "I"
+        && end == signs
+        && matches!(chars.get(gap..), Some([a, b, ..]) if a.is_uppercase() && b.is_lowercase());
+    let initials = (word.contains('.') || paired || name_at_start)
         && word
             .split('.')
             .all(|w| w.chars().count() == 1 && w.chars().all(char::is_uppercase));
@@ -1082,6 +1086,15 @@ mod tests {
             said(&["« Oui. » Elle sortit."]),
             ["« Oui. »", "Elle sortit."]
         );
+    }
+
+    #[test]
+    fn a_single_initial_stays_with_the_name_it_starts() {
+        assert_eq!(
+            said(&["J. Smith arrived. It was I. Then we left."]),
+            ["J. Smith arrived.", "It was I.", "Then we left."]
+        );
+        assert_eq!(said(&["\"J. Smith arrived.\""]), ["\"J. Smith arrived.\""]);
     }
 
     #[test]

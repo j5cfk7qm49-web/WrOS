@@ -1887,6 +1887,7 @@ impl App {
             }
             self.deck.shell.backup.sync.saved(now);
             self.deck.shell.backup.auto.observe(now, true);
+            self.note_saved_after_move(&root);
         }
         for (i, copy) in &report.parked {
             self.take_disk_change(*i, DiskChange::Parked(copy.clone()));

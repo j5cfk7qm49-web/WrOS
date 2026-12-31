@@ -82,12 +82,22 @@ const ROOM: [usize; 2] = [255, 143];
 pub(crate) fn squeezed<T>(
     before: &str,
     name: &str,
-    mut put: impl FnMut(&str) -> std::io::Result<T>,
+    put: impl FnMut(&str) -> std::io::Result<T>,
 ) -> std::io::Result<T> {
     let (stem, end) = match name.rfind('.') {
         Some(dot) if dot > 0 && name.len() - dot <= 16 => name.split_at(dot),
         _ => (name, ""),
     };
+    with_affixes(before, stem, end, put)
+}
+
+/// Try a filename with a shortened stem while keeping its prefix and suffix.
+pub(crate) fn with_affixes<T>(
+    before: &str,
+    stem: &str,
+    end: &str,
+    mut put: impl FnMut(&str) -> std::io::Result<T>,
+) -> std::io::Result<T> {
     let mut fit = |room: usize| {
         let left = room.saturating_sub(before.len() + end.len()).max(1);
         put(&format!("{before}{}{end}", cut(stem, left)))

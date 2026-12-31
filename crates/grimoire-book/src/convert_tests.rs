@@ -290,8 +290,25 @@ fn r2_two_windows_converting_one_project() {
     assert!(first.is_ok() && other.unwrap().is_err());
 }
 
+thread_local! {
+    pub(super) static AFTER_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 #[test]
-fn r2_a_move_without_a_sync_guard_is_reported() {
+fn the_sync_guard_survives_an_interruption_after_publication() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    AFTER_PUBLISH.with(|flag| flag.set(true));
+    assert!(std::panic::catch_unwind(|| go(&old)).is_err());
+    assert!(moved_to(&old).unwrap().is_dir());
+    // This is the path used by both the app and the installed sync helper.
+    assert!(old.join(NOTE).is_file());
+    assert!(has_moved(&old));
+}
+
+#[test]
+fn a_move_cannot_publish_without_a_sync_guard() {
     let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     let old = project(dir.path());
@@ -301,7 +318,8 @@ fn r2_a_move_without_a_sync_guard_is_reported() {
         }
     });
     assert!(result.is_err());
-    assert!(moved_to(&old).unwrap().is_dir());
+    assert!(moved_to(&old).is_none());
+    assert_eq!(beside(&old), ["The Lamp"]);
 }
 
 #[test]
@@ -446,6 +464,103 @@ fn r4_retry_clears_a_copy_interrupted_before_building() {
 
 thread_local! {
     pub(super) static AFTER_COPY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(super) static AFTER_COMPARE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
+#[test]
+fn r6_conversion_leaves_recovery_that_arrives_during_the_checks() {
+    const KEPT: &str = ".grimoire/recovery/manuscript/01-Part/01-Harbour/01-Wren.md";
+    fn keep(old: &Path) {
+        let at = old.join(KEPT);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, "Recovered lantern words.").unwrap();
+    }
+
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    for late in [false, true] {
+        let room = dir.path().join(if late { "after" } else { "before" });
+        fs::create_dir(&room).unwrap();
+        let old = project(&room);
+        let new = place_for(&old).unwrap();
+        let result = convert(&old, &AtomicBool::new(false), &mut |step| {
+            if step == Step::Checking {
+                if late {
+                    AFTER_COMPARE.with(|hook| hook.set(Some(keep)));
+                } else {
+                    keep(&old);
+                }
+            }
+        });
+        assert_eq!(
+            fs::read_to_string(old.join(KEPT)).unwrap(),
+            "Recovered lantern words."
+        );
+        assert!(
+            result.is_err(),
+            "published with unsettled words: {result:?}"
+        );
+        assert!(!new.exists());
+        assert!(!has_moved(&old));
+        fs::remove_file(old.join(KEPT)).unwrap();
+        assert_eq!(go(&old).unwrap(), new);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r6_retry_clears_only_its_own_interrupted_copy_after_rename() {
+    let interrupted = |old: &Path| {
+        let interrupted = std::panic::catch_unwind(|| {
+            AFTER_COPY.set(true);
+            go(old)
+        })
+        .expect_err("the conversion did not reach the interruption");
+        assert_eq!(
+            interrupted.downcast_ref::<&str>(),
+            Some(&"interrupted after copying")
+        );
+        let pending = list()
+            .unwrap()
+            .1
+            .into_iter()
+            .rev()
+            .find(|m| m.trying && m.old == old)
+            .unwrap();
+        pending.hidden.unwrap()
+    };
+
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    for synced in [false, true] {
+        let room = dir.path().join(if synced { "synced" } else { "unsynced" });
+        fs::create_dir(&room).unwrap();
+        let old = project(&room);
+        if synced {
+            identify(&old, '1');
+        }
+        let first = interrupted(&old);
+        let renamed = room.join("Renamed");
+        fs::rename(&old, &renamed).unwrap();
+        let replacement = project(&room);
+        if synced {
+            identify(&replacement, '2');
+        }
+        let second = interrupted(&replacement);
+        assert_ne!(first, second);
+        assert!(first.exists());
+        go(&renamed).unwrap();
+        assert!(
+            !first.exists(),
+            "the same project left its interrupted copy behind"
+        );
+        assert!(second.exists());
+        let pending: Vec<_> = list().unwrap().1.into_iter().filter(|m| m.trying).collect();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].hidden.as_ref(), Some(&second));
+        go(&replacement).unwrap();
+        assert!(!second.exists());
+    }
 }
 
 #[test]

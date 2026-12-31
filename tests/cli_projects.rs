@@ -45,13 +45,22 @@ fn suggested_commands_pass_one_absolute_path_to_the_shell() {
             );
         }
     }
-    for args in [
-        &["new", "one", "extra"][..],
-        &["copy", "one", "extra"],
-        &["import", "The Long Night.md", "one", "extra"],
-        &["one", "extra"],
+    for (args, diagnostic) in [
+        (&["new", "one", "extra"][..], "new takes one project folder"),
+        (
+            &["copy", "one", "extra"],
+            "usage: grimoire copy [project folder]",
+        ),
+        (
+            &["import", "The Long Night.md", "one", "extra"],
+            "import takes a draft and one project folder",
+        ),
+        (&["one", "extra"], "give one project folder or copy to open"),
     ] {
-        assert!(!cli(args).status.success());
+        let result = cli(args);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(!result.status.success(), "{args:?}: {stderr}");
+        assert!(stderr.contains(diagnostic), "{args:?}: {stderr}");
     }
 }
 

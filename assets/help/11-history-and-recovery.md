@@ -28,11 +28,11 @@ Maybe a deleted sentence is nobody's business, not even in the past of your proj
 The box lists what goes and what stays. Type the name of the project's folder, as the box shows it, and press `Enter`. It can't be undone.
 
 - **Goes on this laptop:** the timeline and writing sessions, the past in the book file, dated copies, and old files WrOS put aside. The Trash, milestones and scene variants go too. Press `Tab` to keep those three.
-- **On Google Drive**, WrOS asks Drive to remove the project's folder in `WrOS-History` and complete copies from before. Keep project sync on until Drive confirms. WrOS clears the complete copies it can still match to this folder, even if you stopped making them. Check Drive for separate copies if you moved the folder or lost the settings on this laptop. WrOS retries while the project is open.
+- **On Google Drive**, WrOS asks Drive to remove the project's folder in `WrOS-History` and complete copies from before. Keep project sync on until Drive confirms. WrOS clears the complete copies it can still match to this folder, even if you stopped making them. If this laptop lost its list of copies, WrOS waits while an older copy could still belong to this project. Check Drive for separate copies, including after moving the project. WrOS retries while the project is open.
 - **If project sync is off**, WrOS waits. Turn sync back on for that project and keep it on until Drive confirms. Check Drive for separate copies.
-- **Stays:** encrypted backups, copies and exports you made, the old folder from before the new format, and whatever is on other computers. Google Drive also keeps deleted files in its bin, and earlier versions of changed ones, for about 30 days. You can clear both on Drive's website.
+- **Stays:** encrypted backups, copies and exports you made, the old folder from before the new format, and whatever is on other computers. Google Drive keeps deleted files in its bin for 30 days. Earlier versions can stay longer, including versions marked Keep forever. You can clear both on Drive's website.
 
-If words wait for a decision, like recovered ones or a sync conflict, settle those first. If a folder that has to be cleared, like `typst/`, is only a link to somewhere else, WrOS forgets nothing and says which one: put the folder itself in its place first. If the power goes halfway, WrOS finishes the next time you open the project. It does the same when something can't be cleared, like a folder it isn't allowed to look in: the rest goes, and WrOS names what's left. A project in the old format has to move first: see *Your projects*. Commonplace has no *Forget history*, and its notes keep their past.
+If words wait for a decision, like recovered ones or a sync conflict, settle those first. If a folder that has to be cleared, like `typst/`, is only a link to somewhere else, WrOS leaves what's behind the link alone. Put the folder itself back before trying again. If the power goes halfway, WrOS finishes the next time you open the project. It does the same when something can't be cleared, like a folder it isn't allowed to look in: the rest goes, and WrOS names what's left. A project in the old format has to move first: see *Your projects*. Commonplace has no *Forget history*, and its notes keep their past.
 Type the folder name as it appears, including a question mark if it has one. F1 opens help while you type.
 
 ## Recovery
@@ -49,7 +49,7 @@ If the scene some of those words belonged to has gone since (deleted, or renamed
 
 Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keystroke at launch can't lose anything.
 
-If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and tries to keep a recovery copy elsewhere on this laptop. If that fails too, WrOS tells you to copy your words somewhere safe.
+If `.grimoire/recovery/` or a folder inside it is unavailable or replaced by a link, WrOS leaves it alone and tries to keep a recovery copy elsewhere on this laptop. If that fails too, WrOS tells you to copy your words somewhere safe. If a project needs a new ID, WrOS keeps its recovery copies linked before it changes the ID. If it can't update a known recovery record, it leaves the ID alone.
 
 If the power goes in the middle of a save, WrOS looks for what was left behind when you next open the project. It goes into that scene's history. If the scene is gone or WrOS can't tell which one it was, the words go into the Trash.
 

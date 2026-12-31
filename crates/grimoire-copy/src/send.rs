@@ -64,26 +64,67 @@ struct There<'a> {
     shelf: &'a dyn Shelf,
     folder: String,
     files: BTreeMap<String, Vec<Entry>>,
+    verified: BTreeMap<(String, u64, String), bool>,
 }
 
 impl There<'_> {
-    /// Is it there, once or more, and always the right one?
-    fn has(&self, at: &str, mark: &Mark) -> bool {
-        self.files.get(at).is_some_and(|all| {
-            let right = |sum: &String| *sum == mark.sha256;
-            all.iter()
-                .all(|e| e.size == mark.size && e.sha256.as_ref().is_none_or(right))
-        })
+    /// Can the restore path find the right bytes?
+    fn has(&mut self, at: &str, mark: &Mark) -> Result<bool> {
+        let Some(all) = self.files.get(at) else {
+            return Ok(false);
+        };
+        let possible = |e: &Entry| {
+            e.size == mark.size && e.sha256.as_ref().is_none_or(|sum| *sum == mark.sha256)
+        };
+        if all.iter().all(|e| possible(e) && e.sha256.is_some()) {
+            return Ok(true);
+        }
+        // The duplicate reader can split concatenated files only at known,
+        // positive sizes. For zero bytes, every candidate must be empty.
+        if !all.iter().any(possible) || mark.size == 0 && !all.iter().all(possible) {
+            return Ok(false);
+        }
+        let key = (at.to_string(), mark.size, mark.sha256.clone());
+        if let Some(&verified) = self.verified.get(&key) {
+            return Ok(verified);
+        }
+        let here = |e: std::io::Error| Trouble::Here(e.to_string());
+        let dir = tempfile::tempdir().map_err(here)?;
+        let to = copy_root(dir.path())?.join("check");
+        let verified = match self.shelf.get_matching(
+            &format!("{}/{at}", self.folder),
+            mark.size,
+            &to,
+            Some(&mark.sha256),
+        ) {
+            Ok(()) => Mark::of(&to)? == *mark,
+            Err(Trouble::Damaged(_)) => false,
+            Err(e) => return Err(e),
+        };
+        self.verified.insert(key, verified);
+        Ok(verified)
     }
 
     /// The mark of a file named by this checksum, if a good one is there.
-    fn good(&self, (sum, size): &(String, Option<u64>)) -> Option<Mark> {
-        let first = self.files.get(&format!("{FILES}/{sum}"))?.first()?;
-        let mark = Mark {
-            size: size.unwrap_or(first.size),
-            sha256: sum.clone(),
-        };
-        self.has(&format!("{FILES}/{sum}"), &mark).then_some(mark)
+    fn good(&mut self, (sum, size): &(String, Option<u64>)) -> Result<Option<Mark>> {
+        let at = format!("{FILES}/{sum}");
+        let candidates = self.files.get(&at).into_iter().flatten();
+        let sizes: BTreeSet<_> = candidates
+            .filter_map(|e| {
+                (size.is_none_or(|n| n == e.size) && e.sha256.as_ref().is_none_or(|sha| sha == sum))
+                    .then_some(e.size)
+            })
+            .collect();
+        for size in sizes {
+            let mark = Mark {
+                size,
+                sha256: sum.clone(),
+            };
+            if self.has(&at, &mark)? {
+                return Ok(Some(mark));
+            }
+        }
+        Ok(None)
     }
 
     fn put(&mut self, source: &Path, at: &str, mark: &Mark) -> Result<()> {
@@ -162,20 +203,23 @@ pub fn send(
         shelf,
         folder,
         files,
+        verified: BTreeMap::new(),
     };
 
     // The copies this device made before, the newest first.
     let mut before = Vec::new();
     let mut last = out.last;
     for (_, name) in there.manifests().into_iter().filter(|m| m.0 == device) {
-        last = last.max(manifest_parts(&name).map_or(0, |(number, _)| number));
         match there.manifest(device, &name) {
             Ok(one) if one.book > out.book => {
                 return Err(Trouble::Here(
                     "This project is older than the copy on Drive.".into(),
                 ));
             }
-            Ok(one) => before.push((name, Some(one))),
+            Ok(one) => {
+                last = last.max(one.number);
+                before.push((name, Some(one)));
+            }
             Err(Trouble::Damaged(_)) => before.push((name, None)),
             Err(e) => return Err(e),
         }
@@ -191,7 +235,7 @@ pub fn send(
         id: out.id.clone(),
         title: out.title.clone(),
         device: out.device.clone(),
-        number: last + 1,
+        number: last,
         book: out.book,
         time: out.time.clone(),
         wros: out.wros.clone(),
@@ -208,7 +252,12 @@ pub fn send(
                 Some(label) => format!("{device}/{}", own_name(label, &mark.sha256)),
                 None => format!("{FILES}/{}", mark.sha256),
             };
-            let there_is = source.must.as_ref().and_then(|must| there.good(must));
+            let there_is = source
+                .must
+                .as_ref()
+                .map(|must| there.good(must))
+                .transpose()?
+                .flatten();
             let known = there_is.or_else(|| {
                 marks.known(source).filter(|mark| {
                     source
@@ -217,7 +266,11 @@ pub fn send(
                         .is_none_or(|(sum, _)| *sum == mark.sha256)
                 })
             });
-            let mark = match known.filter(|mark| there.has(&place(mark), mark)) {
+            let known = match known {
+                Some(mark) if there.has(&place(&mark), &mark)? => Some(mark),
+                _ => None,
+            };
+            let mark = match known {
                 Some(mark) => mark,
                 None => {
                     later = later || source.own.is_none() && !go_on();
@@ -230,7 +283,7 @@ pub fn send(
                         return Err(Trouble::Here("it's damaged on this computer".into()));
                     }
                     let at = place(&ready.mark);
-                    if !there.has(&at, &ready.mark) {
+                    if !there.has(&at, &ready.mark)? {
                         there.put(&ready.path, &at, &ready.mark)?;
                         uploaded += 1;
                         bytes += ready.mark.size;
@@ -271,6 +324,9 @@ pub fn send(
     if let Some(old) = newest.filter(|old| old.number == last && same(old)) {
         new.number = old.number;
     } else {
+        new.number = last
+            .checked_add(1)
+            .ok_or_else(|| Trouble::Here("There is no room for another copy number.".into()))?;
         let here = |e: String| Trouble::Here(e);
         let text = serde_json::to_vec_pretty(&new).map_err(|e| here(e.to_string()))?;
         if text.len() as u64 > crate::manifest::MOST {
@@ -305,25 +361,31 @@ fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) ->
     let book = keep.values().map(|m| m.book).max();
     keep.retain(|_, m| Some(m.book) == book);
     // A list with missing files is no fallback either.
-    let complete = |m: &Manifest| {
-        m.waiting.is_empty()
-            && m.files.iter().all(|file| {
-                there.files.get(&file.at).is_some_and(|all| {
-                    all.iter().any(|e| {
-                        e.size == file.size
-                            && e.sha256.as_ref().is_none_or(|sum| *sum == file.sha256)
-                    })
-                })
-            })
+    let mut complete = |m: &Manifest| -> Result<bool> {
+        if !m.waiting.is_empty() {
+            return Ok(false);
+        }
+        for file in &m.files {
+            let mark = Mark {
+                size: file.size,
+                sha256: file.sha256.clone(),
+            };
+            if !there.has(&file.at, &mark)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     };
     if keep.len() == 2
-        && good.clone().nth(1).is_some_and(|(_, m)| !complete(m))
-        && let Some(complete) = good
-            .clone()
-            .skip(2)
-            .find(|(_, m)| Some(m.book) == book && complete(m))
+        && let Some((_, previous)) = good.clone().nth(1)
+        && !complete(previous)?
     {
-        keep = good.take(1).chain([complete]).collect();
+        for (name, older) in good.clone().skip(2) {
+            if Some(older.book) == book && complete(older)? {
+                keep = good.clone().take(1).chain([(name, older)]).collect();
+                break;
+            }
+        }
     }
     remove_unused(there, device, mine, &keep)
 }
@@ -341,6 +403,7 @@ pub fn forget_before(shelf: &dyn Shelf, id: &str, device: &str, number: u64) -> 
         shelf,
         folder,
         files,
+        verified: BTreeMap::new(),
     };
     let mut mine = Vec::new();
     for (_, name) in there.manifests().into_iter().filter(|m| m.0 == device) {

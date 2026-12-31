@@ -29,7 +29,7 @@ use crate::working::{
 use crate::{Kind, Taken};
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
-use grimoire_core::book_copy::{create_project_folder, project_folder};
+use grimoire_core::book_copy::{create_project_folder, open_regular, project_folder};
 use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
 use loro::VersionVector;
 use serde::{Deserialize, Serialize};
@@ -106,6 +106,18 @@ impl std::fmt::Display for Busy {
 
 impl std::error::Error for Busy {}
 
+/// The scene or changed copy no longer matches the offer.
+#[derive(Debug)]
+pub struct StaleCopy;
+
+impl std::fmt::Display for StaleCopy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The scene or its plain copy changed. Review it again.")
+    }
+}
+
+impl std::error::Error for StaleCopy {}
+
 /// A plain copy that somebody changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Edited {
@@ -115,6 +127,7 @@ pub struct Edited {
     pub file: String,
     /// What it says now.
     pub typst: String,
+    original: String,
 }
 
 /// An open book file.
@@ -133,8 +146,44 @@ pub struct Store {
 
 struct Storage {
     path: PathBuf,
-    _directory: File,
     _lock: Alone,
+    #[cfg(target_os = "linux")]
+    _local: LocalWriter,
+    _directory: File,
+}
+
+#[cfg(target_os = "linux")]
+struct LocalWriter((u64, u64));
+
+#[cfg(target_os = "linux")]
+static LOCAL_WRITERS: std::sync::Mutex<BTreeSet<(u64, u64)>> =
+    std::sync::Mutex::new(BTreeSet::new());
+
+#[cfg(target_os = "linux")]
+impl LocalWriter {
+    fn hold(directory: &File) -> Result<Self> {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let meta = directory.metadata()?;
+        let id = (meta.dev(), meta.ino());
+        let mut active = LOCAL_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !active.insert(id) {
+            return Err(Busy.into());
+        }
+        Ok(Self(id))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for LocalWriter {
+    fn drop(&mut self) {
+        LOCAL_WRITERS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.0);
+    }
 }
 
 /// Is there a book file in this project? One that can't be looked at just now
@@ -215,7 +264,7 @@ pub fn from_file(file: &[u8]) -> Result<&[u8]> {
 }
 
 fn read_book(path: &Path) -> Result<Book> {
-    let file = fs::read(path)?;
+    let file = read_regular(path)?;
     Book::read(from_file(&file)?)
 }
 
@@ -384,10 +433,8 @@ impl Store {
     /// somebody wrote in since is left as it is.
     fn settle(&mut self) -> Result<()> {
         let path = self.storage_path().join(WRITING);
-        let note = match fs::read(&path) {
-            Ok(note) => note,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e).context("reading what was being written"),
+        let Some(note) = bytes_at(&path).context("reading what was being written")? else {
+            return Ok(());
         };
         let note: Writing =
             serde_json::from_slice(&note).context("reading what was being written")?;
@@ -742,7 +789,8 @@ impl Store {
     /// Every plain copy that isn't what WrOS wrote there.
     pub fn edited_copies(&self) -> Result<Vec<Edited>> {
         let mut out = Vec::new();
-        let current = copies(&self.book.state());
+        let state = self.book.state();
+        let current = copies(&state);
         for (at, text) in &self.seen.copy_texts {
             let Some((place, wrote)) = current.get(text).filter(|_| !text.is_empty()) else {
                 continue;
@@ -751,7 +799,10 @@ impl Store {
                 continue;
             };
             no_copy_link(&self.root, at)?;
-            let Ok(now) = fs::read_to_string(self.root.join(at)) else {
+            let Some(now) = read_regular(&self.root.join(at))
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok())
+            else {
                 continue;
             };
             if mark_of(now.as_bytes()) != *mark && (at != place || now != *wrote) {
@@ -759,6 +810,7 @@ impl Store {
                     text: text.clone(),
                     file: at.clone(),
                     typst: now,
+                    original: mark_of(state.texts[text].typst.as_bytes()),
                 });
             }
         }
@@ -767,7 +819,7 @@ impl Store {
 
     /// Is this file a plain copy, just as WrOS wrote it?
     pub fn is_plain_copy(&self, at: &str) -> bool {
-        let now = fs::read(self.root.join(at));
+        let now = read_regular(&self.root.join(at));
         let mark = self.seen.copies.get(at);
         now.is_ok_and(|now| mark == Some(&mark_of(&now)))
     }
@@ -794,10 +846,10 @@ impl Store {
                     continue;
                 };
                 let mut read = there.as_deref().map(Fingerprint::of_bytes);
-                let there = there.map(|b| mark_of(&b));
-                if there.is_some()
-                    && there.as_ref() != before
-                    && (changed_owner || there.as_ref() != Some(&mark))
+                let there_mark = there.as_deref().map(mark_of);
+                if let Some(there) = there.as_deref()
+                    && there_mark.as_ref() != before
+                    && (changed_owner || there_mark.as_ref() != Some(&mark))
                 {
                     // Somebody worked in it. It waits until they were asked.
                     if before.is_some() {
@@ -805,7 +857,7 @@ impl Store {
                         continue;
                     }
                     // A book made again has new IDs for the same words.
-                    if !fs::read_to_string(&path).is_ok_and(|old| same_words(&old, new)) {
+                    if !std::str::from_utf8(there).is_ok_and(|old| same_words(old, new)) {
                         set_aside(&path)?;
                         read = None;
                     }
@@ -848,6 +900,22 @@ impl Store {
         Ok(seen)
     }
 
+    fn check_offer(&self, edited: &Edited) -> Result<()> {
+        no_copy_link(&self.root, &edited.file)?;
+        let state = self.book.state();
+        let same_text = self.seen.copy_texts.get(&edited.file) == Some(&edited.text)
+            && state.texts.get(&edited.text).is_some_and(|text| {
+                !text.gone && mark_of(text.typst.as_bytes()) == edited.original
+            });
+        if !same_text
+            || !bytes_at(&self.root.join(&edited.file))?
+                .is_some_and(|bytes| bytes == edited.typst.as_bytes())
+        {
+            return Err(StaleCopy.into());
+        }
+        Ok(())
+    }
+
     /// The changed copy goes into the book and into the project's folder. The
     /// folder must hold what the book has: take it in first. If this fails,
     /// open the book file again; the copy is still there to ask about.
@@ -865,7 +933,7 @@ impl Store {
         edited: &Edited,
         write: impl FnMut(&Path, Option<&str>, Option<&str>) -> Result<()>,
     ) -> Result<Vec<String>> {
-        no_copy_link(&self.root, &edited.file)?;
+        self.check_offer(edited)?;
         let words = without_head(&edited.typst, &edited.file);
         self.book.take_copy(&edited.text, words)?;
         // From here on it's the book's own words, so it may be written over.
@@ -876,7 +944,7 @@ impl Store {
 
     /// The changed copy stays out of the book. It's kept beside the new one.
     pub fn leave_copy(&mut self, edited: &Edited) -> Result<()> {
-        no_copy_link(&self.root, &edited.file)?;
+        self.check_offer(edited)?;
         for (at, _) in copies(&self.book.state()).into_values() {
             no_copy_link(&self.root, &at)?;
         }
@@ -966,23 +1034,34 @@ fn no_copy_link(root: &Path, at: &str) -> Result<()> {
 }
 
 /// How a file begins. Nothing, if there is no such file.
-fn first_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+fn first_bytes(path: &Path) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    match File::open(path) {
+    match open_regular(path) {
         Ok(file) => file.take(32).read_to_end(&mut out)?,
-        Err(e) if e.kind() == ErrorKind::NotFound => 0,
+        Err(e) if is_missing(&e) => 0,
         Err(e) => return Err(e),
     };
     Ok(out)
 }
 
 /// What a file holds, or `None` if there is no such file.
-fn bytes_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
-    match fs::read(path) {
+pub(crate) fn bytes_at(path: &Path) -> Result<Option<Vec<u8>>> {
+    match read_regular(path) {
         Ok(now) => Ok(Some(now)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if is_missing(&e) => Ok(None),
         Err(e) => Err(e),
     }
+}
+
+pub(crate) fn read_regular(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    open_regular(path)?.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn is_missing(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<std::io::Error>()
+        .is_some_and(|e| e.kind() == ErrorKind::NotFound)
 }
 
 /// Remove a file that still says this. Another program can save in it between
@@ -991,7 +1070,7 @@ fn bytes_at(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 fn remove_same(path: &Path, mark: &str) -> Result<bool> {
     let away = atomic::temp_path(path);
     atomic::publish_new(path, &away)?;
-    if fs::read(&away).is_ok_and(|b| mark_of(&b) == mark) {
+    if read_regular(&away).is_ok_and(|b| mark_of(&b) == mark) {
         fs::remove_file(&away)?;
         return Ok(true);
     }
@@ -1026,17 +1105,36 @@ fn set_aside(path: &Path) -> Result<()> {
     bail!("too many changed copies of {}", path.display())
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static UNLOCKED_DRIVE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn try_storage_lock(file: &File) -> std::result::Result<(), fs::TryLockError> {
+    #[cfg(all(test, target_os = "linux"))]
+    if UNLOCKED_DRIVE.get() {
+        return Err(fs::TryLockError::Error(ErrorKind::Unsupported.into()));
+    }
+    file.try_lock()
+}
+
 fn lock(root: &Path) -> Result<Storage> {
     let (directory, path) = create_project_folder(root, Path::new(DIR))
         .context("Opening the project's storage folder")?;
+    // A drive that cannot lock a file still needs to keep an old worker
+    // and its replacement from writing in the same process.
+    #[cfg(target_os = "linux")]
+    let local = LocalWriter::hold(&directory)?;
     let file = grimoire_core::book_copy::open_project_lock(&path.join("lock"))?;
-    match file.try_lock() {
+    match try_storage_lock(&file) {
         Err(fs::TryLockError::WouldBlock) => Err(Busy.into()),
         // A drive without locks has one writer, or has to do without.
         _ => Ok(Storage {
             path,
             _directory: directory,
             _lock: Alone(file),
+            #[cfg(target_os = "linux")]
+            _local: local,
         }),
     }
 }

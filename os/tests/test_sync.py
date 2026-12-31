@@ -2328,16 +2328,20 @@ class Copies(unittest.TestCase):
         into.mkdir()
         away.mkdir()
 
+        saved = self.base / 'saved'
+
         def swap(op, source, target, *args, **kwargs):
-            into.rename(self.base / 'saved')
+            into.rename(saved)
             into.symlink_to(away)
-            Path(target).write_bytes(b'copy')
+            staged = Path(target)
+            staged.parent.mkdir(exist_ok=True)
+            staged.write_bytes(b'copy')
             return True
 
         with mock.patch.object(self.service, 'copy_rclone', swap):
-            with contextlib.suppress(module.CopyTrouble, ValueError, OSError):
-                self.service.copy_get('projects/a/red/x', str(into / 'x'))
+            self.service.copy_get('projects/a/red/x', str(into / 'x'))
         self.assertFalse((away / 'x').exists())
+        self.assertEqual((saved / 'x').read_bytes(), b'copy')
 
     def test_r4_forget_removes_interrupted_uploads(self):
         self.put()
@@ -2345,6 +2349,36 @@ class Copies(unittest.TestCase):
         part.write_bytes(b'old words')
         module.copies(self.service, dict(op='copy-list', name='projects/a', forget='red'))
         self.assertFalse(part.exists())
+
+    def test_r6_only_our_partial_upload_names_are_erased(self):
+        old = '.part-1-0123456789abcdef'
+        fresh = '.part-9999999999-0123456789abcdef'
+        others = ['.part-1-notes.txt', '.part-1-', '.part-1-ABCDEF0123456789']
+        rows = [dict(Path=f'red/{leaf}', Size=1) for leaf in [old, fresh, *others]]
+        answer = mock.Mock(stdout=json.dumps(rows).encode())
+        for forget, removed in [(None, [old]), ('red', [old, fresh])]:
+            with mock.patch.object(self.service, 'copy_rclone', return_value=answer), \
+                 mock.patch.object(self.service, 'copy_erase') as erase:
+                self.service.copy_list('projects/a', forget)
+            self.assertEqual([c.args[0].rsplit('/', 1)[-1] for c in erase.call_args_list], removed)
+
+    def test_r6_a_download_checks_the_checksum_of_empty_files(self):
+        name = 'projects/a/red/empty.txt'
+        path = self.base / 'restored'
+        empty = hashlib.sha256(b'').hexdigest()
+
+        def download(*args, **kwargs):
+            Path(args[2]).write_bytes(data)
+            return True
+
+        with mock.patch.object(self.service, 'copy_rclone', download):
+            data = b'damaged'
+            with self.assertRaises(module.CopyTrouble):
+                self.service.copy_get(name, str(path), 0, empty)
+            self.assertFalse(path.exists())
+            data = b''
+            self.service.copy_get(name, str(path), 0, empty)
+        self.assertEqual(path.read_bytes(), b'')
 
     def test_r4_a_download_keeps_a_new_file(self):
         to = self.base / 'new'
@@ -2514,13 +2548,14 @@ class Copies(unittest.TestCase):
     def test_what_an_upload_left_behind_goes_after_a_day(self):
         folder = self.there / 'projects/a/red'
         folder.mkdir(parents=True)
-        now = int(datetime.now().timestamp())
+        now = 1_800_000_000
         # By its name: on Drive a file is as old as the one that was sent.
-        new, old = (f'.part-{now - hours * 3600}-ab' for hours in (1, 30))
+        new, old = (f'.part-{now - hours * 3600}-0123456789abcdef' for hours in (1, 30))
         for name in (new, old, '.part-whatever', 'old.wros'):
             (folder / name).write_bytes(b'words')
             os.utime(folder / name, (1, 1))
-        self.assertEqual([row['name'] for row in self.service.copy_list('projects')['files']], ['a/red/old.wros'])
+        with mock.patch.object(module.time, 'time', return_value=now):
+            self.assertEqual([row['name'] for row in self.service.copy_list('projects')['files']], ['a/red/old.wros'])
         left = [f'projects/a/red/{name}' for name in (new, '.part-whatever', 'old.wros')]
         self.assertEqual(self.files(), left)
 

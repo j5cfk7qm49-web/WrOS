@@ -44,7 +44,7 @@ RC36 opens all four. It calls a new poem a chapter.
 ## The welcome page
 
 The first start still makes a project and opens it, as it does now. The page lies over that desk. It owns `↑`, `↓`, `Enter` and
-`F1`. Every other key closes it and does what it does on the desk, so nobody has to answer it and nothing typed is lost.
+`F1`. Every other key closes it and goes to the focused view. That view handles the key as it normally would.
 *Welcome page* in `Ctrl-K` shows it again. It isn't in the menu, because the menu was to stay as it is.
 
 ## Choices for the owner

@@ -132,11 +132,38 @@ pub fn forget_outside(root: &Path) -> Result<()> {
     let mut all = bundles::set_aside(&repo)?;
     all.push(repo);
     for repo in all {
-        if repo.try_exists()? && sessions::try_claims(&repo, root)? {
-            fs::remove_dir_all(&repo).with_context(|| format!("clearing {}", repo.display()))?;
+        match repo.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", repo.display())),
+            Ok(meta) if !meta.is_dir() => bail!("{} isn't a timeline folder", repo.display()),
+            Ok(_) => {}
+        }
+        if sessions::try_claims(&repo, root)? {
+            clear_claimed_repository(&repo)
+                .with_context(|| format!("clearing {}", repo.display()))?;
         }
     }
     Ok(())
+}
+
+fn clear_claimed_repository(repo: &Path) -> std::io::Result<()> {
+    // Keep the proof of ownership while a retry could still have words to clear.
+    let marker = "grimoire-book";
+    for entry in fs::read_dir(repo)? {
+        let entry = entry?;
+        if entry.file_name() == marker {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fs::File::open(repo)?.sync_all()?;
+    fs::remove_file(repo.join(marker))?;
+    fs::remove_dir(repo)
 }
 
 /// Whether the book has a usable, claimed repository outside its work tree.
@@ -529,6 +556,67 @@ mod tests {
         fs::create_dir_all(root.join(".git")).unwrap();
         assert!(forget(&root).is_err());
         cleanup(&[&root]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_timeline_clear_keeps_the_owner_for_retry() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let Some(root) = book("timeline-forget-retry") else {
+            return;
+        };
+        write(&root, SCENE, "Words from before.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        // The old recursive removal could fail either before or after it
+        // removed the owner, depending on directory order. Put the failure
+        // after the owner to exercise the case that used to lose the claim.
+        for n in 0..64 {
+            fs::create_dir(repo.join(format!("blocked-{n}"))).unwrap();
+        }
+        let blocked = fs::read_dir(&repo)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .skip_while(|entry| entry.file_name() != "grimoire-book")
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("blocked-"))
+            .expect("a directory coming after the owner")
+            .path();
+        fs::write(blocked.join("words"), "Words from before.").unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+        // The normal writer cannot delete an entry in a read-only directory.
+        let result = forget(&root);
+        if blocked.exists() {
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let owner = repo.join("grimoire-book").is_file();
+        let retry = forget(&root);
+        let left = repo.exists();
+        cleanup(&[&root]);
+        assert!(result.is_err());
+        assert!(owner);
+        retry.unwrap();
+        assert!(!left);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn forgetting_a_linked_timeline_reports_that_its_words_remain() {
+        let Some(root) = book("timeline-forget-link") else {
+            return;
+        };
+        write(&root, SCENE, "Words from before.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        let moved = tempfile::tempdir_in(repo.parent().unwrap()).unwrap();
+        let target = moved.path().join("timeline");
+        fs::rename(&repo, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &repo).unwrap();
+        let result = forget(&root);
+        let owner = target.join("grimoire-book").is_file();
+        cleanup(&[&root]);
+        assert!(result.is_err());
+        assert!(owner);
     }
 
     #[test]

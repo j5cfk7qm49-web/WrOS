@@ -96,7 +96,13 @@ pub struct Letters {
     pub height: usize,
     /// How far the top of the pictures is above the line.
     pub above: f32,
-    pub drawn: HashMap<(char, [bool; 2]), Ink>,
+    drawn: HashMap<(char, [bool; 2]), Ink>,
+}
+
+impl Letters {
+    pub(crate) fn ink(&self, c: char, look: [bool; 2]) -> Option<&Ink> {
+        self.drawn.get(&(c, look))
+    }
 }
 
 #[derive(Debug)]
@@ -586,9 +592,9 @@ fn sheet(font: &str) -> (String, HashMap<u32, (String, [bool; 2])>) {
         );
         for c in chars.chars() {
             // The space has nothing to show but its width.
-            let c = if c == ' ' { '\u{a0}' } else { c };
             typst.push_str("#box[#");
             said.insert(typst.len() as u32, (c.to_string(), look));
+            let c = if c == ' ' { '\u{a0}' } else { c };
             if matches!(c, '"' | '\\') {
                 let _ = std::fmt::Write::write_fmt(&mut typst, format_args!("\"\\{c}\""));
             } else {
@@ -604,6 +610,28 @@ fn sheet(font: &str) -> (String, HashMap<u32, (String, [bool; 2])>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r6_typing_preview_has_an_ordinary_space_in_each_style() {
+        let mut printer = Printer {
+            helper: None,
+            typst: String::new(),
+            pictures: Vec::new(),
+            given: HashSet::new(),
+            weight: 0,
+            fresh: false,
+            paper: ([255; 3], [0; 3]),
+        };
+        let letters = printer.letters("Liberation Mono", 1.0).unwrap();
+        for look in [[false, false], [false, true], [true, false], [true, true]] {
+            assert!(
+                letters
+                    .drawn
+                    .get(&(' ', look))
+                    .is_some_and(|ink| ink.width > 1)
+            );
+        }
+    }
 
     #[test]
     fn r5_a_waiting_draw_does_not_drop_the_next_layout() {

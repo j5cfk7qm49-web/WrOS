@@ -719,9 +719,28 @@ fn check_answer(t: &Trial, pick: Pick, s: &State, known: &mut Known, d: usize) -
     let mut shown: BTreeSet<String> = only(&t.mine).into_keys().collect();
     shown.extend(only(&t.theirs).into_keys());
     let mut faults = known.faults(s, &shown);
+    let mut kept_after_deletion = BTreeSet::new();
     if pick == Pick::Both {
         // A draft may show two versions of one paragraph.
         faults.retain(|f| !f.starts_with("two places"));
+        // A chapter deletion supersedes unchanged word locations in Known.
+        // Both still promises the edited chapter from the other device.
+        for id in &t.ask {
+            let live = |state: &State| state.texts.get(id).is_some_and(|text| !text.gone);
+            if live(&t.mine) == live(&t.theirs) {
+                continue;
+            }
+            let side = if live(&t.mine) { &t.mine } else { &t.theirs };
+            if t.base.as_ref().is_none_or(|base| {
+                !live(base) || same_words(side.texts.get(id), base.texts.get(id))
+            }) {
+                continue;
+            }
+            if !live(s) {
+                faults.push(format!("edited text missing from the draft: {id}"));
+            }
+            kept_after_deletion.insert(id);
+        }
     }
     for w in &shown {
         let have = now.get(w).map_or(0, Vec::len);
@@ -750,7 +769,14 @@ fn check_answer(t: &Trial, pick: Pick, s: &State, known: &mut Known, d: usize) -
             }
         }
         let wanted = known.of(w).is_some_and(|p| !p.is_empty());
-        if have == 0 && wanted && pick == Pick::Both {
+        let kept = [&mine, &theirs].iter().any(|side| {
+            side.get(w).is_some_and(|places| {
+                places
+                    .iter()
+                    .any(|(id, _)| kept_after_deletion.contains(id))
+            })
+        });
+        if have == 0 && (wanted || kept) && pick == Pick::Both {
             faults.push(format!("missing from the draft: {w}"));
         }
     }
@@ -773,6 +799,52 @@ fn check_answer(t: &Trial, pick: Pick, s: &State, known: &mut Known, d: usize) -
         }
     }
     faults
+}
+
+#[test]
+fn r6_the_simulation_rejects_losing_an_edited_chapter_to_deletion() {
+    let mut original = first_book();
+    original.folders.truncate(1);
+    original.folders[0].scenes.truncate(1);
+    original.folders[0].scenes[0].typst = "Lantern river stone".into();
+    let mut book = Book::new();
+    book.take_in(&original, true).unwrap();
+    let base = book.state();
+    let bytes = book.bytes().unwrap();
+    let mut gone = Book::read(&bytes).unwrap();
+    let mut edited = Book::read(&bytes).unwrap();
+    let mut changed = original.clone();
+    original.folders.clear();
+    gone.take_in(&original, true).unwrap();
+    changed.folders[0].scenes[0].typst = "Lantern stone".into();
+    edited.take_in(&changed, true).unwrap();
+
+    let mut before = Known::default();
+    before.did(0, &State::default(), &base);
+    let mut left = before.clone();
+    let mut right = before;
+    left.did(1, &base, &gone.state());
+    right.did(2, &base, &edited.state());
+    let known = left.with(&right);
+
+    for (mine, theirs) in [(&gone, &edited), (&edited, &gone)] {
+        let Judged::Asks(trial) = mine.judge(&theirs.bytes().unwrap()).unwrap() else {
+            panic!("the edit and deletion should be shown together");
+        };
+        let mut result = Book::read(&mine.bytes().unwrap()).unwrap();
+        let Judged::Asks(question) = result.judge(&theirs.bytes().unwrap()).unwrap() else {
+            panic!("the reloaded book should ask the same question");
+        };
+        assert!(result.answer_with(&question, Pick::Both).unwrap());
+        assert!(
+            check_answer(&trial, Pick::Both, &result.state(), &mut known.clone(), 0).is_empty()
+        );
+        let faults = check_answer(&trial, Pick::Both, &gone.state(), &mut known.clone(), 0);
+        assert!(
+            !faults.is_empty(),
+            "the checker accepted the deleted chapter"
+        );
+    }
 }
 
 fn two_of_a_name(book: &Book) -> Vec<String> {

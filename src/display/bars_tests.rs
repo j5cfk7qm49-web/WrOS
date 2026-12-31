@@ -19,6 +19,42 @@ fn a_setup_key_names_every_screen_again() {
 }
 
 #[test]
+fn fallback_bars_stay_until_all_requested_bars_are_visible() {
+    let (p, _wire) = Presenter::layer_presenter(&[10, 11], true).unwrap();
+    let outputs = p.outputs();
+    let presenter = Rc::new(RefCell::new(p));
+    presenter
+        .borrow_mut()
+        .name_output_for_test(outputs[0].id, "a");
+    let mut bars = Bars::default();
+    let show = |screen: &Screen| {
+        for bar in [&screen.top, &screen.bottom] {
+            let id = state(bar).unwrap().id;
+            presenter
+                .borrow_mut()
+                .window_mut(id)
+                .unwrap()
+                .presented_frames = 1;
+        }
+    };
+    bars.sync(&presenter, "a:960x640", "a", false);
+    assert!(!bars.ready());
+    show(&bars.screens[0]);
+    assert!(bars.ready());
+
+    let both = "a:960x640+b:960x640";
+    bars.sync(&presenter, both, "a", false);
+    assert!(!bars.ready());
+    presenter
+        .borrow_mut()
+        .name_output_for_test(outputs[1].id, "b");
+    bars.sync(&presenter, both, "a", false);
+    assert!(!bars.ready());
+    bars.screens.iter().for_each(show);
+    assert!(bars.ready());
+}
+
+#[test]
 fn a_screen_too_short_for_the_bars_and_a_line_has_none() {
     let place = |width, height| Place {
         name: "a".into(),
@@ -50,8 +86,17 @@ pub(crate) fn exercise_popup(app: &mut App, case: u8) {
     let output = p.outputs()[0].id;
     let presenter = Rc::new(RefCell::new(p));
     let screen = Screen::open(&presenter, output, ((120, 40), 640)).unwrap();
+    for bar in [&screen.top, &screen.bottom] {
+        let id = state(bar).unwrap().id;
+        presenter
+            .borrow_mut()
+            .window_mut(id)
+            .unwrap()
+            .presented_frames = 1;
+    }
     let mut bars = Bars {
         screens: vec![screen],
+        covers_setup: true,
         front: Some(output),
         ..Default::default()
     };

@@ -136,7 +136,11 @@ impl Manifest {
             let why = "the list of what's in this copy is damaged";
             return Err(Trouble::Damaged(why.into()));
         }
-        Manifest::read(&bytes, folder, device)
+        let manifest = Manifest::read(&bytes, folder, device)?;
+        if manifest_parts(name).map(|(number, _)| number) != Some(manifest.number) {
+            return Err(Trouble::Damaged("the list has another copy number".into()));
+        }
+        Ok(manifest)
     }
 
     /// How much there is to get.

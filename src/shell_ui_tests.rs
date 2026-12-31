@@ -5432,9 +5432,10 @@ fn signing_out_from_the_music_view_forgets_the_server() {
 
 /// The stand-in for Drive's copies, and how the page finds it.
 #[cfg(target_os = "linux")]
-fn copy_stub(desk: &mut Desk) -> std::path::PathBuf {
-    let dir = desk.root.join(".copy-stub");
-    let (script, env) = crate::drive_shelf::tests::drive(&dir);
+fn copy_stub(desk: &mut Desk) -> tempfile::TempDir {
+    // Keep the stand-in outside the project it is asked to copy.
+    let dir = tempfile::tempdir().unwrap();
+    let (script, env) = crate::drive_shelf::tests::drive(dir.path());
     let sync = &mut desk.app.deck.shell.backup.sync;
     (sync.script, sync.env) = (Some(script), env);
     desk.app.deck.shell.backup.status.google_connected = true;
@@ -5461,7 +5462,7 @@ fn r4_app_stop_copies_stays_selected_after_completion() {
         return;
     }
     let mut desk = Desk::open(book("copy-stop-row", true), 120, 60);
-    copy_stub(&mut desk);
+    let _drive = copy_stub(&mut desk);
     desk.app.agree_to_copies(true);
     assert!(desk.app.deck.shell.backup.copies.is_running());
     desk.app.open_settings();
@@ -5487,7 +5488,8 @@ fn a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped() {
         return;
     }
     let mut desk = Desk::open(book("copies-yes", true), 120, 60);
-    let dir = copy_stub(&mut desk);
+    let drive = copy_stub(&mut desk);
+    let dir = drive.path();
     desk.app.deck.shell.backup.copies.now();
     desk.app.tick_deck();
     // One that had begun wouldn't have asked Drive for anything yet.
@@ -5546,7 +5548,8 @@ fn a_second_edit_before_retrying_quit_gets_a_final_copy() {
         return;
     }
     let mut desk = Desk::open(book("copies-retry", true), 120, 60);
-    let dir = copy_stub(&mut desk);
+    let drive = copy_stub(&mut desk);
+    let dir = drive.path();
     desk.app.agree_to_copies(true);
     wait_copies(&mut desk);
     desk.app.focus = Focus::Editor;
@@ -5561,7 +5564,7 @@ fn a_second_edit_before_retrying_quit_gets_a_final_copy() {
     assert!(desk.app.try_quit());
     let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
     assert!(asked.contains("/book-"), "{asked}");
-    let (script, env) = crate::drive_shelf::tests::drive(&dir);
+    let (script, env) = crate::drive_shelf::tests::drive(dir);
     let shelf = crate::drive_shelf::DriveShelf::new(script, env, Default::default());
     let copy = grimoire_copy::look(&shelf)
         .unwrap()
@@ -5592,7 +5595,8 @@ fn quitting_copies_the_last_words_first() {
         return;
     }
     let mut desk = Desk::open(book("copies-quit", true), 120, 60);
-    let dir = copy_stub(&mut desk);
+    let drive = copy_stub(&mut desk);
+    let dir = drive.path();
     desk.app.agree_to_copies(true);
     wait_copies(&mut desk);
     std::fs::remove_file(dir.join("asked")).unwrap();
@@ -5604,7 +5608,7 @@ fn quitting_copies_the_last_words_first() {
     assert!(desk.app.try_quit());
     let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
     assert!(asked.contains("/book-"), "{asked}");
-    let (script, env) = crate::drive_shelf::tests::drive(&dir);
+    let (script, env) = crate::drive_shelf::tests::drive(dir);
     let shelf = crate::drive_shelf::DriveShelf::new(script, env, Default::default());
     let copy = grimoire_copy::look(&shelf)
         .unwrap()
@@ -5643,7 +5647,7 @@ fn a_nearly_empty_battery_waits_with_copying() {
         return;
     }
     let mut desk = Desk::open(book("copies-battery", true), 120, 60);
-    let dir = copy_stub(&mut desk);
+    let drive = copy_stub(&mut desk);
     desk.app.deck.gauges.battery = Some(15);
     desk.app.agree_to_copies(true);
     assert!(!desk.app.deck.shell.backup.copies.is_running());
@@ -5651,7 +5655,7 @@ fn a_nearly_empty_battery_waits_with_copying() {
     desk.app.tick_copies();
     assert!(desk.app.deck.shell.backup.copies.is_running());
     wait_copies(&mut desk);
-    assert!(dir.join("asked").exists());
+    assert!(drive.path().join("asked").exists());
 }
 
 #[cfg(target_os = "linux")]
@@ -5662,7 +5666,7 @@ fn a_project_comes_back_from_the_page() {
         return;
     }
     let mut desk = Desk::open(book("bring-back", true), 120, 60);
-    copy_stub(&mut desk);
+    let _drive = copy_stub(&mut desk);
     let wait = |desk: &mut Desk| {
         let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while desk.app.deck.shell.backup.back.is_busy() {

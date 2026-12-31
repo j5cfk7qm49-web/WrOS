@@ -358,6 +358,26 @@ fn taking_the_copy_refuses_an_original_that_appeared_after_comparison() {
 }
 
 #[test]
+fn keeping_either_or_both_refuses_versions_changed_after_comparison() {
+    for how in [Settle::KeepOriginal, Settle::KeepBoth] {
+        for changed_original in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let copy = root.join("Scene (conflicted copy).md");
+            let scene = root.join("Scene.md");
+            fs::write(&copy, "The lamp.").unwrap();
+            let shown = sync::Fingerprint::read(&copy);
+            let changed = if changed_original { &scene } else { &copy };
+            fs::write(changed, "The candle.").unwrap();
+            let result = project::settle_compared(root, &copy, how, None, shown);
+            assert!(result.is_err(), "{how:?}, {}", changed.display());
+            assert_eq!(text(changed), "The candle.");
+            assert!(copy.is_file());
+        }
+    }
+}
+
+#[test]
 fn taking_the_copy_refuses_when_the_scene_changed_meanwhile() {
     let d = book("take-guard");
     let copy = put(&d, "01-Scene-One (conflicted).md", "Scene One", "Copy.");
