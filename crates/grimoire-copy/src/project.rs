@@ -387,6 +387,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_the_default_gitignore_is_left_out_of_the_copy_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let stage = dir.path().join("stage");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(&stage).unwrap();
+        fs::write(root.join("project.toml"), "title = \"The Lamp\"\n").unwrap();
+        let store = Store::create(&root).unwrap();
+        let ignore = root.join(".gitignore");
+        let includes_ignore = |copy: &Project| {
+            copy.files.iter().any(|file| file.name.ends_with(".gitignore"))
+        };
+        fs::write(&ignore, ".grimoire/\n").unwrap();
+        let made = project(&store, &stage, "2026-12-25").unwrap();
+        assert!(made.left.is_empty(), "{:?}", made.left);
+        assert!(!includes_ignore(&made));
+
+        fs::write(&ignore, "own-drafts/\n").unwrap();
+        let made = project(&store, &stage, "2026-12-25").unwrap();
+        assert_eq!(made.left.len(), 1);
+        assert_eq!(made.left[0].name, ".gitignore");
+        assert!(!includes_ignore(&made));
+    }
+
+    #[test]
+    fn newly_omitted_project_files_change_the_stamp() {
+        let root = tempfile::tempdir().unwrap();
+        let before = stamp(root.path());
+        let hidden = root.path().join(".journal");
+        fs::write(&hidden, "My words.").unwrap();
+        assert_ne!(stamp(root.path()), before);
+        fs::remove_file(hidden).unwrap();
+        assert_eq!(stamp(root.path()), before);
+    }
+
+    #[test]
     fn r6_project_pack_names_changed_members_without_reading_links() {
         use std::os::unix::fs::symlink;
 
