@@ -808,8 +808,9 @@ fn shown(piece: &str, whole_scene: bool, scan: Scan) -> (String, Option<String>)
     (source(piece), None)
 }
 
-/// A list shield can be left in the middle of a paragraph by typing before
-/// it in Source. Source also trims the indentation of blank verse lines.
+/// The shield of a list or a heading can be left in the middle of a paragraph
+/// by typing before it in Source. Source also trims the indentation of blank
+/// verse lines.
 /// Accept these two spellings when the rest is exactly what we generate.
 fn source_without_redundant_signs(piece: &str) -> String {
     let mut out = String::with_capacity(piece.len());
@@ -829,20 +830,20 @@ fn source_without_redundant_signs(piece: &str) -> String {
         }
         let end = *at + node.len();
         let leaf = &piece[*at..end];
+        // A bracket that closes here ends the line as well.
+        let line = piece[*at..].split([']', '\n']).next().unwrap_or_default();
         if node.kind() == SyntaxKind::Escape
             && leaf.len() == 2
-            && leaf.as_bytes()[1].is_ascii_digit()
             && *has_words
-            && piece[end..]
-                .trim_start_matches(|c: char| c.is_ascii_digit())
-                .strip_prefix('.')
-                .is_some_and(|rest| rest.starts_with(' ') || rest.starts_with(r"\u{20}"))
+            && marker(&line[1..].replacen(r"\u{20}", " ", 1))
         {
             out.push_str(&leaf[1..]);
         } else {
             out.push_str(leaf);
         }
-        if let Some((_, tail)) = leaf.rsplit_once('\n') {
+        if leaf == "[" {
+            *has_words = false;
+        } else if let Some((_, tail)) = leaf.rsplit_once('\n') {
             *has_words = !tail.trim().is_empty();
         } else {
             *has_words |= !leaf.trim().is_empty();
@@ -852,7 +853,7 @@ fn source_without_redundant_signs(piece: &str) -> String {
     if piece
         .as_bytes()
         .windows(2)
-        .any(|w| w[0] == b'\\' && w[1].is_ascii_digit())
+        .any(|w| w[0] == b'\\' && (w[1].is_ascii_digit() || b"-+/=".contains(&w[1])))
     {
         copy(
             &typst_syntax::parse(piece),

@@ -303,18 +303,17 @@ impl Wanted {
             if !face.cells.iter().any(|cell| cell.look != clean::PLAIN) {
                 return self.raw_hits_in(line, at, room);
             }
-            let visible: String = face.cells.iter().map(|cell| cell.c).collect();
-            let mut shown: Vec<_> = self
-                .hits_words(&visible, room)
-                .into_iter()
-                .filter_map(|(a, b)| {
-                    let cells = &face.cells[a..b];
-                    cells
-                        .iter()
-                        .all(|c| c.kind == clean::Kind::Word)
-                        .then(|| (cells[0].from, cells[cells.len() - 1].to))
-                })
-                .collect();
+            let word = |cell: &clean::Cell| cell.kind == clean::Kind::Word;
+            let mut shown = Vec::new();
+            // The signs round a note or a link are out of sight, and part it
+            // from the words beside it.
+            for cells in face.cells.chunk_by(|a, b| word(a) && word(b)) {
+                if word(&cells[0]) {
+                    let visible: String = cells.iter().map(|cell| cell.c).collect();
+                    let hits = self.hits_words(&visible, room);
+                    shown.extend(hits.iter().map(|&(a, b)| (cells[a].from, cells[b - 1].to)));
+                }
+            }
             // Keep raw matches inside notes and links. A raw word boundary
             // between emphasized and ordinary letters is not a word boundary.
             let raw = self.raw_hits_in(line, at, room);

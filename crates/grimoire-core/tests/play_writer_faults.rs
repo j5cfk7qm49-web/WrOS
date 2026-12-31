@@ -144,7 +144,11 @@ fn pasted_lines_keep_their_style_beside_words_that_have_one() {
         }
         assert_eq!(e.face(1).goes_on, original.contains('\\'), "{original:?}");
         write(&mut e, "x");
-        assert_eq!(shown(&e)[1], text("w2xin"), "the cursor is behind the paste");
+        assert_eq!(
+            shown(&e)[1],
+            text("w2xin"),
+            "the cursor is behind the paste"
+        );
     }
 }
 

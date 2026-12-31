@@ -42,7 +42,9 @@ fn words_typed_before_a_protected_sign_in_source_stay_words() {
             ("> ", "#quote(block: true)[\n  ", "\n]"),
         ] {
             let typst = to_typst(&format!("{front}{line}"));
-            let inside = typst.strip_prefix(before).and_then(|t| t.strip_suffix(after));
+            let inside = typst
+                .strip_prefix(before)
+                .and_then(|t| t.strip_suffix(after));
             let inside = inside.unwrap_or_else(|| panic!("{line}: {typst}"));
             assert!(inside.starts_with('\\'), "{line}: {typst}");
             let typed = format!("{before}Lamp {inside}{after}");
@@ -399,12 +401,12 @@ fn any_typst_comes_back_letter_for_letter() {
         if wrong(&typst_syntax::parse(&typst)) {
             return;
         }
-        assert_eq!(
-            to_typst(&to_working(&typst)),
-            typst,
-            "{:?}",
-            to_working(&typst)
-        );
+        let said = to_working(&typst);
+        let back = to_typst(&said);
+        // A backslash that isn't needed in the middle of a line can go.
+        let bare = |typst: &str| typst.replace("\\= ", "= ").replace("\\- ", "- ");
+        assert_eq!(bare(&back), bare(&typst), "{said:?}");
+        assert_eq!(to_working(&back), said, "{typst:?}");
     });
 }
 

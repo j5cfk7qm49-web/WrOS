@@ -34,7 +34,7 @@ use super::{DeskView, draw_draft};
 
 pub(super) enum MarkdownExportState {
     Prompt {
-        editor: Editor,
+        editor: Box<Editor>,
         error: Option<String>,
     },
     ConfirmReplace {
@@ -166,7 +166,7 @@ impl App {
         let mut editor = Editor::from_text(&default_export_path());
         editor.scene_end();
         self.commonplace.markdown_export = Some(MarkdownExportState::Prompt {
-            editor,
+            editor: Box::new(editor),
             error: None,
         });
         self.msg.clear();
@@ -745,7 +745,7 @@ mod r129_tests {
         let target = dir.path().join("export_out");
         std::fs::create_dir_all(&target).unwrap();
         app.commonplace.markdown_export = Some(MarkdownExportState::Prompt {
-            editor: Editor::from_text("initial"),
+            editor: Box::new(Editor::from_text("initial")),
             error: None,
         });
         // Type extra text into the prompt, then send Ctrl-Z through on_desk_key.

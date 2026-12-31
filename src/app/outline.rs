@@ -4442,7 +4442,7 @@ mod tests {
         let target = dir.path().join("export_out");
         std::fs::create_dir_all(&target).unwrap();
         app.commonplace.markdown_export = Some(export_markdown::MarkdownExportState::Prompt {
-            editor: Editor::from_text("initial"),
+            editor: Box::new(Editor::from_text("initial")),
             error: None,
         });
         app.on_desk_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));

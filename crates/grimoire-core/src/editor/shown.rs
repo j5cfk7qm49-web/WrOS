@@ -698,7 +698,7 @@ impl Editor {
                 self.hist.last = Some((Edit::Whole, Instant::now()));
                 return true;
             }
-            let now = clean::insert_sides(
+            let now = clean::insert_pasted(
                 &self.lines[self.cy],
                 self.cx,
                 part,
@@ -713,7 +713,7 @@ impl Editor {
         let (one, two) = self.parted();
         let mut lines: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
         let last = lines.len() - 1;
-        let x = lines[last].chars().count();
+        let mut x = lines[last].chars().count();
         let y = self.cy;
         let keep = self.keep(y);
         // Pasting whole rows before a paragraph moves it intact, including
@@ -760,7 +760,7 @@ impl Editor {
         if before {
             lines[last] = self.lines[y].clone();
         } else {
-            lines[0].insert_str(0, &one);
+            lines[0] = clean::beside(&one, &lines[0], self.at(y)).0;
             let stray = two == "\\"
                 && self.dressed(y).goes_on
                 && lines[last].is_empty()
@@ -771,7 +771,7 @@ impl Editor {
                         .fold(self.at(y).scan, |at, line| at.after(line)),
                 );
             if !stray {
-                lines[last].push_str(&two);
+                (lines[last], x) = clean::beside(&lines[last], &two, At::default());
             }
         }
         self.cy += last;

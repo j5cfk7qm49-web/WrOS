@@ -1035,7 +1035,7 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
         )
     };
     let mut two = unprotect(part("", right));
-    if line.goes_on && !right.is_empty() {
+    if line.goes_on {
         two.push('\\');
     }
     (part(&line.signs(), left), two, look)
@@ -1097,6 +1097,114 @@ pub(crate) fn insert_sides(
     } else {
         now
     }
+}
+
+/// A pasted line that comes to stand behind words. A sign it begins with is
+/// one no more.
+fn behind_words(text: &str) -> Line {
+    let mut line = Line::read(text, At::for_words());
+    let front: String = text.chars().take(line.front).collect();
+    line.cells.splice(0..0, Line::as_typed(&front).cells);
+    line
+}
+
+/// [`insert`] for something pasted, which can have italics or bold of its own.
+/// Its marks and those around it must not pair up.
+pub(crate) fn insert_pasted(
+    text: &str,
+    x: usize,
+    typed: &str,
+    look: Look,
+    at: At,
+    sides: Option<&(String, String)>,
+) -> Changed {
+    let simply = insert_sides(text, x, typed, look, at, sides);
+    let mut new = behind_words(typed);
+    let line = Line::read(text, at);
+    if new.cells.iter().all(|c| c.look == PLAIN)
+        || new.goes_on
+        || x < line.front
+        || line.wrap_at(x).is_some()
+    {
+        return simply;
+    }
+    for cell in &mut new.cells {
+        if cell.look == PLAIN {
+            cell.look = look;
+        }
+    }
+    let (left, right) = line.cells.split_at(line.slot(x));
+    let want = [left, &new.cells, right].concat();
+    if same(&Line::read(&simply.line, at).cells, &want) {
+        return simply;
+    }
+    let (chars, typed): (Vec<char>, Vec<char>) = (text.chars().collect(), typed.chars().collect());
+    let part = |cells| Part {
+        of: &line,
+        chars: &chars,
+        cells,
+    };
+    let mut made = build(
+        &raw(&chars, 0, line.front),
+        &[
+            part(left),
+            Part {
+                of: &new,
+                chars: &typed,
+                cells: &new.cells,
+            },
+            part(right),
+        ],
+    );
+    if line.goes_on {
+        made.push('\\');
+    }
+    let read = Line::read(&made, at);
+    if same(&read.cells, &want) {
+        let x = read.cells[left.len() + new.cells.len() - 1].to;
+        return Changed::at(made, x, look, at);
+    }
+    simply
+}
+
+/// `a` with `b` right behind it, each with its own marks, and the place where
+/// they meet.
+pub(crate) fn beside(a: &str, b: &str, at: At) -> (String, usize) {
+    let simple = (format!("{a}{b}"), a.chars().count());
+    let (one, two) = (Line::read(a, at), behind_words(b));
+    let want = [&one.cells[..], &two.cells[..]].concat();
+    if one.goes_on
+        || one.cells.is_empty()
+        || two.cells.is_empty()
+        || want.iter().all(|c| c.look == PLAIN)
+        || same(&Line::read(&simple.0, at).cells, &want)
+    {
+        return simple;
+    }
+    let (left, right): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut made = build(
+        &raw(&left, 0, one.front),
+        &[
+            Part {
+                of: &one,
+                chars: &left,
+                cells: &one.cells,
+            },
+            Part {
+                of: &two,
+                chars: &right,
+                cells: &two.cells,
+            },
+        ],
+    );
+    if two.goes_on {
+        made.push('\\');
+    }
+    let read = Line::read(&made, at);
+    if !same(&read.cells, &want) {
+        return simple;
+    }
+    (made, read.cells[one.cells.len() - 1].to)
 }
 
 /// Where italics end one line and begin the next, they go on over the spaces
