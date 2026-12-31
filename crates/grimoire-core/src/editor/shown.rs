@@ -775,7 +775,8 @@ impl Editor {
         if self.clean && origin == Origin::Paste {
             let source = clean::source_lines(&lines);
             for (i, line) in lines.iter_mut().enumerate() {
-                if !source[i] && (i > 0 || one.is_empty()) && (i < last || two.is_empty()) {
+                let alone = two.is_empty() || self.went_on();
+                if !source[i] && (i > 0 || one.is_empty()) && (i < last || alone) {
                     *line = paste_paragraph(line);
                 }
             }
@@ -823,6 +824,9 @@ impl Editor {
             }
         } else {
             lines[0] = clean::beside(&one, &lines[0], self.at(y)).0;
+            if !one.is_empty() {
+                clean::protect(&self.face(y), &mut lines[0], self.at(y));
+            }
             let above = lines[..last].iter();
             let scan = above.fold(self.at(y).scan, |at, line| at.after(line));
             let alone = lines[last].is_empty() && !clean::can_carry_break("", scan);

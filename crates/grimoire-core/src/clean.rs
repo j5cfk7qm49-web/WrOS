@@ -1058,9 +1058,29 @@ fn restyled(now: &[Cell], was: &[Cell]) -> bool {
             .any(|(n, w)| n.c.is_alphanumeric() && n.look != w.look)
 }
 
+/// Words that come to stand before others. Alone they could be a scene break,
+/// and would be read as typed.
+fn before_words(text: &str, at: At) -> Line {
+    if !prose::is_scene_break(text) {
+        return Line::read(text, at);
+    }
+    let mut line = Line::read(&format!("{text}x"), at);
+    line.cells.pop();
+    line
+}
+
 /// Words that come to stand behind others. A sign they begin with, `from` that
 /// many letters on, is one no more.
 fn behind_words(text: &str, from: usize) -> Line {
+    if prose::is_scene_break(text) {
+        let mut line = Line::read(&format!("x{text}"), At::for_words());
+        line.cells.remove(0);
+        for cell in &mut line.cells {
+            (cell.from, cell.to) = (cell.from - 1, cell.to - 1);
+        }
+        line.looks.clear();
+        return line;
+    }
     let mut line = Line::read(text, At::for_words());
     let cells = Line::as_typed(text).cells;
     let from = from.min(line.front);
@@ -1195,7 +1215,7 @@ pub(crate) fn insert_pasted(text: &str, x: usize, typed: &str, look: Look, at: A
 /// they meet.
 pub(crate) fn beside(a: &str, b: &str, at: At) -> (String, usize) {
     let simple = (format!("{a}{b}"), a.chars().count());
-    let (one, two) = (Line::read(a, at), behind_words(b, 0));
+    let (one, two) = (before_words(a, at), behind_words(b, 0));
     let want = [&one.cells[..], &two.cells[..]].concat();
     if one.goes_on
         || one.cells.is_empty()
