@@ -97,6 +97,25 @@ class Sync(unittest.TestCase):
         bundle.write_bytes(b'Local bundle bytes')
         return self.service.timeline_upload(str(self.book), machine, str(bundle), name)
 
+    def test_r7_timeline_upload_keeps_the_checked_bundle(self):
+        self.service.enable(str(self.book))
+        name = '000001 2026-11-16 2140.bundle'
+        bundle = self.book.parent / 'local.bundle'
+        outside = self.book.parent / 'outside'
+        outside.write_bytes(b'Unrelated words')
+        rclone = self.service.rclone
+
+        def replace(*args, **kwargs):
+            if args[0] == 'copyto':
+                bundle.rename(bundle.with_suffix('.old'))
+                bundle.symlink_to(outside)
+                self.assertEqual(Path(args[1]).read_bytes(), b'Local bundle bytes')
+            return rclone(*args, **kwargs)
+
+        with mock.patch.object(self.service, 'rclone', side_effect=replace):
+            self.upload_bundle(name)
+        self.assertEqual((self.timeline / 'laptop-a123' / name).read_bytes(), b'Local bundle bytes')
+
     def test_upload_uses_a_part_file_then_the_final_name(self):
         self.service.enable(str(self.book))
         name = '000001 2026-11-16 2140.bundle'
