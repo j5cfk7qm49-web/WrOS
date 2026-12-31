@@ -936,6 +936,31 @@ mod tests {
     }
 
     #[test]
+    fn a_chapter_that_is_still_to_come_has_its_number_on_the_page_too() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::write(root.join("novel.toml"), "title = 'The Lantern'\n").unwrap();
+        for (chapter, text) in [("01-Harbour", "First."), ("02-Mill", "TK"), ("03-Hill", "Third.")] {
+            let dir = root.join("manuscript").join(chapter);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("01-Scene.md"), text).unwrap();
+        }
+        let p = Project::load(root).unwrap();
+        let printed = crate::export::book(&p, None, Scope::Whole).unwrap();
+        let numbers: Vec<_> = (printed.pieces.iter())
+            .filter_map(|piece| match piece {
+                crate::export::Piece::Chapter { number, .. } => Some(*number),
+                _ => None,
+            })
+            .collect();
+        let on_the_page: Vec<_> = (0..p.nodes.len())
+            .filter(|&i| p.nodes[i].in_manuscript && section_of(&p, i) == Section::Chapter)
+            .map(|i| counted(&p, i).0)
+            .collect();
+        assert_eq!(on_the_page, numbers);
+    }
+
+    #[test]
     fn r6_text_typeset_punctuation_covers_all_its_source_across_a_style_boundary() {
         let (root, p) = book("collapsed-punctuation", &["x"]);
         let cases = [(r"*a-*\-b", '—', (2, 6)), ("*a.*..b", '…', (2, 6))];
