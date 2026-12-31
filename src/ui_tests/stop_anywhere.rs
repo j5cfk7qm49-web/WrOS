@@ -676,6 +676,7 @@ fn shown(p: &Project) -> Vec<Value> {
             json!({
                 "area": n.area.title(), "folder": folder, "title": n.title, "trash": p.in_trash(i),
                 "file": n.path.strip_prefix(&p.root).unwrap(), "text": n.body,
+                "conflict": grimoire_core::sync::is_conflict_copy(&n.path),
                 "unreadable": n.disk.unavailable.as_ref().map(|u| u.why.clone()),
             })
         })
@@ -1087,8 +1088,15 @@ fn an_unidentified_empty_claim_never_hides_the_previous_scene() {
     l.disk_like = "plain";
     assert!(l.work(Some(("write 01-Harbour/.wros-pouring-", 1))));
     let look = l.look();
-    let scenes = look["folders"]["Documents/The Lamp"]["scenes"].as_array().unwrap();
-    assert!(scenes.iter().any(|s| s["text"].as_str().unwrap().contains("lamp201 went out202.")), "{scenes:?}");
+    let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
+        .as_array()
+        .unwrap();
+    assert!(
+        scenes
+            .iter()
+            .any(|s| s["text"].as_str().unwrap().contains("lamp201 went out202.")),
+        "{scenes:?}"
+    );
 }
 
 #[test]
@@ -1100,9 +1108,14 @@ fn a_move_stopped_before_the_copy_begins_keeps_the_scene_in_the_chapter() {
         l.disk_like = "plain";
         assert!(l.work(Some((call, 1))));
         let look = l.look();
-        let scenes = look["folders"]["Documents/The Lamp"]["scenes"].as_array().unwrap();
-        assert!(scenes.iter().any(|s| s["title"] == "Tide"
-            && s["text"].as_str().unwrap().contains("tide301 came in302")), "{call}: {scenes:?}");
+        let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
+            .as_array()
+            .unwrap();
+        assert!(
+            scenes.iter().any(|s| s["title"] == "Tide"
+                && s["text"].as_str().unwrap().contains("tide301 came in302")),
+            "{call}: {scenes:?}"
+        );
     }
 }
 

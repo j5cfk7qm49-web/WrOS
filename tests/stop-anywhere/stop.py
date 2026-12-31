@@ -304,7 +304,11 @@ def troubles(look):
                 out.append(f"{name}: the book file can't be opened: {book['error']}")
                 continue
             inside = collections.Counter(words(book["words"]))
-            shown = collections.Counter(w for s in what["scenes"] if not s["trash"] for w in words(s["text"]))
+            # The working text excludes unresolved conflict copies. They
+            # still count in places(), including for loss and duplication.
+            shown = collections.Counter(w for s in what["scenes"]
+                                        if not s["trash"] and not s["conflict"]
+                                        for w in words(s["text"]))
             if name == look["open"]["root"].removeprefix("home/") and inside != shown:
                 out.append(f"{name}: the book file and the folder differ: "
                            f"{sorted((inside - shown) + (shown - inside))}")
@@ -456,7 +460,9 @@ class Tool:
             verdicts.append("the work ends in a panic: " + " ".join(out.split())[-300:])
         again = []
         if self.args.again and "failed" not in look:
-            code2, out2 = slot.run("work")
+            # The watcher also supplies the drive's capabilities. Without
+            # it a refused operation can succeed on a different filesystem.
+            code2, out2 = slot.work() if self.args.like else slot.run("work")
             if code2 != 0:
                 again.append("the same work fails: " + " ".join(out2.split())[-300:])
             again += judge(slot.look(), self.before, self.after, [], self.args.work, again=True)

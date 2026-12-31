@@ -288,12 +288,6 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             if touch[i] == Touch::Typed {
                 (block, rest) = (Block::Text, words.clone());
             }
-            if touch[i] == Touch::Fresh
-                && words != p.words()
-                && let Some(after) = words.strip_prefix("- ")
-            {
-                (block, rest) = (Block::Bullet, after.into());
-            }
             let sign = words.chars().count() - rest.chars().count();
             // Letters typed at the start of a word in bold are bold, and a
             // sign in bold is none.
@@ -691,6 +685,19 @@ impl Edit {
         let (y, k) = self.caret;
         let end = lines.len() - 1;
         let old = self.text[y].clone();
+        // The desk receives plain text from either clipboard. A dash starts
+        // an item only when the pasted line stands on its own.
+        let mut lines = lines.to_vec();
+        for (i, (line, _)) in lines.iter_mut().enumerate() {
+            if (i != 0 || k == 0 && old.block == Block::Text && old.side == Side::Left)
+                && (i != end || k == old.letters.len() && !old.goes_on)
+                && line.block == Block::Text
+                && line.words().starts_with("- ")
+            {
+                line.block = Block::Bullet;
+                line.letters.drain(..2);
+            }
+        }
         if end == 0 {
             let mut new = lines[0].0.clone();
             // Plain words take on the look of the place.
@@ -715,7 +722,7 @@ impl Edit {
             self.text[y].letters[k..k + n].clone_from_slice(&new.letters);
             return;
         }
-        let mut new = lines.to_vec();
+        let mut new = lines.clone();
         let alone: Vec<String> = lines.iter().map(|l| l.0.words()).collect();
         for (l, own) in new.iter_mut().zip(read_afresh(&alone.join("\n"))) {
             if l.1 == Touch::Fresh && matches!(own.block, Block::Number(_)) {
