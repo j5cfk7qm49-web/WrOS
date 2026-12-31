@@ -88,7 +88,14 @@ fn r7c_keep_both_reports_both_failures() {
         "Other words",
     );
     FAIL_MOVE_FINISH.set(true);
-    sync::BEFORE_PUBLISH.set(Some(|p| fs::write(p, "Outside").unwrap()));
+    fn race(p: &Path) {
+        if p.extension().is_some_and(|ext| ext == "md") {
+            fs::write(p, "Outside").unwrap();
+        } else {
+            crate::sync::BEFORE_PUBLISH.set(Some(race));
+        }
+    }
+    sync::BEFORE_PUBLISH.set(Some(race));
     let out = project::settle(root, &copy, project::Settle::KeepBoth, None).unwrap();
     let warning = out.warning.unwrap();
     assert!(warning.contains("title"), "{warning}");

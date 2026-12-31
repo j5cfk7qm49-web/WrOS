@@ -1551,6 +1551,28 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn r7c_link_replaced_during_publication() {
+        for swap in [false, true] {
+            let _guard = drive::that_cant(Cant {
+                swap,
+                ..Default::default()
+            });
+            let d = tempfile::tempdir().unwrap();
+            let file = d.path().join("shared.md");
+            let link = d.path().join("leaf.md");
+            fs::write(&file, "Old").unwrap();
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            JUST_SWAPPED.set(Some(|p| {
+                fs::remove_file(p).unwrap();
+                fs::write(p, "Outside").unwrap();
+            }));
+            let out = save_guarded(&link, "New", Fingerprint::read(&link)).unwrap();
+            assert!(matches!(out, SaveOutcome::Conflict { on_disk } if on_disk == "Outside"));
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn r7c_replaced_link_is_a_conflict() {
         for swap in [false, true] {
             let _guard = drive::that_cant(Cant {
