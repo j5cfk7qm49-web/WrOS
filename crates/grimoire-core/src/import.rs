@@ -2571,6 +2571,58 @@ mod tests {
     }
 
     #[test]
+    fn r7_text_markdown_code_cannot_become_an_outline_heading() {
+        let d = md("Before.\n\n    Chapter One\n\nAfter.");
+        assert!(d.before.is_empty(), "{:?}", d.before);
+        let chapters = chapters_of(&d);
+        assert_ne!(chapters[0].0, "Chapter One");
+        assert_eq!(chapters[0].1, ["Before.\n\n    Chapter One\n\nAfter."]);
+    }
+
+    #[test]
+    fn r7_text_markdown_only_removes_a_backslash_at_a_real_hard_break() {
+        let d = md("Use C:\\\n\nThen D:\\\ncontinued here.\n\nNow E:\\");
+        let chapters = chapters_of(&d);
+        let scene = chapters[0].1[0];
+        assert!(scene.contains("Use C:\\\n\n"), "{scene}");
+        assert!(scene.contains("Then D:\ncontinued here."), "{scene}");
+        assert!(scene.trim_end().ends_with("Now E:\\"), "{scene}");
+    }
+
+    #[test]
+    fn r7_text_word_headings_in_comments_do_not_end_the_note() {
+        let body = "<w:p><w:r><w:t>The bell.</w:t><w:commentReference w:id='1'/></w:r></w:p>";
+        let comment = format!(
+            "<w:comment w:id='1'>{}{}</w:comment>",
+            wps("<w:pStyle w:val='Heading1'/>", "Keep 50%%"),
+            wp("And 60%%."),
+        );
+        let d = word_with(
+            "heading-comment-percent",
+            body,
+            &[("word/comments.xml", &comment)],
+        );
+        let chapters = chapters_of(&d);
+        let scene = chapters[0].1[0];
+        let ranges = crate::notes::note_ranges(scene);
+        assert_eq!(ranges.len(), 1, "{scene}");
+        let (start, end) = ranges[0];
+        assert_eq!(&scene[start..end], "%% Comment: Keep 50%\\% And 60%\\%. %%");
+    }
+
+    #[test]
+    fn r7_text_word_bullets_do_not_become_plain_paragraphs() {
+        let list = "<w:numPr><w:ilvl w:val='0'/><w:numId w:val='1'/></w:numPr>";
+        let numbering = "<w:abstractNum w:abstractNumId='1'><w:lvl w:ilvl='0'>\
+                         <w:numFmt w:val='bullet'/><w:lvlText w:val='•'/></w:lvl></w:abstractNum>\
+                         <w:num w:numId='1'><w:abstractNumId w:val='1'/></w:num>";
+        let body = format!("{}{}", wps(list, "Map"), wps(list, "Lantern"));
+        let d = word_with("word-bullets", &body, &[("word/numbering.xml", numbering)]);
+        let chapters = chapters_of(&d);
+        assert_eq!(chapters[0].1, ["• Map\n\n• Lantern"]);
+    }
+
+    #[test]
     fn r6_text_word_heading_nine_does_not_hide_inferred_chapters() {
         for level in [8, 9] {
             let title = wps(&format!("<w:pStyle w:val='Heading{level}'/>"), "The Lamp");

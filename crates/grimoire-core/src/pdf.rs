@@ -455,6 +455,48 @@ fi
         assert!(pdf.is_file());
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7_text_pdf_publication_distinguishes_warnings_from_missing_words() {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(dir) = std::env::var_os("R7_PDF_DIAGNOSTICS") {
+            let pdf = PathBuf::from(dir).join("draft.pdf");
+            let missing = print("missing", &Pictures::default(), &pdf).unwrap_err();
+            assert!(missing.to_string().contains("words would be missing"), "{missing}");
+            assert!(!pdf.exists());
+            print("complete", &Pictures::default(), &pdf).unwrap();
+            assert_eq!(std::fs::read(pdf).unwrap(), b"%PDF-example");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("typst-fixture");
+        std::fs::write(dir.path().join("LiberationSerif-Regular.ttf"), []).unwrap();
+        std::fs::write(
+            &bin,
+            r#"#!/bin/sh
+if grep -qx missing "$4"; then
+    printf '%s\n' 'warning: this content was ignored' >&2
+else
+    printf '%s\n' 'warning: using another font' >&2
+fi
+printf '%%PDF-example' > "$5"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let run = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pdf::tests::r7_text_pdf_publication_distinguishes_warnings_from_missing_words",
+            ])
+            .env("R7_PDF_DIAGNOSTICS", dir.path())
+            .env("WROS_TYPST", bin)
+            .env("WROS_MLA_FONT_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{}", String::from_utf8_lossy(&run.stdout));
+    }
+
     #[test]
     fn a_font_that_is_not_here_is_replaced_by_the_nearest() {
         let here: Vec<String> = ["Libertinus Serif", "Liberation Serif", "Caslon"]

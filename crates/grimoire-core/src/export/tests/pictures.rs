@@ -345,6 +345,41 @@ fn the_paperbacks_pictures_stand_outside_a_paragraph() {
 }
 
 #[test]
+fn r7_text_only_picture_paragraphs_require_a_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = "![Example](pictures/missing.png)";
+    let joined = format!("Before \\\n{missing}");
+    assert!(Pictures::of(dir.path(), [&*joined], None).is_ok());
+    assert!(Pictures::of(dir.path(), [missing], None).is_err());
+}
+
+#[test]
+fn r7_text_a_paperback_never_loses_a_caption_footnote() {
+    let text = "![Mill[^n]](pictures/mill.png)\n\n[^n]: A source.\n";
+    let d = with_pictures("pictures-caption-note", text);
+    let p = Project::load(&d).unwrap();
+    let b = book(&p, None, Scope::Whole).unwrap();
+    let print = crate::export_print::Print {
+        layout: crate::export_print::Layout::from_meta(&p.meta.paperback),
+        back: Vec::new(),
+        meta: &p.meta.ebook,
+    };
+    let face = crate::export_print::Face {
+        family: "Libertinus Serif".into(),
+        small_caps: false,
+    };
+    let result = crate::export_print::typeset(&b, &print, &face);
+    fs::remove_dir_all(&d).unwrap();
+    match result {
+        Ok(printed) => {
+            assert!(printed.contains("A source."), "{printed}");
+            assert!(!printed.contains(['\u{e000}', '\u{e001}']), "{printed}");
+        }
+        Err(why) => assert!(why.to_string().contains("footnote"), "{why}"),
+    }
+}
+
+#[test]
 fn typst_prints_the_picture() {
     if !crate::pdf::has_typst() {
         return;
