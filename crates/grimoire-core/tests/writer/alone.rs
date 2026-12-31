@@ -45,7 +45,7 @@ impl Hands for Alone {
             Press::WordOn => e.delete_word_forward(),
             Press::Copy => self.clip = e.selected_text().unwrap_or_default(),
             Press::Cut => {
-                self.clip = e.selected_text().unwrap_or_default();
+                self.clip = e.selected_text_for_cut().unwrap_or_default();
                 e.delete_selection();
             }
             Press::Paste => e.replace_selection_with(&self.clip),

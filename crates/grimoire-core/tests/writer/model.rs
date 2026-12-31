@@ -285,8 +285,11 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         if !matches!(touch[i], Touch::No | Touch::Kept) && w.block == Block::Text {
             let words = w.words();
             let (mut block, mut rest) = interpret(&words, last, continued);
-            if touch[i] == Touch::Typed && matches!(block, Block::Heading(_) | Block::Quote) {
+            if touch[i] == Touch::Typed {
                 (block, rest) = (Block::Text, words.clone());
+            }
+            if touch[i] == Touch::Fresh && let Some(after) = words.strip_prefix("- ") {
+                (block, rest) = (Block::Bullet, after.into());
             }
             let sign = words.chars().count() - rest.chars().count();
             // Letters typed at the start of a word in bold are bold, and a
@@ -687,10 +690,11 @@ impl Edit {
             if k == 0 && old.block == Block::Text && old.side == Side::Left {
                 // At the start of a line it's what it was.
                 new.goes_on = old.goes_on;
+                let empty = old.letters.is_empty();
                 new.letters.extend(old.letters);
                 self.put(y..y + 1, vec![(new, Touch::Kept)]);
                 if lines[0].1 != Touch::Kept {
-                    self.touch[y] = Touch::Typed;
+                    self.touch[y] = if empty { Touch::Fresh } else { Touch::Typed };
                 }
                 self.caret = (y, n);
                 return;
@@ -783,6 +787,7 @@ impl Edit {
         if let Some(s) = side {
             let has = heads.iter().all(|&y| self.text[y].side == s);
             for &y in &heads {
+                if self.text[y].letters.is_empty() && self.text[y].block == Block::Text { continue; }
                 self.text[y].side = if has { Side::Left } else { s };
             }
         }

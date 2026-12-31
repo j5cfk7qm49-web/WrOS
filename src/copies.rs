@@ -1248,6 +1248,22 @@ mod tests {
     }
 
     #[test]
+    fn a_lost_map_reserves_only_this_laptops_old_copies() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        red.run();
+        let id = red.thing(&lamp).id.clone();
+        red.copier = Copier::new(&red.dir.path().join("state-2"));
+        red.copier.agree(true).unwrap();
+        red.run();
+        fs::remove_file(red.dir.path().join("state").join(KEPT)).unwrap();
+        red.copier = Copier::new(&red.dir.path().join("state"));
+        red.copier.agree(true).unwrap();
+        red.run();
+        assert_eq!(red.thing(&lamp).id, format!("{id}-2"));
+    }
+
+    #[test]
     fn a_second_laptop_copies_into_the_same_projects_folder() {
         let mut red = Laptop::new();
         let lamp = red.project("The Lamp");
