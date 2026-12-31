@@ -98,6 +98,9 @@ pub struct Editor {
     pub names: Arc<HashMap<String, String>>,
     /// How the next letter looks, when its place says otherwise.
     look: Option<Look>,
+    /// The two sides of what was just cut, when the line they make can't say
+    /// how each of them looks. Whatever comes between them next needs both.
+    sides: Option<(String, String)>,
     hist: History,
     paragraphs: RefCell<Option<Vec<At>>>,
     measuring: bool,
@@ -138,6 +141,7 @@ impl Clone for Editor {
             scene_lists: self.scene_lists,
             names: self.names.clone(),
             look: self.look,
+            sides: self.sides.clone(),
             hist: self.hist.clone(),
             paragraphs: RefCell::default(),
             measuring: self.measuring,
@@ -175,6 +179,7 @@ impl Editor {
             pictures: Default::default(),
             names: Arc::default(),
             look: None,
+            sides: None,
             hist: History::default(),
             paragraphs: RefCell::default(),
             measuring: false,
@@ -691,6 +696,7 @@ impl Editor {
         self.goal = None;
         self.at_end = false;
         self.look = None;
+        self.sides = None;
     }
 
     /// The text changed at the cursor, so nothing is selected any more: a

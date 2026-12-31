@@ -344,6 +344,14 @@ impl Editor {
         }
     }
 
+    /// The two lines this one makes when it's parted at the cursor.
+    fn parted(&self) -> (String, String) {
+        let at = self.at(self.cy);
+        let (line, sides) = (&self.lines[self.cy], self.sides.as_ref());
+        let (one, two, _) = clean::split_sides(line, self.cx, at, sides);
+        (one, two)
+    }
+
     fn take(&mut self, now: clean::Changed, form: Form) {
         self.cx = now.x;
         self.write_line(self.cy, now.line, form);
@@ -370,7 +378,14 @@ impl Editor {
         } else {
             ch.encode_utf8(&mut typed)
         };
-        let now = clean::insert(&self.lines[self.cy], self.cx, typed, look, self.at(self.cy));
+        let now = clean::insert_sides(
+            &self.lines[self.cy],
+            self.cx,
+            typed,
+            look,
+            self.at(self.cy),
+            self.sides.as_ref(),
+        );
         self.take(now, Form::Read);
         true
     }
@@ -405,7 +420,7 @@ impl Editor {
         }
         let here = (self.cy, self.cx);
         self.measure_range(here, here, "\n", Origin::Typing);
-        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
+        let (one, two) = self.parted();
         let at_start = line.slot(self.cx) == 0;
         let at_end = line.slot(self.cx) == line.cells.len();
         let (one, block) = match line.block {
@@ -470,7 +485,7 @@ impl Editor {
         let here = (self.cy, self.cx);
         self.measure_range(here, here, "\n", Origin::Typing);
         let look = self.look();
-        let (one, mut two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
+        let (one, mut two) = self.parted();
         if line.goes_on && two.is_empty() {
             two.push('\\');
         }
@@ -594,6 +609,11 @@ impl Editor {
             return false;
         }
         let (first, last) = (&self.lines[from.0], &self.lines[to.0]);
+        let sides = (self.clean && !a.source && !b.source).then(|| {
+            let (left, ..) = clean::split(first, from.1, a);
+            let (_, right, _) = clean::split(last, to.1, b);
+            (left, right)
+        });
         let (now, form) = if a.source || b.source {
             // Cut source to the letter, keeping the marks of any prose whole.
             let mut line: String = if a.source {
@@ -644,6 +664,7 @@ impl Editor {
         self.write_rows(from.0..to.0 + 1, [(now.line, form)]);
         self.edited();
         self.look = now.look;
+        self.sides = sides;
         true
     }
 
@@ -658,26 +679,38 @@ impl Editor {
             return false;
         }
         if let [part] = parts {
-            if origin == Origin::Paste && self.lines[self.cy].is_empty() {
-                let text = paste_paragraph(part);
+            // An empty line that goes on holds only the sign for it. A
+            // pasted backslash would run into that sign.
+            let goes_on =
+                self.lines[self.cy] == "\\" && self.face(self.cy).goes_on && !part.ends_with('\\');
+            if origin == Origin::Paste && (goes_on || self.lines[self.cy].is_empty()) {
+                let mut text = if goes_on {
+                    (*part).to_string()
+                } else {
+                    paste_paragraph(part)
+                };
                 self.cx = text.chars().count();
+                if goes_on {
+                    text.push('\\');
+                }
                 self.write_line(self.cy, text, Form::Read);
                 self.edited();
                 self.hist.last = Some((Edit::Whole, Instant::now()));
                 return true;
             }
-            let now = clean::insert(
+            let now = clean::insert_sides(
                 &self.lines[self.cy],
                 self.cx,
                 part,
                 self.look(),
                 self.at(self.cy),
+                self.sides.as_ref(),
             );
             self.take(now, Form::Read);
             self.hist.last = Some((Edit::Whole, Instant::now()));
             return true;
         }
-        let (one, two, _) = clean::split(&self.lines[self.cy], self.cx, self.at(self.cy));
+        let (one, two) = self.parted();
         let mut lines: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
         let last = lines.len() - 1;
         let x = lines[last].chars().count();

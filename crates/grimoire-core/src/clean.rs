@@ -1041,6 +1041,64 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
     (part(&line.signs(), left), two, look)
 }
 
+/// The same letters, and some in other italics or bold.
+fn restyled(now: &[Cell], was: &[Cell]) -> bool {
+    now.len() == was.len()
+        && now.iter().zip(was).all(|(n, w)| n.c == w.c)
+        && now
+            .iter()
+            .zip(was)
+            .any(|(n, w)| n.c.is_alphanumeric() && n.look != w.look)
+}
+
+/// [`split`], for a line that was just made of two `sides`. What the line
+/// couldn't say about one of them is still in that side.
+pub(crate) fn split_sides(
+    text: &str,
+    x: usize,
+    at: At,
+    sides: Option<&(String, String)>,
+) -> (String, String, Look) {
+    let (mut one, mut two, look) = split(text, x, at);
+    if let Some((a, b)) = sides {
+        for (now, was, at) in [(&mut one, a, at), (&mut two, b, At::for_words())] {
+            if restyled(&Line::read(now, at).cells, &Line::read(was, at).cells) {
+                now.clone_from(was);
+            }
+        }
+    }
+    (one, two, look)
+}
+
+/// [`insert`] between two `sides` that were just made one line, if they keep
+/// their own look that way.
+pub(crate) fn insert_sides(
+    text: &str,
+    x: usize,
+    typed: &str,
+    look: Look,
+    at: At,
+    sides: Option<&(String, String)>,
+) -> Changed {
+    let now = insert(text, x, typed, look, at);
+    let Some((a, b)) = sides else {
+        return now;
+    };
+    let left = insert(a, a.chars().count(), typed, look, at);
+    let made = join(&left.line, b, at, At::for_words());
+    let want = [
+        Line::read(&left.line, at).cells,
+        Line::read(b, At::for_words()).cells,
+    ]
+    .concat();
+    let read = |line: &str| Line::read(line, at).cells;
+    if restyled(&read(&now.line), &want) && !restyled(&read(&made.line), &want) {
+        made
+    } else {
+        now
+    }
+}
+
 /// Where italics end one line and begin the next, they go on over the spaces
 /// between. What Enter parted, Backspace makes whole again. True: they do.
 fn bridge(left: &mut [Cell], right: &mut [Cell]) -> bool {
