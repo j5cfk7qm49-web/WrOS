@@ -1248,6 +1248,38 @@ mod tests {
     }
 
     #[test]
+    fn a_second_laptop_copies_into_the_same_projects_folder() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        red.run();
+        let id = red.thing(&lamp).id.clone();
+        red.asked();
+        // Another laptop, or this one after a reinstall: a new device, the same project.
+        red.copier = Copier::new(&red.dir.path().join("state-2"));
+        red.copier.agree(true).unwrap();
+        fs::write(
+            lamp.join("manuscript/01-The-Harbour/01-Lamp.md"),
+            "The later words.\n",
+        )
+        .unwrap();
+        red.run();
+        assert_eq!(red.thing(&lamp).id, id);
+        let sent = red.asked();
+        assert!(
+            !sent
+                .iter()
+                .any(|a| a.starts_with("copy-put projects/") && !a.contains(&format!("projects/{id}/"))),
+            "{sent:?}"
+        );
+        let (script, env) = drive(&red.dir.path().join("drive"));
+        let shelf = DriveShelf::new(script, env, Arc::default());
+        let found = look(&shelf).unwrap().found;
+        assert_eq!(found.len(), 2);
+        let times: Vec<_> = found.iter().map(|f| f.manifest.time.clone()).collect();
+        assert!(times[0] > times[1], "the newest copy comes first: {times:?}");
+    }
+
+    #[test]
     fn whatever_is_new_is_behind_while_drive_takes_nothing() {
         let mut red = Laptop::new();
         let (lamp, tide) = (red.project("The Lamp"), red.project("The Tide"));
