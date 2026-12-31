@@ -1344,7 +1344,14 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
             }
             match buf[pos] {
                 b'<' if buf[pos..].starts_with(b"<<") => {
-                    let (_, end) = parse_pdf_dict_slice(&buf[pos..])?;
+                    let Some((_, end)) = parse_pdf_dict_slice(&buf[pos..]) else {
+                        // A dictionary can straddle the gap. Its object header
+                        // already invalidated an earlier version, if any.
+                        if window + 1 < windows.len() {
+                            break;
+                        }
+                        return None;
+                    };
                     let dict = &buf[pos..pos + end];
                     pos += end;
                     let Some(data) = stream_data_start(buf, pos) else {

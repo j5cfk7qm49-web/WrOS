@@ -474,14 +474,48 @@ fn alone(state: &Path) -> Result<Alone, String> {
 fn hidden(parent: &Path) -> Result<TempDir, String> {
     let shown = |e: std::io::Error| format!("{}: {e}", parent.display());
     fs::create_dir_all(parent).map_err(shown)?;
+    #[cfg(unix)]
     for entry in fs::read_dir(parent).map_err(shown)?.flatten() {
-        let ours = entry.file_name().to_string_lossy().starts_with(HIDDEN);
-        if ours && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = fs::remove_dir_all(entry.path());
+        let path = entry.path();
+        if entry.file_name().to_string_lossy().starts_with(HIDDEN)
+            && let Some(mark) = restore_mark(&path)
+            && mark.symlink_metadata().is_ok_and(|m| m.is_dir())
+        {
+            // Claim the folder before removing it. If another folder took
+            // its place, return that one without ever replacing anything.
+            let bin = tempfile::tempdir_in(parent).map_err(shown)?;
+            let held = bin.path().join("old");
+            if rename_new(&path, &held).is_ok()
+                && !restore_mark(&held).is_some_and(|after| {
+                    after.file_name() == mark.file_name()
+                        && after.symlink_metadata().is_ok_and(|m| m.is_dir())
+                })
+                && rename_new(&held, &path).is_err()
+            {
+                let kept = bin.keep();
+                return Err(format!("The folder changed. Check {}", kept.display()));
+            }
         }
     }
-    let new = tempfile::Builder::new().prefix(HIDDEN).tempdir_in(parent);
-    new.map_err(shown)
+    let dir = tempfile::Builder::new()
+        .prefix(HIDDEN)
+        .tempdir_in(parent)
+        .map_err(shown)?;
+    #[cfg(unix)]
+    if let Some(mark) = restore_mark(dir.path()) {
+        fs::create_dir(mark).map_err(shown)?;
+    }
+    Ok(dir)
+}
+
+#[cfg(unix)]
+fn restore_mark(path: &Path) -> Option<PathBuf> {
+    let info = path.symlink_metadata().ok()?;
+    if !info.is_dir() {
+        return None;
+    }
+    let (device, inode) = identity(info);
+    Some(path.join(format!(".wros-restore-{device}-{inode}")))
 }
 
 /// Is there room for this much?
@@ -1185,7 +1219,10 @@ mod tests {
         fs::create_dir_all(&old).unwrap();
         fs::write(old.join("draft"), "A first line").unwrap();
         red.bring().unwrap();
-        assert_eq!(fs::read_to_string(old.join("draft")).unwrap(), "A first line");
+        assert_eq!(
+            fs::read_to_string(old.join("draft")).unwrap(),
+            "A first line"
+        );
     }
 
     #[test]

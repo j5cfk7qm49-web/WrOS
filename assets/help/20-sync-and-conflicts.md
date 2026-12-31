@@ -150,6 +150,7 @@ If an upload disappears before it finishes or its file list is too big to bring 
 WrOS reports the problem and keeps the previous copy.
 
 - You can cancel before WrOS puts the project or notes in place.
+- After an interruption, WrOS clears only temporary folders it marked for the restore.
 - A project comes into a new folder in Documents. Nothing on this laptop is written over. WrOS
   compares every word before the folder appears. Sync is off in it until you turn it on.
 - Commonplace comes back with its notes first, even if there is no room for all its books,
