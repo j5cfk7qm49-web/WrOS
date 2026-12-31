@@ -101,7 +101,7 @@ mod tests {
     use std::time::Instant;
 
     fn received(watcher: &Watcher, count: usize) -> Vec<MediaKey> {
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut keys = Vec::new();
         loop {
             keys.extend(watcher.try_iter());

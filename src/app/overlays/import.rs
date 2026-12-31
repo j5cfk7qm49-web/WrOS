@@ -86,7 +86,7 @@ pub(crate) struct ImportDone {
     merge: Option<MergeReport>,
     sync: bool,
     sync_failed: bool,
-    history_notice: Option<String>,
+    notice: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -179,6 +179,26 @@ pub(crate) enum How {
     Replace(PathBuf),
     Merge(PathBuf),
     KeepBoth,
+}
+
+fn read_drive_marker(source: &Path) -> anyhow::Result<Option<serde_json::Value>> {
+    use std::io::{Error, ErrorKind, Read};
+
+    const LIMIT: usize = 2 * 1024 * 1024;
+    let file = match book_copy::open_regular(&source.join(".wros-sync.json")) {
+        Ok(file) => file,
+        Err(e)
+            if e.downcast_ref::<Error>()
+                .is_some_and(|e| e.kind() == ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(e) => return Err(e),
+    };
+    let mut bytes = Vec::new();
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+    anyhow::ensure!(bytes.len() <= LIMIT, "Drive's sync marker is too large.");
+    Ok(Some(serde_json::from_slice(&bytes)?))
 }
 
 fn entries(dir: &Path, drafts: bool, epubs: bool) -> Result<Vec<Entry>, String> {
@@ -384,6 +404,8 @@ impl App {
             self.import_done(format!("couldn't bring it in: {e:#}"));
             return;
         }
+        // Without it the project works as an old one does, and can move later.
+        let _ = crate::book_file::give(&root);
         self.overlay = Overlay::None;
         if self.open_book(&root) {
             self.msg = format!(
@@ -538,6 +560,9 @@ impl App {
                         return;
                     } else if state.sel == self.import_media.sticks.len() + 1 {
                         ImportSource::Laptop
+                    } else if state.sel == self.import_media.sticks.len() + 3 {
+                        self.open_settings_page(crate::app::shell::Route::BringBack);
+                        return;
                     } else {
                         ImportSource::Draft
                     };
@@ -550,7 +575,7 @@ impl App {
                     list_nav(
                         key,
                         &mut state.sel,
-                        self.import_media.sticks.len() + if adding_epub { 2 } else { 3 },
+                        self.import_media.sticks.len() + if adding_epub { 2 } else { 4 },
                         RING,
                     );
                 }
@@ -877,16 +902,20 @@ impl App {
                 let copy = || -> anyhow::Result<ImportDone> {
                     // The checked copy's marker is current, including books beyond the
                     // listing's 50-marker cap. Never enable from an old listing alone.
-                    let marker = source.join(".wros-sync.json");
-                    let project_id = if drive
-                        && !matches!(&how, How::KeepBoth | How::Merge(_))
-                        && marker.exists()
+                    let marker = if drive && !matches!(&how, How::Merge(_)) {
+                        let marker = read_drive_marker(source);
+                        if matches!(&how, How::KeepBoth) {
+                            // No Drive identity is needed for an independent project.
+                            marker.unwrap_or(None)
+                        } else {
+                            marker?
+                        }
+                    } else {
+                        None
+                    };
+                    let project_id = if let Some(value) =
+                        marker.as_ref().filter(|_| !matches!(&how, How::KeepBoth))
                     {
-                        anyhow::ensure!(
-                            fs::metadata(&marker)?.len() <= 2 * 1024 * 1024,
-                            "Drive's sync marker is too large."
-                        );
-                        let value: serde_json::Value = serde_json::from_slice(&fs::read(&marker)?)?;
                         let id = value.get("project_id").and_then(serde_json::Value::as_str);
                         let id = id.filter(|id| {
                             id.len() == 36
@@ -906,6 +935,7 @@ impl App {
                         None
                     };
                     let sync = project_id.is_some();
+                    let mut without_book = None;
                     if drive {
                         anyhow::ensure!(
                             !cancel.load(std::sync::atomic::Ordering::Relaxed),
@@ -940,6 +970,13 @@ impl App {
                         } else if identity.exists() {
                             // Keep both and ordinary copies must not inherit a stale link.
                             fs::remove_file(identity)?;
+                        }
+                        // Drive has the words of a project in the new format, and not its book
+                        // file. Without one it opens as an older project, and can move later.
+                        if marker.is_some_and(|value| value["book_file"] == true)
+                            && !grimoire_book::store::is_there(source)
+                        {
+                            without_book = crate::book_file::give(source).err();
                         }
                     }
                     // Drive's history is brought in only for a book that is new on this laptop:
@@ -1028,16 +1065,24 @@ impl App {
                     // Only this source's marker can identify the right Drive history.
                     let history_notice = if sync && fresh && crate::installed_session() {
                         show_phase(HISTORY_PROGRESS);
-                        timeline::import_history(&path, sync_service::run_timeline)
+                        timeline::import_history(&path, |request| {
+                            sync_service::run_blocking(&request, None, &[], cancel)
+                        })
                     } else {
                         None
                     };
+                    let without_book = without_book.map(|e| {
+                        format!(
+                            "Its book file couldn't be made: {e:#}. You can write in it as usual, and move it to the new format later."
+                        )
+                    });
+                    let notices: Vec<_> = without_book.into_iter().chain(history_notice).collect();
                     Ok(ImportDone {
                         path,
                         merge,
                         sync,
                         sync_failed,
-                        history_notice,
+                        notice: (!notices.is_empty()).then(|| notices.join(" ")),
                     })
                 };
                 let result = copy();
@@ -1219,7 +1264,7 @@ impl App {
                         " The first sync didn't finish; it runs again when the project is open.",
                     );
                 }
-                if let Some(notice) = done.history_notice {
+                if let Some(notice) = done.notice {
                     text.push(' ');
                     text.push_str(&notice);
                 }
@@ -1296,6 +1341,7 @@ pub(super) fn draw(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             );
             if !epub {
                 rows.push("A draft (Word, Markdown, text)".into());
+                rows.push("A complete copy on Google Drive".into());
             }
             if let Some(error) = &app.import_media.error {
                 say(error.clone());

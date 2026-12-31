@@ -1,26 +1,25 @@
-# Graphical renderer trial
+# Graphical session measurements
 
-WrOS starts in the Wayland writing session on installed and live systems.
-The other writing renderers are packaged for diagnostics.
+WrOS starts in the Wayland writing session on installed and live systems, and
+opens the text console when that can't start.
 
 | Session | `backend` in `~/.config/wros/session.json` |
 |---|---|
 | Wayland under sway | `wayland` or leave the file absent |
 | Console | `console` |
-| Native DRM and libinput | `drm-native` |
-| OpenGL window under sway | `wgpu` |
 
-The old values `drm` and `foot` now select Wayland. The choice takes effect at the
-next sign-in. **Console session** at sign-in applies for one login. The launcher
-keeps a first-frame marker and failure state for each compositor-backed
-selection. If startup fails twice, turn **Graphical session** on in Display
-to retry. See [Graphical screens](GRAPHICAL_SESSION.md).
+Any other saved value (`drm`, `drm-native`, `wgpu`, `foot`) is from an older
+version and selects Wayland. The choice takes effect at the next sign-in.
+**Console session** at sign-in applies for one login. The launcher keeps a
+first-frame marker and counts failed starts. If startup fails twice, turn
+**Graphical session** on in Display to retry. See
+[Graphical screens](GRAPHICAL_SESSION.md).
 
 The [measurement tool](../tools/graphical_trial.py) uses private demo projects
-and homes. It records the first draw and process memory. Its Wayland key
-test includes screenshot overhead and requires Grim. Non-headless runs
-require an authenticated tty1. Physical display, latency, power use and
-suspend need the [hardware checks](HARDWARE_CHECKLIST.md).
+and homes. It records the first draw and process memory. Its key test includes
+screenshot overhead and requires Grim. Non-headless runs require an
+authenticated tty1. Physical display, latency, power use and suspend need the
+[hardware checks](HARDWARE_CHECKLIST.md).
 
 The [driven Rust suite](TESTING.md) runs the Wayland window under headless sway. Current
 NixOS VM coverage includes [Wayland writing](../nixos/tests/wayland-session.nix),
@@ -30,9 +29,9 @@ NixOS VM coverage includes [Wayland writing](../nixos/tests/wayland-session.nix)
 
 ## History
 
-The 2026-11-08 Debian renderer comparison and its executable identities remain in
-the [measurement record](evidence/rc10-graphical-trial-current.json); Debian
-lock regressions remain in the [lock record](evidence/rc10-lock-action.json).
-The retained [Debian trial driver](../os/tests/graphical_session_vm.py) covers
-the native DRM diagnostic. The historical Debian results describe those
-builds.
+RC37 removed the native DRM/KMS writing screen and the OpenGL window, which had
+been kept for diagnostics. The 2026-11-08 Debian comparison of the renderers and
+its executable identities remain in the
+[measurement record](evidence/rc10-graphical-trial-current.json); Debian lock
+regressions remain in the [lock record](evidence/rc10-lock-action.json). Those
+results describe those builds.
