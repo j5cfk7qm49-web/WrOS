@@ -4,7 +4,7 @@
 
 ## What a writer gets
 
-- **A complete copy on Google Drive** of every project and of all of Brain: notes, outliner, cards, connections,
+- **A complete copy on Google Drive** of each project in the new format and of all of Brain: notes, outliner, cards, connections,
   highlights, source details, places in books, and media. It isn't encrypted, and the app says so.
 - **Bring it back.** On an empty laptop: sign in to Google, choose *Bring back from Drive*, and the projects and Brain are there.
 - **Drive says how it is.** One line on the Backups page: complete since when, or what is still missing and why. If the copy
@@ -58,6 +58,10 @@ once in the book. If the owner removes that device, the next one takes over the 
 **No fourth history.** Dated copies and the timeline stay the history a writer sees. The past inside the book file serves only to
 compare devices. So `versions/` from the storage design isn't built: when a question is answered, the version not chosen goes into the
 dated copies, where *Scene history* already shows it.
+
+The complete copy includes the project file and dated scene copies.
+Only project sync uploads the separate Git timeline as bundles. Importing the
+readable project from Drive can rebuild the timeline from those bundles.
 
 The timeline stops recording `.grimoire/book/` and `typst/`. They hold the same words again, and every save would make it grow.
 
@@ -134,6 +138,8 @@ Offered in the welcome screen, *Import a project* and the Backups page.
    device's earlier copy is offered instead.
 3. A project: put the book file in place, let it write the folder, add the other files, open it and compare every word.
    Then move the folder into place in one step. The project keeps its ID, paragraph IDs and links; the device ID is new.
+   Bringing back a complete copy does not restore the timeline, even if its bundles are on Drive.
+   Project sync starts off.
 4. Brain: restore into a new folder with Brain's own check. It goes into place only if there is no Brain, or an empty one. If there are notes already,
    both stay: the restored one lies beside it, and the screen says where.
 5. Notes come first, so Brain is usable at once. Media follow in the background. Until then, a book says *still on Drive*, not *missing*.

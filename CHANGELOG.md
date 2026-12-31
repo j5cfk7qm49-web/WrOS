@@ -170,8 +170,9 @@
   confirms the cleanup. If sync is off, WrOS waits until you turn it back on. WrOS lists what goes
   and what stays, and you type the folder's name to say yes. Encrypted backups keep the old words.
 - **WrOS can keep a copy of your projects and Commonplace on Google Drive.** It includes each
-  project in the new format with its history, and all of Commonplace with its books, PDFs and
-  recordings. Projects in the old format stay out until you move them to the new one.
+  project in the new format with its dated scene copies, and all of Commonplace with its
+  books, PDFs and recordings. Bringing back a complete copy does not restore the timeline.
+  Only project sync sends the timeline to Drive. Projects in the old format stay out until you move them to the new one.
   Turn it on in Settings › Backups and accounts › Backups. WrOS checks for changes every ten
   minutes. When you quit or shut down, it tries for up to three minutes to send your last changes.
   Anything left waits for the next run. On another laptop, *Bring back from Google Drive* gets a

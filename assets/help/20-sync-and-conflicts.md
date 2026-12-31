@@ -104,7 +104,9 @@ a shorter name here and sync again.
 If WrOS loses track of which copy belongs to a project, it starts a separate one. The earlier copies stay on Drive. A successful check clears the warning for an unchanged project.
 
 Sync puts your scenes on Drive as files you can read. The complete copy includes each project
-in the new format with its history, and all of Commonplace with its books, PDFs and recordings.
+in the new format with its dated scene copies, and all of Commonplace with its books, PDFs and recordings.
+Bringing back a complete copy does not restore the timeline. Only project sync sends the
+timeline to Drive. To get it back, import the synced project from its readable folder on Drive.
 Turn it on in *Settings › Backups and accounts › Backups*: choose *Keep a complete copy of
 everything on Google Drive*. It starts only after you say yes there.
 

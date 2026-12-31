@@ -106,6 +106,7 @@ Use Ctrl+K for Find anything on the desk and the console. Wayland reports
 Super as a modifier on another key. A tap alone sends no command.
 
 Super+1 to Super+4 choose the main views. Super+Ctrl+1 to Super+Ctrl+4
-choose desks. Add Shift to take the view there. Super+Ctrl+Tab takes the
+switch to a desk that holds a view. Choosing an empty desk leaves you where
+you are. Add Shift to move the current view there. Super+Ctrl+Tab takes the
 view to the next screen. Other Super combinations send no writing command
 and type no letter into the page. The console cannot see Super.

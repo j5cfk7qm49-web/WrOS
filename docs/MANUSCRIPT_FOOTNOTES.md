@@ -1,8 +1,10 @@
 # Manuscript Word/PDF page footnotes
 
 The existing manuscript exporter now uses the pinned pulldown-cmark parser to
-place public Markdown notes in a real Word footnotes part. Typst prints the
-PDF from the same paragraphs. Original Markdown/YAML is never rewritten.
+place public Markdown notes in a real Word footnotes part. WrOS uses Typst
+to print the PDF from the same paragraphs. On builds without Typst,
+LibreOffice can convert the Word file to a standard manuscript PDF if
+installed. MLA PDFs need Typst. Original Markdown/YAML is never rewritten.
 No external links, images or manuscript content are fetched or transmitted.
 
 In **Export for readers**, choose Word and/or PDF for a manuscript. Paperback also
