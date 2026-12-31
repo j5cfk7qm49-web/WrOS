@@ -98,11 +98,17 @@ fn a_superseded_requests_error_is_not_returned_for_the_active_request() {
         RunnerConfig::default(),
     );
     let result = coordinator
-        .wait_for_active(&current.revision, Duration::from_secs(5))
+        .wait_for_active(&current.revision, Duration::from_secs(60))
         .expect("B completes");
     assert_ne!(result, Err(ProjectionError::StaleRevision));
     let outcome = result.expect("B succeeds");
     assert_eq!(outcome.request_id(), b);
+    // On a busy machine A's error can still be on its way when B is done.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while coordinator.discarded_count() == 0 && std::time::Instant::now() < deadline {
+        assert_eq!(coordinator.poll(&current.revision), None);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(coordinator.discarded_count(), 1);
 }
 

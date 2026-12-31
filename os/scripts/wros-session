@@ -18,8 +18,6 @@ import time
 GRIMOIRE = '/usr/bin/grimoire'
 SWAY = '/run/current-system/sw/bin/sway'
 SWAY_WRITING_CONFIG = '/etc/wros/sway-writing.conf'
-# The windowed (wgpu) renderer loads this at start; rc12 images lacked it.
-WAYLAND_EGL = '/usr/lib/x86_64-linux-gnu/libwayland-egl.so.1'
 LOGGER = '/usr/bin/logger'
 PKEXEC = '/usr/bin/pkexec'
 HEALTHY = '/usr/libexec/wros-update-healthy'
@@ -46,8 +44,6 @@ FAILED_ONCE = ('The graphical session did not start, so WrOS opened in the conso
                'It will try the graphical session again at the next login.')
 FAILED_TWICE = ('The graphical session did not start twice, so WrOS uses the console. '
                 'Turn it back on in Settings › System › Display when you want to try again.')
-WINDOW_UNAVAILABLE = ('The window renderer cannot start here because a system library is missing, '
-                      'so WrOS opened its own graphical screen instead.')
 RECOVERY_CHOSE = 'WrOS opened in the console, as chosen in the recovery menu.'
 
 KDSETMODE, KD_TEXT = 0x4B3A, 0x00
@@ -145,15 +141,16 @@ class Launcher:
     def state_path(self):
         return self.home / '.local/state/wros/session.json'
 
-    def failures(self, backend='wayland'):
+    def failures(self):
         state = read_json(self.state_path) or {}
-        if state.get('backend', 'graphical') != backend:
+        # Older versions also counted failures of screens that are gone; those don't count.
+        if state.get('backend', 'graphical') != 'wayland':
             return 0
         count = state.get('failures')
         return count if isinstance(count, int) and 0 <= count <= 100 else 0
 
-    def set_failures(self, count, backend='wayland'):
-        write_json(self.state_path, {'version': 1, 'backend': backend, 'failures': count})
+    def set_failures(self, count):
+        write_json(self.state_path, {'version': 1, 'backend': 'wayland', 'failures': count})
 
     def live(self):
         return 'WROS_LIVE_SESSION' in self.environ or any(self.exists(str(p)) for p in LIVE_MARKERS)
@@ -168,7 +165,7 @@ class Launcher:
         return 'wros.session=console' in words or 'wros.unlock=text' in words
 
     def choice(self):
-        """('graphical', None) or ('console', the notice the app shows, or None)."""
+        """('wayland', None) or ('console', the notice the app shows, or None)."""
         settings = read_json(self.settings_path)
         if self.settings_path.exists() and settings is None:
             return 'console', None
@@ -177,18 +174,15 @@ class Launcher:
             return 'console', None
         if self.console_asked():
             return 'console', RECOVERY_CHOSE
-        backend = settings.get('backend')
-        if backend in ('console', 'drm-native'):
-            return backend, None
-        if backend == 'wgpu' and not self.exists(WAYLAND_EGL):
-            return 'drm-native', WINDOW_UNAVAILABLE
+        # Any other saved renderer ('drm', 'drm-native', 'wgpu', 'foot') is from an older
+        # version and starts the graphical desk.
+        if settings.get('backend') == 'console':
+            return 'console', None
         if not (self.exists(SWAY) and self.exists(SWAY_WRITING_CONFIG) and self.runtime_dir):
             return 'console', None
-        # Saved 'foot' (dropped in rc36) starts the graphical desk ('wayland').
-        kind = 'wgpu' if backend == 'wgpu' else 'wayland'
-        if self.failures(kind) >= MAX_FAILURES:
+        if self.failures() >= MAX_FAILURES:
             return 'console', FAILED_TWICE
-        return kind, None
+        return 'wayland', None
 
     def base_environment(self):
         env = dict(self.environ)
@@ -206,7 +200,7 @@ class Launcher:
             env['WROS_SESSION_NOTICE'] = notice
         self.execve(GRIMOIRE, [GRIMOIRE], env)
 
-    def graphical(self, kind):
+    def graphical(self):
         """Runs sway until it ends. True when the app had drawn its first screen."""
         ready = self.runtime_dir / 'wros-session-ready'
         try:
@@ -218,10 +212,9 @@ class Launcher:
         env = self.base_environment()
         env.pop('TERM', None)
         env.update(xkb_environment(self.keyboard, self.debian_keyboard))
-        env.update({'WROS_SESSION': kind, 'WROS_READY_FILE': str(ready)})
-        # Release any native gamma state before the compositor takes the display.
+        env.update({'WROS_SESSION': 'wayland', 'WROS_READY_FILE': str(ready)})
+        # Release the console's colour table before the compositor takes the display.
         prepared = self.display_handoff('prepare-compositor')
-        env.pop('WROS_COMPOSITOR_WARMTH', None)
         env.update({
             'XDG_SESSION_TYPE': 'wayland',
             'XDG_CURRENT_DESKTOP': 'sway',
@@ -307,20 +300,12 @@ class Launcher:
 
     def start(self):
         kind, notice = self.choice()
-        if kind == 'drm-native':
-            self.console_warmth()
-            env = self.base_environment()
-            env.update({'TERM': 'linux', 'WROS_SESSION': 'drm'})
-            if notice:
-                env['WROS_SESSION_NOTICE'] = notice
-            self.execve(GRIMOIRE, [GRIMOIRE], env)
-            return 1
-        if kind in ('wgpu', 'wayland'):
-            if self.graphical(kind) or self.entered_graphical:
-                self.set_failures(0, kind)
+        if kind == 'wayland':
+            if self.graphical() or self.entered_graphical:
+                self.set_failures(0)
                 return 0
-            count = self.failures(kind) + 1
-            self.set_failures(count, kind)
+            count = self.failures() + 1
+            self.set_failures(count)
             log(f'WROS_SESSION graphical session failed before its first screen ({count})')
             self.restore_console()
             notice = FAILED_TWICE if count >= MAX_FAILURES else FAILED_ONCE

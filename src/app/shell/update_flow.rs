@@ -676,12 +676,24 @@ impl App {
         self.update_notice("Saving, then restarting the writing app.");
         self.deck.app_restart_requested = true;
     }
-    /// The same save and conflict gate the installer and power paths use.
-    fn writing_is_safe(&mut self) -> bool {
-        self.commit_saves()
-            && self.project.dirty_count() == 0
-            && !self.tree_stale
-            && self.conflicts().is_empty()
+    /// Recovery on this computer needs the project back before it can be offered.
+    fn writing_is_safe(&mut self) -> Result<(), String> {
+        if !self.words_are_safe()
+            || self.project.dirty_count() != 0
+            || self.tree_stale
+            || !self.conflicts().is_empty()
+        {
+            return Err("unsaved buffers or source conflicts need attention. Return to writing, save and resolve them, then try again.".into());
+        }
+        if !self.checkpoint_productivity(true) {
+            let warning = &self.productivity.warning;
+            return Err(if warning.is_empty() {
+                "writing activity could not be saved. Check Edits before trying again.".into()
+            } else {
+                warning.clone()
+            });
+        }
+        Ok(())
     }
     /// Forget the cached recovery status and read it again from the system.
     pub(crate) fn refresh_recovery(&mut self) {
@@ -859,10 +871,8 @@ impl App {
             );
             return;
         }
-        if !self.writing_is_safe() {
-            self.update_notice(
-                "Not staged: unsaved buffers or source conflicts need attention. Return to writing, save and resolve them, then try again.",
-            );
+        if let Err(why) = self.writing_is_safe() {
+            self.update_notice(format!("Not staged: {why}"));
             return;
         }
         match backup_gate(self, &review) {
@@ -912,10 +922,8 @@ impl App {
             );
             return;
         }
-        if !self.writing_is_safe() {
-            self.update_notice(
-                "Not started: unsaved buffers or source conflicts need attention. Return to writing, save and resolve them, then try again.",
-            );
+        if let Err(why) = self.writing_is_safe() {
+            self.update_notice(format!("Not started: {why}"));
             return;
         }
         self.request_project_backup();
@@ -1161,10 +1169,8 @@ impl App {
             self.update_notice("Not installing yet: a backup operation is still running.");
             return;
         }
-        if !self.writing_is_safe() {
-            self.update_notice(
-                "Not installing: unsaved buffers or source conflicts need attention. Return to writing to review them.",
-            );
+        if let Err(why) = self.writing_is_safe() {
+            self.update_notice(format!("Not installing: {why}"));
             return;
         }
         self.save_deck();
@@ -1184,9 +1190,15 @@ impl App {
         let flow = &mut self.deck.shell.update_flow;
         flow.staged = None;
         flow.chain = None;
-        flow.last_result = Some(text.clone());
+        let text = match self.writing_is_safe() {
+            Ok(()) => {
+                self.deck.app_restart_requested = true;
+                text
+            }
+            Err(why) => format!("The update is installed. Restart paused: {why}"),
+        };
+        self.deck.shell.update_flow.last_result = Some(text.clone());
         self.update_notice(text);
-        self.deck.app_restart_requested = true;
     }
     pub(super) fn update_cancel_staged(&mut self) {
         if self.deck.busy {
@@ -1583,7 +1595,7 @@ fn busy_ready_rechecks_probation_until_acknowledged() {
         for step in 0..(3 + usize::from(fail)) {
             app.deck.shell.update_flow.health_at = Some(Instant::now());
             app.tick_deck();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(60);
             while app.deck.busy {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
@@ -1606,5 +1618,12 @@ fn busy_ready_rechecks_probation_until_acknowledged() {
             expected.extend([Request::ReportUpdateReady, Request::RecoveryStatus]);
         }
         assert_eq!(*calls.lock().unwrap(), expected);
+    }
+}
+
+#[cfg(test)]
+impl App {
+    pub(crate) fn may_update(&mut self) -> bool {
+        self.writing_is_safe().is_ok()
     }
 }

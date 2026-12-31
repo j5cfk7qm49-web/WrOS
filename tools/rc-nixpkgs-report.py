@@ -46,12 +46,12 @@ MARKS = {
     'tesseract5': 'overridden for OCR benchmarks',
     'linux-firmware': 'overridden, split into firmware sets',
     'sof-firmware': 'overridden, recompressed',
-    'rustc': 'Grimoire pins Rust separately via rust-overlay',
+    'rustc': 'pinned separately via rust-overlay',
 }
 
 DEPENDENCY_RULE = (
-    "Keep crates Grimoire locks at Grimoire's versions. Use the newest compatible versions "
-    "for the rest on this NixOS branch. The owner decides a branch move."
+    "Use the newest compatible versions on this NixOS branch, one major update at a time. "
+    "The owner decides a branch move."
 )
 CHECK_ERRORS = (OSError, ValueError, KeyError, HTTPException, subprocess.SubprocessError)
 ROOT = Path(__file__).resolve().parents[1]

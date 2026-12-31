@@ -210,7 +210,7 @@ fn locked_at_another_screen_with_the_lid_closed_it_stays_awake() {
         );
     }
     // It can also have slept and woken before the first look at it.
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     desk.app.about_to_lock(true, 7);
     // Asked to sleep there, then woken by the keyboard: unless someone unlocks it, it sleeps again.
     let slept = 7 + crate::app::wros::SLEPT;
@@ -270,9 +270,99 @@ fn sleep_behind_the_lock_waits_for_what_runs_and_tries_again_when_refused() {
         &mut handled
     ));
     assert!(handled);
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     desk.app.tick_deck();
     assert!(!desk.app.deck.busy && desk.app.deck.snapshot.is_some());
+}
+
+#[test]
+fn a_sleep_that_failed_is_said_after_the_unlock() {
+    use crate::app::wros::SLEPT;
+    let mut desk = sleepy("sleep-failed");
+    let failed = "The laptop didn't sleep. It stayed on, and locked.";
+    let usual = "Writing session unlocked.";
+    // Whether sleep was asked for, how far the clocks moved, and what WrOS says.
+    for (suspend, moved, says) in [
+        (true, 0, failed),
+        (true, SLEPT - 1, failed),
+        (true, SLEPT, usual),
+        (false, 0, usual),
+    ] {
+        desk.app.msg.clear();
+        desk.app.about_to_lock(suspend, 40);
+        desk.app.on_unlocked(40 + moved);
+        assert_eq!(desk.app.deck.shell.notices.latest(), Some(says));
+        // In the writing screen too, when there's something to know.
+        assert_eq!(desk.app.msg == failed, says == failed);
+    }
+    // A later one failed, after one that worked.
+    let (power, now) = (Default::default(), std::time::Instant::now());
+    let mut handled = false;
+    desk.app.about_to_lock(true, 0);
+    assert!(
+        !desk
+            .app
+            .sleep_while_locked(false, power, now, SLEPT, &mut handled)
+    );
+    assert!(
+        desk.app
+            .sleep_while_locked(true, power, now, SLEPT, &mut handled)
+    );
+    desk.app.on_unlocked(SLEPT);
+    assert_eq!(desk.app.deck.shell.notices.latest(), Some(failed));
+    // The battery asked for it, but it isn't why it slept: it didn't.
+    let low = crate::battery::Reading {
+        percent: Some(7),
+        discharging: true,
+        critical: true,
+    };
+    desk.app.power_event(false, low, now);
+    let due = now + crate::battery::GRACE;
+    assert_eq!(desk.app.power_event(false, low, due), Some(true));
+    desk.app.about_to_lock(true, 0);
+    desk.app.on_unlocked(0);
+    assert_eq!(desk.app.msg, failed);
+    desk.app.about_to_lock(false, 0);
+    desk.app.on_unlocked(0);
+    assert_eq!(desk.app.deck.shell.notices.latest(), Some(usual));
+}
+
+#[test]
+fn a_sleep_that_failed_is_tried_again_only_while_nobody_is_there() {
+    use crate::app::wros::SLEPT;
+    use crate::battery::Reading;
+    use std::time::{Duration, Instant};
+    let low = Reading {
+        percent: Some(7),
+        discharging: true,
+        critical: true,
+    };
+    // Whether the lid is shut, the battery, what the lid is for, and whether it tries again.
+    for (lid, battery, choice, again) in [
+        (true, Reading::default(), LidClose::LockAndSleep, true),
+        (true, Reading::default(), LidClose::Nothing, true),
+        (false, Reading::default(), LidClose::LockAndSleep, false),
+        (false, low, LidClose::LockAndSleep, true),
+    ] {
+        let mut desk = sleepy("sleep-again");
+        desk.app.deck.lid_close = choice;
+        desk.app.about_to_lock(true, 0);
+        let start = Instant::now();
+        // Closing the lid has had its answer by the time the lock is up.
+        let mut handled = true;
+        let mut asks = |lid: bool, after: u64, slept: u64| {
+            let now = start + Duration::from_secs(after);
+            desk.app
+                .sleep_while_locked(lid, battery, now, slept, &mut handled)
+        };
+        assert!(!asks(lid, 1, 0), "the first one may still be on its way");
+        assert_eq!(asks(lid, 31, 0), again, "lid {lid}, {choice:?}");
+        assert!(!asks(lid, 32, 0));
+        assert_eq!(asks(lid, 62, 0), again);
+        // Shut later, it is asked for then. Asleep at last, it isn't any more.
+        assert!(asks(true, 93, 0));
+        assert!(!asks(true, 124, SLEPT));
+    }
 }
 
 #[test]
@@ -375,7 +465,7 @@ fn sleep_during_a_backup_locks_after_a_moment_and_sleeps_when_it_is_done() {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
     // Unlocked before that, it stays awake.
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     let later = now + std::time::Duration::from_secs(60);
     assert!(
         !desk
@@ -390,7 +480,7 @@ fn sleep_during_a_backup_locks_after_a_moment_and_sleeps_when_it_is_done() {
         desk.app.about_to_lock(suspend, 0);
         assert!(desk.app.deck.power_wait.is_none());
         assert_eq!(desk.app.deck.sleep_when_free, waits);
-        desk.app.on_unlocked();
+        desk.app.on_unlocked(0);
         desk.app.deck.shell.backup.job = None;
     }
 
@@ -416,7 +506,7 @@ fn sleep_during_a_backup_locks_after_a_moment_and_sleeps_when_it_is_done() {
     );
 
     // From the battery, which asks once.
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     desk.app.deck.shell.backup.job = running();
     // Also with the lid closed at another screen, where the lid itself asks for nothing.
     for (lid, choice) in [(false, LidClose::LockAndSleep), (true, LidClose::Nothing)] {
@@ -475,7 +565,7 @@ fn battery_warnings_and_the_countdown_show_in_the_status_bar_and_notices() {
     );
     assert_eq!(desk.app.power_event(false, on(8), now + GRACE), Some(true));
     // After unlocking, the status bar says why WrOS slept.
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     desk.draw();
     assert!(desk.app.msg.contains("battery reached its reserve"));
 }

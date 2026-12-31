@@ -217,6 +217,7 @@ impl Rules {
         Ok(directory.map(|at| (at, name)))
     }
 
+    /// None means absent. A symlink is an occupant, never a path to follow.
     pub(super) fn name_holds(
         &self,
         root: &Directory<'_>,
