@@ -69,6 +69,16 @@ pub struct VisRow {
     pub lower: u16,
 }
 
+/// What a cut took from the lines around it for want of words, and what comes
+/// in their place gives back.
+#[derive(Clone, Copy, Default)]
+struct Lost {
+    /// The number of an item that now stands inside a paragraph, as words.
+    number: Option<u32>,
+    /// How many empty lines below no longer belong to the paragraph.
+    breaks: usize,
+}
+
 pub struct Editor {
     pub lines: Vec<String>,
     /// Logical line index.
@@ -101,6 +111,7 @@ pub struct Editor {
     /// The two sides of what was just cut, when the line they make can't say
     /// how each of them looks. Whatever comes between them next needs both.
     sides: Option<(String, String)>,
+    lost: Lost,
     hist: History,
     paragraphs: RefCell<Option<Vec<At>>>,
     measuring: bool,
@@ -142,6 +153,7 @@ impl Clone for Editor {
             names: self.names.clone(),
             look: self.look,
             sides: self.sides.clone(),
+            lost: self.lost,
             hist: self.hist.clone(),
             paragraphs: RefCell::default(),
             measuring: self.measuring,
@@ -180,6 +192,7 @@ impl Editor {
             names: Arc::default(),
             look: None,
             sides: None,
+            lost: Lost::default(),
             hist: History::default(),
             paragraphs: RefCell::default(),
             measuring: false,
@@ -697,6 +710,7 @@ impl Editor {
         self.at_end = false;
         self.look = None;
         self.sides = None;
+        self.lost = Lost::default();
     }
 
     /// The text changed at the cursor, so nothing is selected any more: a

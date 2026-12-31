@@ -3,7 +3,7 @@
 //! this knows the whole text.
 
 use super::numbering::{Form, carry_list};
-use super::{Edit, Editor, VisRow};
+use super::{Edit, Editor, Lost, VisRow};
 use crate::clean::{self, At, Block, Line, Look, Scan, Side};
 use crate::letters;
 use crate::measure::Origin;
@@ -427,6 +427,18 @@ impl Editor {
         let here = (self.cy, self.cx);
         self.measure_range(here, here, "\n", Origin::Typing);
         let (one, two) = self.parted();
+        if let Some(n) = self.lost.number {
+            // The item that was drawn into the paragraph is one again.
+            let start = self.cy;
+            let item = self.lines[start].clone();
+            self.cy += 1;
+            let one = (line.side.sign().to_string(), Form::Keep(Block::Text, start));
+            let two = (item, Form::Keep(Block::Number(n), start));
+            self.write_rows(start..start + 1, [one, two]);
+            self.cx = self.line_start(self.cy);
+            self.edited();
+            return true;
+        }
         let at_start = line.slot(self.cx) == 0;
         let at_end = line.slot(self.cx) == line.cells.len();
         let (one, block) = match line.block {
@@ -687,9 +699,15 @@ impl Editor {
                 now.x = Line::read(&now.line, a).place(before);
             }
         }
+        let was = Line::read(last, b).block;
         (self.cy, self.cx) = (from.0, now.x);
-        self.write_rows(from.0..to.0 + 1, [(now.line, form)]);
+        let breaks = self.write_rows(from.0..to.0 + 1, [(now.line, form)]);
         self.edited();
+        let number = match was {
+            Block::Number(n) if whole && self.at(from.0).scan.is_continued() => Some(n),
+            _ => None,
+        };
+        self.lost = Lost { number, breaks };
         self.look = now.look;
         self.sides = sides.map(|(left, right)| {
             // The form of the first paragraph went with it.
@@ -749,10 +767,11 @@ impl Editor {
         let last = lines.len() - 1;
         let mut x = lines[last].chars().count();
         let y = self.cy;
-        let keep = self.keep(y);
+        let number = self.lost.number.filter(|_| x == 0);
+        let keep = number.map_or(self.keep(y), |n| Form::Keep(Block::Number(n), y));
         // Pasting whole rows before a paragraph moves it intact, including
         // whether its leading number was a sign or part of its words.
-        let before = whole_rows || x == 0 && self.face(y).slot(self.cx) == 0;
+        let before = whole_rows || number.is_some() || x == 0 && self.face(y).slot(self.cx) == 0;
         if self.clean && origin == Origin::Paste {
             let source = clean::source_lines(&lines);
             for (i, line) in lines.iter_mut().enumerate() {
@@ -793,6 +812,15 @@ impl Editor {
         }
         if before {
             lines[last] = self.lines[y].clone();
+            // An empty line can't go on from a heading or a scene break.
+            let above = lines[..last].iter();
+            let scan = above.fold(self.at(y).scan, |at, line| at.after(line));
+            if self.face(y).goes_on
+                && Side::of(&lines[last]).1 == "\\"
+                && !clean::can_carry_break("", scan)
+            {
+                lines[last].pop();
+            }
         } else {
             lines[0] = clean::beside(&one, &lines[0], self.at(y)).0;
             let above = lines[..last].iter();

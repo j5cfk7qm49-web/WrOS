@@ -29,11 +29,14 @@ impl Editor {
     /// Replace a range whose new paragraphs are in order. Other paragraphs
     /// keep their membership from before the edit. Stop when the next line's
     /// context is what it was. A changed fence can affect lines above it.
+    ///
+    /// Returns how many empty lines below left the paragraph they were in.
     pub(super) fn write_rows(
         &mut self,
         old: Range<usize>,
         new: impl IntoIterator<Item = (String, Form), IntoIter: ExactSizeIterator>,
-    ) {
+    ) -> usize {
+        let (mut left, mut back) = (0, self.lost.breaks);
         let new = new.into_iter();
         let size = new.len();
         let end = old.start + size;
@@ -85,6 +88,14 @@ impl Editor {
             if !fresh && source.is_none() && scan == at.scan && restart.is_none() {
                 break;
             }
+            // Words are there again for the empty lines below to go on from.
+            if y >= end && back > 0 {
+                let again = !source_here && scan.is_continued() && Side::of(text).1.is_empty();
+                back = if again { back - 1 } else { 0 };
+                if again {
+                    text.push('\\');
+                }
+            }
             // An empty line has only its sign to go on in the next one, and with
             // nothing above to go on from it would be a backslash.
             if self.clean
@@ -95,6 +106,7 @@ impl Editor {
                 && Side::of(text).1 == "\\"
             {
                 text.pop();
+                left += 1;
                 let end = text.chars().count();
                 if y == self.cy {
                     self.cx = self.cx.min(end);
@@ -152,6 +164,7 @@ impl Editor {
             };
             scan = at.after(text);
         }
+        left
     }
 }
 
