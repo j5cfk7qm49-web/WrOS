@@ -2,6 +2,7 @@
 
 ## Next release
 
+- With formatting shown, paste `# A heading`, `- an item` or `> a quotation` on an empty line to give it that form. It works for one line as well as several.
 - Replacing a name keeps a raised apostrophe like ʼ.
 - Signing in again right after you sign out no longer gets stuck while the sound shuts down.
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted.

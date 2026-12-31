@@ -566,7 +566,7 @@ impl Edit {
     /// Shift-Enter.
     pub fn line_break(&mut self) {
         let (y, k) = self.caret;
-        if self.text[y].block == Block::Quote || k == 0 {
+        if self.text[y].block == Block::Quote || k == 0 || is_break(&self.text[y]) {
             return self.newline();
         }
         let p = self.text[y].clone();
@@ -596,6 +596,9 @@ impl Edit {
     fn joined(a: Para, b: Para) -> (Para, usize) {
         let k = a.letters.len();
         if b.letters.is_empty() {
+            if a == Para::default() {
+                return (b, 0);
+            }
             let goes_on = false;
             return (Para { goes_on, ..a }, k);
         }

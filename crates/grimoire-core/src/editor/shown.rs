@@ -17,6 +17,14 @@ struct Row {
     wide: Vec<usize>,
 }
 
+fn paste_paragraph(text: &str) -> String {
+    let (side, words) = Side::of(text);
+    match words.strip_prefix("- ") {
+        Some(words) => format!("{}{}{words}", side.sign(), clean::BULLET),
+        None => text.to_owned(),
+    }
+}
+
 impl Editor {
     /// Does this range of lines touch a fenced source block?
     pub fn has_source_in(&self, lines: std::ops::RangeInclusive<usize>) -> bool {
@@ -356,10 +364,16 @@ impl Editor {
         });
         let here = (self.cy, self.cx);
         self.measure_range(here, here, &ch.to_string(), Origin::Typing);
+        let mut typed = [0; 4];
+        let typed = if ch == '\\' {
+            "\\\\"
+        } else {
+            ch.encode_utf8(&mut typed)
+        };
         let now = clean::insert(
             &self.lines[self.cy],
             self.cx,
-            &ch.to_string(),
+            typed,
             look,
             self.at(self.cy),
         );
@@ -447,8 +461,11 @@ impl Editor {
     /// Shift+Enter: a new line in the same paragraph.
     pub fn line_break(&mut self) {
         let line = self.dressed(self.cy);
-        if line.block == Block::Quote || line.slot(self.cx) == 0 {
-            // Each line of a poem is a line already.
+        if line.block == Block::Quote
+            || line.slot(self.cx) == 0
+            || crate::prose::is_scene_break(Side::of(&self.lines[self.cy]).1)
+        {
+            // Verse and scene breaks already stand on their own lines.
             return self.newline();
         }
         if self.at(self.cy).source {
@@ -560,7 +577,7 @@ impl Editor {
         let y = self.cy;
         let (a, b) = (&self.lines[y], &self.lines[y + 1]);
         let (at_a, at_b) = (self.at(y), self.at(y + 1));
-        let form = if Line::read(a, at_a).cells.is_empty() {
+        let form = if clean::takes_second(&Line::read(a, at_a), &Line::read(b, at_b)) {
             self.keep(y + 1)
         } else {
             self.keep(y)
@@ -615,8 +632,9 @@ impl Editor {
             } else {
                 line.side.sign().to_string()
             };
-            let mut now = clean::join(&left, &end.line, a, b);
-            if Line::read(last, b).goes_on
+            let last_form = Line::read(last, b);
+            let mut now = clean::join(&left, &end.line, a, At::for_block(last_form.block));
+            if last_form.goes_on
                 && !Line::read(&now.line, a).goes_on
                 && clean::can_carry_break(&now.line, a.scan)
             {
@@ -636,7 +654,7 @@ impl Editor {
 
     /// Several paragraphs put in at the cursor. The marks on both sides stay
     /// whole.
-    pub(super) fn put_lines_clean(&mut self, parts: &[&str]) -> bool {
+    pub(super) fn put_lines_clean(&mut self, parts: &[&str], origin: Origin) -> bool {
         let whole_rows = self.scene_lists
             && self.cx == 0
             && parts.len() > 1
@@ -645,6 +663,14 @@ impl Editor {
             return false;
         }
         if let [part] = parts {
+            if origin == Origin::Paste && self.lines[self.cy].is_empty() {
+                let text = paste_paragraph(part);
+                self.cx = text.chars().count();
+                self.write_line(self.cy, text, Form::Read);
+                self.edited();
+                self.hist.last = Some((Edit::Whole, Instant::now()));
+                return true;
+            }
             let now = clean::insert(
                 &self.lines[self.cy],
                 self.cx,
@@ -665,6 +691,14 @@ impl Editor {
         // Pasting whole rows before a paragraph moves it intact, including
         // whether its leading number was a sign or part of its words.
         let before = whole_rows || x == 0 && self.face(y).slot(self.cx) == 0;
+        if self.clean && origin == Origin::Paste {
+            let source = clean::source_lines(&lines);
+            for (i, line) in lines.iter_mut().enumerate() {
+                if !source[i] && (i > 0 || one.is_empty()) && (i < last || two.is_empty()) {
+                    *line = paste_paragraph(line);
+                }
+            }
+        }
         let first_inserted = usize::from(self.cx == self.line_len(y) && parts[0].is_empty());
         let above = if before { y.checked_sub(1) } else { Some(y) };
         let joins = (before || first_inserted == 1)
@@ -738,7 +772,12 @@ impl Editor {
     }
 
     /// What is selected, with its marks whole.
-    pub(super) fn copy_clean(&self, from: (usize, usize), to: (usize, usize)) -> Option<String> {
+    pub(super) fn copy_clean(
+        &self,
+        from: (usize, usize),
+        to: (usize, usize),
+        cutting: bool,
+    ) -> Option<String> {
         let whole_rows = self.scene_lists
             && from.1 == 0
             && (to.1 == self.line_len(to.0) || from.0 < to.0 && to.1 == 0);
@@ -757,6 +796,12 @@ impl Editor {
                 line = line.chars().take(last).skip(first).collect();
                 scan.end_line();
             } else {
+                let face = self.face(y);
+                let full_cut = cutting
+                    && from.0 == to.0
+                    && face.slot(from.1) == 0
+                    && to.1 >= face.end();
+                let at_next_start = y == to.0 && from.0 < y && face.slot(to.1) == 0;
                 let mut first = from.1;
                 if y == to.0 && to.1 < self.line_len(y) {
                     line = clean::split(&line, to.1, at).0;
@@ -765,15 +810,15 @@ impl Editor {
                     }
                 }
                 let inside = y == from.0
-                    && (self.face(y).slot(from.1) > 0
-                        || self.clean && from.0 == to.0 && !whole_rows);
+                    && (face.slot(from.1) > 0
+                        || self.clean && from.0 == to.0 && !whole_rows && !full_cut);
                 let form = if inside {
                     line = clean::split(&line, first, at).1;
                     Form::Keep(Block::Text, y)
                 } else {
                     self.keep(y)
                 };
-                if y == to.0 && to.1 == 0 {
+                if y == to.0 && (to.1 == 0 || at_next_start) {
                     line.clear();
                 } else if matches!(form, Form::Keep(Block::Text, _)) {
                     clean::protect_number(&mut line);

@@ -2607,7 +2607,7 @@ impl App {
         if self.editor.has_selection() && self.page_keeps(None) {
             return;
         }
-        match self.editor.selected_text() {
+        match self.editor.selected_text_for_cut() {
             Some(text) if !text.is_empty() => {
                 let n = text.chars().count();
                 self.clip = text.clone();

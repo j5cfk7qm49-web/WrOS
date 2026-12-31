@@ -636,9 +636,8 @@ pub(crate) fn heading_sign(line: &str) -> Option<(u8, usize)> {
 /// of dialogue.
 pub fn is_scene_break(line: &str) -> bool {
     // Cutting the words of a heading leaves its sign and the space intact.
-    if line.starts_with('#')
-        && heading_sign(line).is_some_and(|(_, end)| line[end..].trim().is_empty())
-    {
+    let heading = line.strip_prefix('\\').unwrap_or(line);
+    if heading_sign(heading).is_some_and(|(_, end)| heading[end..].trim().is_empty()) {
         return false;
     }
     // Other programs write a lone `#` or `*` as `\#`, `\*`.

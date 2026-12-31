@@ -763,10 +763,29 @@ pub(crate) fn insert(text: &str, x: usize, typed: &str, look: Look, at: At) -> C
     let chars: Vec<char> = text.chars().collect();
     let x = x.min(chars.len());
     let n = typed.chars().count();
-    let spliced = raw(&chars, 0, x) + typed + &raw(&chars, x, chars.len());
+    let mut spliced = raw(&chars, 0, x) + typed + &raw(&chars, x, chars.len());
+    let mut cursor = x + n;
+    if line.block == Block::Text {
+        let (side, _) = Side::of(&spliced);
+        let escape = if line.side != side && line.side == Side::Left {
+            spliced.insert(0, '\\');
+            Some(0)
+        } else {
+            match at.kind(&spliced).0 {
+                Block::Number(_) => protect_number(&mut spliced),
+                Block::Heading(_) | Block::Bullet | Block::Quote => {
+                    let start = side.sign().len();
+                    spliced.insert(start, '\\');
+                    Some(start)
+                }
+                Block::Text => None,
+            }
+        };
+        cursor += usize::from(escape.is_some_and(|at| at < cursor));
+    }
     let after = Line::read(&spliced, at);
     // As the marks around it have it.
-    let simply = || Changed::at(spliced.clone(), x + n, after.look_at(x + n), at);
+    let simply = || Changed::at(spliced.clone(), cursor, after.look_at(cursor), at);
     if typed.chars().any(makes_marks) || x < line.front || line.wrap_at(x).is_some() {
         return simply();
     }
@@ -784,7 +803,7 @@ pub(crate) fn insert(text: &str, x: usize, typed: &str, look: Look, at: At) -> C
         .collect();
     let want: Vec<Cell> = [&line.cells[..k], &fresh, &line.cells[k..]].concat();
     if same(&after.cells, &want) {
-        return Changed::at(spliced, x + n, look, at);
+        return Changed::at(spliced, cursor, look, at);
     }
     let mut made = build(
         &raw(&chars, 0, line.front),
@@ -874,12 +893,26 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
     let x = x.clamp(line.front, chars.len());
     let look = line.look_at(x);
     let (left, right) = line.cells.split_at(line.slot(x));
-    let (one, two) = (raw(&chars, 0, x), raw(&chars, x, chars.len()));
+    let (side, words) = Side::of(text);
+    let before_dot = number_escape(words).is_some_and(|dot| {
+        right.first().is_some_and(|c| c.from == side.sign().len() + dot)
+    });
+    let unprotect = |mut tail: String| {
+        if before_dot && tail.starts_with("\\.") {
+            tail.remove(0);
+        }
+        tail
+    };
+    let (one, two) = (raw(&chars, 0, x), unprotect(raw(&chars, x, chars.len())));
     let fits = |s: &str, want: &[Cell], at| {
         let read = Line::read(s, at);
         same(&read.cells, want)
     };
-    if line.wrap_at(x).is_none() && fits(&one, left, at) && fits(&two, right, At::for_words()) {
+    if line.wrap_at(x).is_none()
+        && !Line::read(&one, at).goes_on
+        && fits(&one, left, at)
+        && fits(&two, right, At::for_words())
+    {
         return (one, two, look);
     }
     let part = |front: &str, cells: &[Cell]| {
@@ -892,7 +925,7 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
             }],
         )
     };
-    let mut two = part("", right);
+    let mut two = unprotect(part("", right));
     if line.goes_on && !right.is_empty() {
         two.push('\\');
     }
@@ -924,12 +957,12 @@ fn bridge(left: &mut [Cell], right: &mut [Cell]) -> bool {
 pub(crate) fn join(a: &str, b: &str, at_a: At, at_b: At) -> Changed {
     let (one, two) = (Line::read(a, at_a), Line::read(b, at_b));
     // Whichever has words says what the paragraph is.
-    if two.cells.is_empty() {
+    if two.cells.is_empty() && !takes_second(&one, &two) {
         let x = one.end();
         let line = a.chars().take(x).collect();
         return Changed::at(line, x, one.look_at(x), at_a);
     }
-    if one.cells.is_empty() {
+    if takes_second(&one, &two) {
         // All of it, with the backslash that has it go on in the next line.
         let x = two.place(0);
         return Changed::at(b.to_string(), x, two.look_at(x), at_b);
@@ -966,6 +999,12 @@ pub(crate) fn join(a: &str, b: &str, at_a: At, at_b: At) -> Changed {
     }
     let x = Line::read(&made, kept).place(k);
     Changed::at(made, x, look, kept)
+}
+
+/// A join preserves the second paragraph if the first has neither words nor
+/// a form worth keeping. Empty headings, quotes and items still have a form.
+pub(crate) fn takes_second(one: &Line, two: &Line) -> bool {
+    one.cells.is_empty() && (!two.cells.is_empty() || one.front == 0 && two.front > 0)
 }
 
 /// Does everything in these cells look like this already?

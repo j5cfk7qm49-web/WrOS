@@ -846,7 +846,7 @@ impl Editor {
         }
         self.remember(Edit::Whole);
         self.measure_range((self.cy, self.cx), (self.cy, self.cx), &text, origin);
-        self.insert_raw(&text);
+        self.insert_raw(&text, origin);
     }
 
     /// Paste/replace a selection as ONE undo step, including an empty or
@@ -874,14 +874,14 @@ impl Editor {
         }
 
         if !normalized.is_empty() {
-            self.insert_raw(&normalized);
+            self.insert_raw(&normalized, origin);
         }
         self.hist.last = Some((Edit::Whole, Instant::now()));
     }
 
     /// Already normalized, with undo captured by the caller.
-    fn insert_raw(&mut self, text: &str) {
-        if self.put_lines_clean(&text.split('\n').collect::<Vec<_>>()) {
+    fn insert_raw(&mut self, text: &str, origin: Origin) {
+        if self.put_lines_clean(&text.split('\n').collect::<Vec<_>>(), origin) {
             return;
         }
         let chars = self.line_chars(self.cy);
@@ -1382,8 +1382,17 @@ impl Editor {
     }
 
     pub fn selected_text(&self) -> Option<String> {
+        self.selected_text_with_form(false)
+    }
+
+    /// Text for Cut. A whole formatted paragraph can be pasted as one again.
+    pub fn selected_text_for_cut(&self) -> Option<String> {
+        self.selected_text_with_form(true)
+    }
+
+    fn selected_text_with_form(&self, cutting: bool) -> Option<String> {
         let ((l0, c0), (l1, c1)) = self.selection()?;
-        if let Some(text) = self.copy_clean((l0, c0), (l1, c1)) {
+        if let Some(text) = self.copy_clean((l0, c0), (l1, c1), cutting) {
             return Some(text);
         }
         let take = |line: usize, from: usize, to: usize| -> String {

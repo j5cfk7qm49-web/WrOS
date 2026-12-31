@@ -338,12 +338,6 @@ impl<H: Hands> Page<'_, H> {
             middle,
         ];
         let signs = pieces.into_iter().any(signs_alone);
-        // `a_cut_that_ends_inside_a_number_keeps_the_rest_of_it`.
-        let left_over = left_over
-            || b.0 > a.0 && {
-                let rest: String = rest.iter().map(|l| l.c).collect();
-                rest.starts_with("1. ")
-            };
         if detour() && (after.hollow() || left_over || signs) {
             return Ok(None);
         }
@@ -506,18 +500,6 @@ impl<H: Hands> Page<'_, H> {
                     .did(what, format!("{what} {times} times at {}", self.at(at)));
                 for _ in 0..times {
                     let mut want = self.edit(self.here());
-                    let empty = |y: usize| {
-                        let line = self.scene.now.get(y);
-                        line.is_some_and(|p| p.letters.is_empty())
-                    };
-                    let (y, k) = want.caret;
-                    let y = if back { y.wrapping_sub(1) } else { y };
-                    let item = |y: usize| matches!(self.scene.now[y].block, Block::Number(_));
-                    // Its number becomes words (`an_empty_item_stays_one`).
-                    if detour() && (back && k == 0 || !back) && empty(y) && empty(y + 1) && item(y)
-                    {
-                        return Ok(());
-                    }
                     let gone = if back {
                         want.backspace()
                     } else {
@@ -741,14 +723,12 @@ impl<H: Hands> Page<'_, H> {
 
     /// Cut or copy what's selected.
     pub fn take(&mut self, a: Place, b: Place, cuts: bool) -> Done {
-        // What comes after it would get the sign of the line it stops
-        // before (`what_is_copied_stops_before_the_next_heading`).
-        let next = &self.scene.now[b.0];
-        let signed = next.block != Block::Text || next.side != Side::Left;
-        if detour() && b.0 > a.0 && b.1 == 0 && signed {
-            return Ok(());
+        let mut copied = Edit::copy(&self.scene.now, a, b);
+        let full_line = a.1 == 0 && b.1 == self.scene.now[b.0].letters.len();
+        if a.0 == b.0 && !(cuts && full_line) {
+            copied[0].block = Block::Text;
+            copied[0].side = Side::Left;
         }
-        let copied = Edit::copy(&self.scene.now, a, b);
         let mut want = self.edit(a);
         if cuts {
             want.cut(a, b);
@@ -787,14 +767,14 @@ impl<H: Hands> Page<'_, H> {
 
     /// Paste what was cut or copied last.
     pub fn put(&mut self, at: &str, want: &mut Edit) -> Done {
-        // A heading, a quotation or an item brings its signs along as
-        // words (`a_heading_that_is_pasted_alone_is_one`).
+        // A formatted paragraph beside existing words needs its literal sign
+        // in the model's clipboard representation.
         let first = &self.clip[0];
         let signed = first.block != Block::Text || first.side != Side::Left;
         let (y, k) = want.caret;
         let there = &want.text[y];
         let free = k == 0 && there.block == Block::Text && there.side == Side::Left;
-        let whole = self.clip.len() > 1 || matches!(first.block, Block::Number(_));
+        let whole = self.clip.len() > 1 || there.letters.is_empty();
         let look = there.letters.first().and_then(|l| l.look);
         let free = free && look.is_none_or(|look| look == [false; 2]);
         if detour() && signed && !(free && whole && first.side == Side::Left) {

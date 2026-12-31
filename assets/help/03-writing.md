@@ -21,6 +21,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - Typing over a selection replaces it. `Backspace` or `Delete` removes it.
 - `Esc` lets go of a selection. With nothing selected, `Esc` opens the menu.
 - `Ctrl-C` copies the selection and `Ctrl-X` cuts it. `Ctrl-V` pastes (so does your terminal's own paste, `Ctrl-Shift-V` or `Cmd-V`); a paste is one step to undo. A space pasted after words in italics leaves them in italics. With formatting shown, cutting the words of a heading, list item or quotation keeps its formatting, even if you cut all the words.
+- With formatting shown, a line pasted on an empty line can become a heading, a list item or a quotation. Cutting a whole formatted line lets you paste it with its formatting. Copying just the words leaves the paragraph sign behind. Text you type or paste beside existing words stays as text.
 - `Ctrl-A` selects the whole scene (*Select the whole scene* in `Ctrl-K`).
 
 ## Italics and bold
