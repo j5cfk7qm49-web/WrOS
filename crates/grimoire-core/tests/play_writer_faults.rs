@@ -50,12 +50,26 @@ fn replacing_visible_words_keeps_the_marks_outside_the_match() {
     use grimoire_core::search::Opts;
 
     let mut e = page("The *Kestrel* sailed at dawn. **O**nce more. ❤️Kestrel.");
-    for (find, replace) in [("Kestrel sailed", "tern flew"), ("Once", "Now"), ("Kestrel", "Tern")] {
-        assert_eq!(e.replace_matches(find, replace, Opts::default()), 1, "{find}");
+    for (find, replace) in [
+        ("Kestrel sailed", "tern flew"),
+        ("Once", "Now"),
+        ("Kestrel", "Tern"),
+    ] {
+        assert_eq!(
+            e.replace_matches(find, replace, Opts::default()),
+            1,
+            "{find}"
+        );
     }
-    assert_eq!(shown(&e), [text("The tern flew at dawn. Now more. ❤️Tern.")]);
+    assert_eq!(
+        shown(&e),
+        [text("The tern flew at dawn. Now more. ❤️Tern.")]
+    );
     assert!(e.undo());
-    assert_eq!(shown(&e), [text("The tern flew at dawn. Now more. ❤️Kestrel.")]);
+    assert_eq!(
+        shown(&e),
+        [text("The tern flew at dawn. Now more. ❤️Kestrel.")]
+    );
 }
 
 fn heading(words: &str) -> (Block, String) {
@@ -259,4 +273,24 @@ fn part_and_chapter_titles_keep_the_typed_words_when_made_and_renamed() {
         check(&external.join(chapter.file_name().unwrap()), title);
         fs::remove_dir_all(external).unwrap();
     }
+}
+
+#[test]
+fn a_chapter_keeps_its_title_when_its_old_folder_name_is_reused() {
+    use grimoire_core::project::{self, Project};
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let manuscript = dir.path().join("manuscript");
+    fs::create_dir(&manuscript).unwrap();
+    let title = "Rain?";
+    let chapter = project::create(&manuscript, title, true).unwrap();
+    let went = project::trash(dir.path(), &chapter).unwrap();
+    fs::create_dir(&chapter).unwrap();
+    fs::write(chapter.join("01-Lamp.md"), "The lamp stayed lit.").unwrap();
+    let back = project::restore(dir.path(), &went).unwrap();
+    let book = Project::load(dir.path()).unwrap();
+    assert_eq!(book.nodes.iter().find(|n| n.path == back).unwrap().title, title);
+    assert!(book.nodes.iter().any(|n| n.path.is_file()
+        && fs::read_to_string(&n.path).unwrap() == "The lamp stayed lit."));
 }

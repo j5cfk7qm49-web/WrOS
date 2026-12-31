@@ -215,6 +215,31 @@ fn a_project_comes_back_whole() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn a_copy_leaves_private_recovery_receipts_on_the_laptop() {
+    let shelf = StandIn::default();
+    let mut red = Laptop::new();
+    let receipts = [
+        "manuscript/01-The-Harbour/.wros-pouring-12345-test",
+        "exports/.wros-displaced-12345-test",
+        ".grimoire/trash/.wros-pouring-12345-test",
+    ];
+    for at in receipts {
+        put(red.root(), at, "A private recovery record.");
+    }
+    let (sent, _) = red.copy(&shelf, "2026-12-25");
+    assert!(sent.waiting.is_empty(), "{:?}", sent.waiting);
+    let dir = tempfile::tempdir().unwrap();
+    let to = dir.path().join("The Lamp");
+    assert!(back(&shelf, &to).unwrap().is_empty());
+    for at in receipts {
+        assert!(!to.join(at).exists(), "{at}");
+        assert!(red.root().join(at).exists(), "{at}");
+    }
+    assert!(to.join(SCENE).is_file());
+}
+
+#[test]
 fn only_what_is_new_goes_and_an_old_month_never_again() {
     let shelf = StandIn::default();
     let mut red = Laptop::new();
