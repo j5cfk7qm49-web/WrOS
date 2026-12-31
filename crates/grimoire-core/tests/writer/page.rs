@@ -76,7 +76,8 @@ impl Scene {
 
     /// After one press: the page agrees with the model, and a page that's
     /// opened afresh says the same.
-    pub fn settle(&mut self, e: &Editor, want: Edit) -> Result<(), Fault> {
+    pub fn settle(&mut self, e: &Editor, mut want: Edit) -> Result<(), Fault> {
+        want.go_on_again();
         let page = seen(e);
         let raw = e.text();
         agree(&page, &want.text, &want.touch, &self.now)
@@ -255,10 +256,14 @@ impl<H: Hands> Page<'_, H> {
     fn half_way(&mut self, want: Edit) -> Result<Edit, Fault> {
         let mut trial = self.hands.editor().clone();
         trial.delete_selection();
-        let (wish, broke) = (want.text.get(trial.cy).cloned(), want.broke);
+        let wish = want.text.get(trial.cy).cloned();
+        let (broke, drawn) = (want.broke, want.drawn);
+        let below = want.text.iter().skip(trial.cy + 1);
+        let breaks = below.take_while(|p| p.letters.is_empty() && p.goes_on);
+        let breaks = if broke { breaks.count() } else { 0 };
         self.scene.settle(&trial, want)?;
         let mut now = self.edit((trial.cy, slot(&trial, trial.cy, trial.cx)));
-        now.broke = broke;
+        (now.broke, now.drawn, now.breaks) = (broke, drawn, breaks);
         if let (Some(wish), Some(is)) = (wish, now.text.get_mut(trial.cy))
             && half(&wish)
             && wish.words() == is.words()

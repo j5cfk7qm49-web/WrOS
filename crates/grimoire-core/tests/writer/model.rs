@@ -452,6 +452,12 @@ pub struct Edit {
     /// All the words before a line break were cut. What comes in their place
     /// has the break behind it again.
     pub broke: bool,
+    /// A cut drew an item into the paragraph above, where its number is words.
+    /// It's an item again when a new line comes before it.
+    pub drawn: Option<Block>,
+    /// How many empty lines below left the paragraph with a cut. They're back
+    /// in it when words are there again to go on from.
+    pub breaks: usize,
 }
 
 impl Edit {
@@ -461,6 +467,8 @@ impl Edit {
             touch: vec![Touch::No; text.len()],
             caret,
             broke: false,
+            drawn: None,
+            breaks: 0,
         }
     }
 
@@ -515,6 +523,12 @@ impl Edit {
 
     /// Enter.
     pub fn newline(&mut self) {
+        if self.draw_out() {
+            let y = self.caret.0;
+            self.put(y..y, vec![(Para::default(), Touch::Kept)]);
+            self.caret = (y + 1, 0);
+            return;
+        }
         let (y, k) = self.caret;
         let p = self.text[y].clone();
         let listed = matches!(p.block, Block::Quote | Block::Bullet | Block::Number(_));
@@ -564,6 +578,34 @@ impl Edit {
         ];
         self.put(y..y + 1, new);
         self.caret = (y + 1, 0);
+    }
+
+    /// The empty lines below go on again from the line with the cursor.
+    pub fn go_on_again(&mut self) {
+        let y = self.caret.0;
+        for i in y + 1..=y + std::mem::take(&mut self.breaks) {
+            if !self.text[i - 1].goes_on || self.text.get(i).is_none_or(|p| !p.letters.is_empty()) {
+                break;
+            }
+            self.text[i].goes_on = true;
+        }
+    }
+
+    fn draw_out(&mut self) -> bool {
+        let y = self.caret.0;
+        let p = &mut self.text[y];
+        let Some(block) = self.drawn.take() else {
+            return false;
+        };
+        let sign = block.sign();
+        if !p.words().starts_with(&sign) {
+            return false;
+        }
+        p.letters.drain(..sign.chars().count());
+        p.block = block;
+        self.touch[y] = Touch::Kept;
+        self.caret = (y, 0);
+        true
     }
 
     /// Shift-Enter.
@@ -684,6 +726,9 @@ impl Edit {
         }
         b.letters.drain(..k1);
         let carry = b.goes_on;
+        let inside = y0 > 0 && self.text[y0 - 1].goes_on;
+        let item = matches!(b.block, Block::Number(_));
+        self.drawn = (k0 == 0 && inside && item).then_some(b.block);
         let (mut p, k) = Self::joined(a, b);
         p.goes_on = carry && (!p.letters.is_empty() || y0 > 0 && self.text[y0 - 1].goes_on);
         self.broke = carry && !p.goes_on;
@@ -693,17 +738,22 @@ impl Edit {
 
     /// Lines from somewhere else, or from a cut.
     pub fn paste(&mut self, lines: &[(Para, Touch)]) {
-        let (y, k) = self.caret;
         let end = lines.len() - 1;
+        if end > 0 && lines[end].0 == Para::default() {
+            self.draw_out();
+        }
+        let (y, k) = self.caret;
         let mut old = self.text[y].clone();
         let whole = k == 0 && lines[end].0 == Para::default();
+        // Alone on its line, with only a break behind it.
+        let alone = k == old.letters.len() && !old.goes_on;
         old.goes_on |= std::mem::take(&mut self.broke) && !whole;
         // The desk receives plain text from either clipboard. A dash starts
         // an item only when the pasted line stands on its own.
         let mut lines = lines.to_vec();
         for (i, (line, _)) in lines.iter_mut().enumerate() {
             if (i != 0 || k == 0 && old.block == Block::Text && old.side == Side::Left)
-                && (i != end || k == old.letters.len() && !old.goes_on)
+                && (i != end || alone)
                 && line.block == Block::Text
                 && line.words().starts_with("- ")
             {
@@ -768,7 +818,7 @@ impl Edit {
             one.letters.extend(first.letters);
             one.goes_on = first.goes_on;
             // Nothing but signs shows them until there are words.
-            let bare = old.block == Block::Text && all_signs(&old.words());
+            let bare = old.block == Block::Text && all_signs(&old.words().replace('\\', ""));
             new[0] = (one, if bare { Touch::Either } else { Touch::Kept });
         }
         let at = new[end].0.letters.len();
