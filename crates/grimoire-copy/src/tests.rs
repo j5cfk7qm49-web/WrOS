@@ -1066,3 +1066,47 @@ fn r7_fetch_checks_even_a_manifest_built_by_the_caller() {
         assert!(!outside.exists());
     }
 }
+
+#[test]
+fn r7_replaced_files_invalidate_loose_and_packed_marks() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("leaf");
+    let put = |words| {
+        fs::write(&path, words).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+    };
+    put("Rain.");
+    let pack = What::Pack {
+        members: vec![PackMember {
+            name: "leaf".into(),
+            root: dir.path().into(),
+            relative: "leaf".into(),
+        }],
+        limit: None,
+    };
+    let mut marks = Marks::default();
+    let sources = [What::File(path.clone()), pack].map(|what| Source {
+        name: if matches!(what, What::File(_)) {
+            "leaf".into()
+        } else {
+            "pack".into()
+        },
+        what,
+        own: None,
+        must: None,
+    });
+    for source in &sources {
+        marks.ready(source, dir.path()).unwrap();
+        assert!(marks.known(source).is_some());
+    }
+    fs::rename(&path, dir.path().join("before")).unwrap();
+    put("Wind.");
+    for source in &sources {
+        assert!(marks.known(source).is_none());
+    }
+}

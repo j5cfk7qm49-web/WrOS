@@ -6474,6 +6474,31 @@ mod tests {
     }
 
     #[test]
+    fn r7_polling_finds_a_replaced_scene_with_the_same_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scene = root.join("manuscript/01.md");
+        fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        let write = |words| {
+            fs::write(&scene, words).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&scene)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+        };
+        write("Rain.");
+        let mut p = Project::load(root).unwrap();
+        let i = scene_idx(&p, &scene);
+        fs::rename(&scene, root.join("before")).unwrap();
+        write("Wind.");
+        assert_eq!(p.check_disk(i, false).unwrap(), DiskChange::Same);
+        assert_eq!(p.check_disk(i, false).unwrap(), DiskChange::Adopted);
+        assert_eq!(p.nodes[i].body, "Wind.");
+    }
+
+    #[test]
     fn a_change_on_disk_is_taken_in_or_parked_depending_on_what_is_unsaved() {
         let (d, scene) = sync_book("check");
         let mut p = Project::load(&d).unwrap();
