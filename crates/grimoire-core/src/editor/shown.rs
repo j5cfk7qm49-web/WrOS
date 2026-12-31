@@ -382,7 +382,7 @@ impl Editor {
             return false;
         }
         let head = self.paragraph_start(self.cy);
-        let block = self.at(head).kind(&self.lines[head]).0;
+        let block = self.dressed(head).block;
         if self.at(self.cy).source
             || !(self.clean || self.scene_lists && matches!(block, Block::Number(_)))
         {
@@ -424,11 +424,12 @@ impl Editor {
             ),
             block => (one, block),
         };
-        let mut two = format!("{}{}{two}", line.side.sign(), block.sign());
-        if line.goes_on && two == "\\" && !clean::can_carry_break("", self.at(self.cy).after(&one))
-        {
-            two.clear();
-        }
+        let two = if line.goes_on && two == "\\" {
+            ""
+        } else {
+            &two
+        };
+        let two = format!("{}{}{two}", line.side.sign(), block.sign());
         let start = self.cy;
         self.cy += 1;
         self.cx = 0;

@@ -227,7 +227,7 @@ pub(crate) fn goes_on(text: &str, continued: bool) -> bool {
 /// An existing continuation sign can be carried to an empty line only
 /// when the line is still inside the paragraph.
 pub(crate) fn can_carry_break(words: &str, scan: Scan) -> bool {
-    !words.is_empty() || scan.is_continued()
+    scan.is_continued() || Side::of(words).1.len() > scan.kind(words).1
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -772,17 +772,39 @@ pub(crate) fn replace_marked(
     }) {
         return None;
     }
-    // A visible search keeps the boundary of every atomic citation or link.
-    // Leave raw matches inside such signs to the existing source operation.
-    if spans.iter().zip(matches).any(|(span, &(a, b))| {
-        let cells = &face.cells[span.clone()];
-        cells.first().is_none_or(|cell| cell.from != a)
-            || cells.last().is_none_or(|cell| cell.to != b)
-            || cells.iter().any(|cell| cell.kind != Kind::Word)
-    }) {
-        return None;
-    }
+    // A raw match inside a note or link must not force a raw splice
+    // across emphasis elsewhere. Apply those edits first, translating
+    // the remaining ranges in characters, not bytes.
     let chars: Vec<_> = text.chars().collect();
+    let visible = |span: &Range<usize>, (a, b): (usize, usize)| {
+        let cells = &face.cells[span.clone()];
+        cells.first().is_some_and(|cell| cell.from == a)
+            && cells.last().is_some_and(|cell| cell.to == b)
+            && cells.iter().all(|cell| cell.kind == Kind::Word)
+    };
+    if spans
+        .iter()
+        .zip(matches)
+        .any(|(span, &hit)| !visible(span, hit))
+    {
+        let mut changed = String::new();
+        let mut remaining = Vec::new();
+        let mut words = Vec::new();
+        let (mut from, mut offset) = (0, 0);
+        for ((span, &(a, b)), replacement) in spans.iter().zip(matches).zip(put) {
+            if visible(span, (a, b)) {
+                remaining.push((offset + (a - from), offset + (b - from)));
+                words.push(replacement.clone());
+            } else {
+                changed.extend(&chars[from..a]);
+                changed.push_str(replacement);
+                offset += a - from + replacement.chars().count();
+                from = b;
+            }
+        }
+        changed.extend(&chars[from..]);
+        return replace_marked(&changed, at, &remaining, &words);
+    }
     let replacement: Vec<Vec<_>> = put
         .iter()
         .zip(&spans)
