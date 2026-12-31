@@ -23,6 +23,7 @@ If a scene changes while the list or confirmation is open, WrOS refreshes the ma
 Replacing a name keeps a raised apostrophe like ʼ.
 
 Find matches **whole words in their exact case** unless you say otherwise, so replacing "Ann" never touches "planned".
+It finds a word even when only part of it is italic or bold.
 
 - `Ctrl-W` (or `Alt-W`) switches between whole words and inside words.
 - `Ctrl-E` (or `Alt-C`) switches between exact case and any case.

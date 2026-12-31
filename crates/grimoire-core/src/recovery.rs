@@ -983,7 +983,7 @@ pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
 /// save. Numbers are used again after a restart, so one that belongs to another program, or to a
 /// process younger than the file, isn't it.
 #[cfg(target_os = "linux")]
-fn still_saving(pid: u32, written: SystemTime) -> bool {
+pub(crate) fn still_saving(pid: u32, written: SystemTime) -> bool {
     let proc = Path::new("/proc").join(pid.to_string());
     let Ok(name) = fs::read_to_string(proc.join("comm")) else {
         return false;

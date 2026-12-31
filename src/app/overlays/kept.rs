@@ -175,7 +175,12 @@ impl App {
             self.book_file = crate::book_file::BookFile::start(&from);
             return;
         }
-        let dest = match shelf::move_to(&from, &home) {
+        let dest = match shelf::move_to_with(&from, &home, |from, to| {
+            if let Some(state) = &self.state_file {
+                books::prepare_move(state, from, to)?;
+            }
+            Ok(())
+        }) {
             Ok(d) => d,
             Err(e) => {
                 self.msg = format!("{e:#}");

@@ -370,13 +370,7 @@ impl Editor {
         } else {
             ch.encode_utf8(&mut typed)
         };
-        let now = clean::insert(
-            &self.lines[self.cy],
-            self.cx,
-            typed,
-            look,
-            self.at(self.cy),
-        );
+        let now = clean::insert(&self.lines[self.cy], self.cx, typed, look, self.at(self.cy));
         self.take(now, Form::Read);
         true
     }
@@ -797,10 +791,8 @@ impl Editor {
                 scan.end_line();
             } else {
                 let face = self.face(y);
-                let full_cut = cutting
-                    && from.0 == to.0
-                    && face.slot(from.1) == 0
-                    && to.1 >= face.end();
+                let full_cut =
+                    cutting && from.0 == to.0 && face.slot(from.1) == 0 && to.1 >= face.end();
                 let at_next_start = y == to.0 && from.0 < y && face.slot(to.1) == 0;
                 let mut first = from.1;
                 if y == to.0 && to.1 < self.line_len(y) {

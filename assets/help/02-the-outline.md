@@ -27,7 +27,7 @@ Right-click a row in the manuscript outline in Write to select it and open the P
 - `d` deletes it. WrOS asks first, by name, and moves it to the **Trash** section at the bottom of the outline.
 - Deleting something that is **already in the Trash** removes it for good. That one asks too.
 - `d` on the **Trash** itself empties it: the items counted in the confirmation go for good.
-- `u` on something in the Trash **restores** it: back to its old folder under its old name (*Restore from the Trash* in *Project* and `Ctrl-K` too). If its folder has gone since, it's made again when restoring the whole item. Unfold a deleted chapter and press `u` on a scene to restore just that scene. If its folder is gone, the scene returns to the top of its section. WrOS refuses to restore through linked folders or from a record pointing outside the project, leaving the item and its record in the Trash.
+- `u` on something in the Trash **restores** it under its old name (*Restore from the Trash* in *Project* and `Ctrl-K` too). It follows its old folder if you moved or renamed that folder. If its number is taken, WrOS makes room for both items. If its folder has gone since, it's made again when restoring the whole item. Unfold a deleted chapter and press `u` on a scene to restore just that scene. If its folder is gone, the scene returns to the top of its section. WrOS refuses to restore through linked folders or from a record pointing outside the project, leaving the item and its record in the Trash.
 
 If a move finishes and the revision notes can't follow, WrOS says to reconnect them. The file is already at its new place.
 
@@ -62,7 +62,7 @@ If the drive can't move a folder without replacing one that's already there, WrO
 
 `Ctrl-Z` in the outline undoes the last delete, rename, move, new item or change in a details box; `Ctrl-Y` redoes it. A deleted scene comes back out of the Trash to exactly where it was. A rename you take back leaves the file, its title and every link just as they were.
 
-A scene's title stays exactly as you type it, with its colons and question marks. A part or a chapter takes its title from its folder, and a folder's name can't hold every sign.
+Scene, chapter and part titles keep what you type, including punctuation and emoji. WrOS tidies the file and folder names on disk. If you rename a chapter or part folder outside WrOS, the folder's new name becomes its title.
 
 ## Other keys here
 

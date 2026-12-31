@@ -25,7 +25,7 @@ pub struct Renamed {
     /// Its conflict copies that kept their names, as another file has the new one.
     pub left_behind: Vec<PathBuf>,
     pub warnings: Vec<String>,
-    /// The title as it was written: a scene's entry in the front matter. A folder's is its name.
+    /// The title as it was written before the rename.
     title: Option<String>,
     /// Every file with links, as it is now and as it was.
     links: Vec<Followed>,
@@ -119,6 +119,8 @@ fn change(
     if let Some(root) = &root
         && !(moved.is_empty() && follow.is_empty() && as_they_were.is_empty())
     {
+        done.warnings
+            .extend(project::follow_trash_origins(root, &moved));
         for was in as_they_were {
             let file = now_at(&was.file, &moved);
             if file != target {
@@ -134,7 +136,7 @@ fn change(
 
 fn written_title(path: &Path, folder: bool) -> Option<String> {
     if folder {
-        return None;
+        return crate::titles::typed_folder_title(path);
     }
     let raw = fs::read_to_string(path).ok()?;
     front::title_entry(&raw).map(str::to_owned)
@@ -159,6 +161,13 @@ fn put_title(
     own: Option<&Followed>,
 ) -> Result<Option<Followed>> {
     if folder {
+        if crate::titles::is_manuscript_folder(path) {
+            let name = match title {
+                Title::Typed(name) => Some(*name),
+                Title::AsWritten(name) => *name,
+            };
+            crate::titles::put_folder_title(path, name)?;
+        }
         return Ok(None);
     }
     // A file that isn't UTF-8 keeps its bytes: renamed, never rewritten.

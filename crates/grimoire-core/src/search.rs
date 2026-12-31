@@ -191,7 +191,9 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 pub(crate) fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || is_combining_mark(c)
+    c.is_alphanumeric()
+        || (is_combining_mark(c)
+            && !matches!(c, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}'))
 }
 
 /// Whether the sign at `i` belongs to a word. An underscore does between two
@@ -296,6 +298,38 @@ impl Wanted {
     }
 
     fn hits_in(&self, line: &str, at: At, room: &mut Reading) -> Vec<(usize, usize)> {
+        if !at.source && line.contains(['*', '_']) {
+            let face = clean::Line::read(line, at);
+            if !face.cells.iter().any(|cell| cell.look != clean::PLAIN) {
+                return self.raw_hits_in(line, at, room);
+            }
+            let visible: String = face.cells.iter().map(|cell| cell.c).collect();
+            let mut shown: Vec<_> = self
+                .hits_words(&visible, room)
+                .into_iter()
+                .filter_map(|(a, b)| {
+                    let cells = &face.cells[a..b];
+                    cells
+                        .iter()
+                        .all(|c| c.kind == clean::Kind::Word)
+                        .then(|| (cells[0].from, cells[cells.len() - 1].to))
+                })
+                .collect();
+            // Keep raw matches inside notes and links. A raw word boundary
+            // between emphasized and ordinary letters is not a word boundary.
+            let raw = self.raw_hits_in(line, at, room);
+            shown.extend(raw.into_iter().filter(|&(a, b)| {
+                let cells = &face.cells[face.between(a, b)];
+                !cells.is_empty() && cells.iter().all(|c| c.kind != clean::Kind::Word)
+            }));
+            shown.sort_unstable();
+            shown.dedup();
+            return shown;
+        }
+        self.raw_hits_in(line, at, room)
+    }
+
+    fn raw_hits_in(&self, line: &str, at: At, room: &mut Reading) -> Vec<(usize, usize)> {
         let (block, sign) = at.kind(line);
         let (side, words) = Side::of(line);
         let front = side.sign().len();

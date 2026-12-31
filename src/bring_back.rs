@@ -32,6 +32,7 @@ const LOCK: &str = "bring-back.lock";
 const HIDDEN: &str = ".bring-back-";
 /// Commonplace's books, PDFs and recordings are in here, by checksum.
 const MEDIA: &str = "files/";
+const PLACES: &str = ".wros-reading-places";
 /// How long until a book that couldn't be fetched is tried again.
 const AGAIN: Duration = Duration::from_secs(10 * 60);
 /// What stays free on the disk.
@@ -45,6 +46,8 @@ pub(crate) struct Coming {
     copy: Manifest,
     #[serde(default)]
     damaged: usize,
+    #[serde(default)]
+    places: Vec<ReadingPlace>,
     #[cfg(unix)]
     #[serde(default)]
     folder: Option<(u64, u64)>,
@@ -53,6 +56,19 @@ pub(crate) struct Coming {
     record: Option<PathBuf>,
 }
 
+impl Coming {
+    fn done(&self) -> bool {
+        self.copy.files.is_empty() && self.places.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct ReadingPlace {
+    stage: usize,
+    target: PathBuf,
+    #[cfg(unix)]
+    parent: (u64, u64),
+}
 /// Where Commonplace is, and where the places in its books are kept.
 pub(crate) struct Library {
     pub path: PathBuf,
@@ -312,7 +328,7 @@ impl BringBack {
                 Some(Ok(Got::There(there)))
             }
             Ok(Got::Media { left, gone }) => {
-                let all_here = left.copy.files.is_empty();
+                let all_here = left.done();
                 if left.copy.files.len() < before {
                     self.next = None;
                 }
@@ -353,15 +369,17 @@ impl BringBack {
         };
         let mut copy = notes.copy.clone();
         copy.files.retain(|f| f.name.starts_with(MEDIA));
+        let (places, failed_to_stage) = stage_reading_places(&new, &notes.places).map_err(shown)?;
         // Save the list before any notes can become visible. A crash
         // before the move must not attach it to a different library.
         let mut pending = None;
-        if !copy.files.is_empty() {
+        if !copy.files.is_empty() || !places.is_empty() {
             let mut coming = Coming {
                 library: to.clone(),
                 copy,
                 record: None,
                 damaged: 0,
+                places,
                 #[cfg(unix)]
                 folder: Some(
                     new.symlink_metadata()
@@ -392,20 +410,22 @@ impl BringBack {
             return Err(shown(why));
         }
         atomic::sync_parent(&to);
-        if let Some(coming) = pending {
-            self.more.push_back(coming);
-            if self.coming.is_none() {
-                self.coming = self.more.pop_front();
+        let mut missing_places = failed_to_stage;
+        if let Some(mut coming) = pending {
+            let before = coming.clone();
+            let completed = resume_reading_places(&to, &mut coming.places);
+            if keep(&self.state, &mut coming).is_ok() {
+                clear_reading_places(&to, completed);
+            } else {
+                coming = before;
             }
-            self.next = None;
-        }
-        // A reader may have saved a newer place since we checked.
-        let mut missing_places = 0;
-        for (file, path) in &notes.places {
-            match fs::hard_link(file, path) {
-                Ok(()) => atomic::sync_parent(path),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(_) => missing_places += 1,
+            missing_places += coming.places.len();
+            if !coming.done() {
+                self.more.push_back(coming);
+                if self.coming.is_none() {
+                    self.coming = self.more.pop_front();
+                }
+                self.next = None;
             }
         }
         Ok(PlacedNotes {
@@ -420,6 +440,7 @@ impl BringBack {
         self.coming
             .iter()
             .chain(&self.more)
+            .filter(|c| !c.copy.files.is_empty())
             .map(|c| (c.copy.files.len(), c.copy.size()))
             .reduce(|(n, size), (m, bytes)| (n + m, size.saturating_add(bytes)))
     }
@@ -699,6 +720,106 @@ fn stage_places(
     Ok(())
 }
 
+/// Save the inputs inside the new library before installing it. The
+/// original temporary files may be on another drive and disappear on exit.
+fn stage_reading_places(
+    library: &Path,
+    places: &[(tempfile::TempPath, PathBuf)],
+) -> anyhow::Result<(Vec<ReadingPlace>, usize)> {
+    if places.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let folder = library.join(PLACES);
+    fs::create_dir(&folder)?;
+    let mut staged = Vec::with_capacity(places.len());
+    for (stage, (file, target)) in places.iter().enumerate() {
+        let put = || -> anyhow::Result<ReadingPlace> {
+            let place = ReadingPlace {
+                stage,
+                target: target.clone(),
+                #[cfg(unix)]
+                parent: identity(
+                    target
+                        .parent()
+                        .ok_or_else(|| anyhow::anyhow!("The reading place has no folder."))?
+                        .symlink_metadata()?,
+                ),
+            };
+            let mut out = tempfile::NamedTempFile::new_in(&folder)?;
+            std::io::copy(&mut File::open(file)?, &mut out)?;
+            out.as_file().sync_all()?;
+            out.persist_noclobber(folder.join(stage.to_string()))?;
+            Ok(place)
+        };
+        staged.extend(put());
+    }
+    let missing = places.len() - staged.len();
+    if staged.is_empty() {
+        fs::remove_dir(&folder)?;
+        return Ok((staged, missing));
+    }
+    File::open(&folder)?.sync_all()?;
+    atomic::sync_parent(&folder);
+    Ok((staged, missing))
+}
+
+fn resume_reading_places(library: &Path, places: &mut Vec<ReadingPlace>) -> Vec<usize> {
+    let mut completed = Vec::new();
+    places.retain(|place| {
+        let put = || -> anyhow::Result<()> {
+            let parent = place
+                .target
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("The reading place has no folder."))?;
+            let (_held, folder) = project_folder(parent, Path::new(""))?;
+            #[cfg(unix)]
+            anyhow::ensure!(
+                identity(_held.metadata()?) == place.parent,
+                "The reading folder has moved."
+            );
+            let target = folder.join(
+                place
+                    .target
+                    .file_name()
+                    .ok_or_else(|| anyhow::anyhow!("The reading place has no name."))?,
+            );
+            if target.try_exists()? {
+                return Ok(());
+            }
+            let (_stage, staged) = project_folder(library, Path::new(PLACES))?;
+            let source = staged.join(place.stage.to_string());
+            let mut tmp = tempfile::NamedTempFile::new_in(&folder)?;
+            std::io::copy(
+                &mut grimoire_core::book_copy::open_regular(&source)?,
+                &mut tmp,
+            )?;
+            tmp.as_file().sync_all()?;
+            match fs::hard_link(tmp.path(), &target) {
+                Ok(()) => atomic::sync_parent(&target),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
+            Ok(())
+        };
+        if put().is_err() {
+            true
+        } else {
+            completed.push(place.stage);
+            false
+        }
+    });
+    completed
+}
+
+fn clear_reading_places(library: &Path, completed: Vec<usize>) {
+    if let Ok((_stage, staged)) = project_folder(library, Path::new(PLACES)) {
+        for place in completed {
+            let _ = fs::remove_file(staged.join(place.to_string()));
+        }
+    }
+    let _ = fs::remove_dir(library.join(PLACES));
+}
+
 #[cfg(unix)]
 fn identity(folder: fs::Metadata) -> (u64, u64) {
     use std::os::unix::fs::MetadataExt;
@@ -733,7 +854,7 @@ fn keep(state: &Path, coming: &mut Coming) -> Result<(), String> {
             }
         }
     }
-    if coming.copy.files.is_empty() {
+    if coming.done() {
         return match fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
             _ => Ok(()),
@@ -752,6 +873,7 @@ fn keep(state: &Path, coming: &mut Coming) -> Result<(), String> {
 
 fn retire_media(state: &Path, mut coming: Coming, changed: bool) -> Result<Got, String> {
     coming.copy.files.clear();
+    coming.places.clear();
     keep(state, &mut coming)?;
     if changed {
         return Err("The folder for these downloads has changed.".into());
@@ -776,18 +898,23 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
                 if current.library == library {
                     coming.copy = current.copy;
                     coming.damaged = current.damaged;
+                    coming.places = current.places;
                     #[cfg(unix)]
                     {
                         coming.folder = current.folder;
                     }
                 } else {
                     coming.copy.files.clear();
+                    coming.places.clear();
                 }
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => coming.copy.files.clear(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                coming.copy.files.clear();
+                coming.places.clear();
+            }
             Err(e) => return Err(e.to_string()),
         }
-        if coming.copy.files.is_empty() {
+        if coming.done() {
             return Ok(Got::Media {
                 left: coming,
                 gone: 0,
@@ -836,6 +963,14 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
             return retire_media(state, coming, false);
         }
         _ => return Err(UNAVAILABLE.into()),
+    }
+    let completed = resume_reading_places(&at, &mut coming.places);
+    if !completed.is_empty() {
+        keep(state, &mut coming)?;
+        clear_reading_places(&at, completed);
+    }
+    if !coming.places.is_empty() && coming.copy.files.is_empty() {
+        return Err("Some reading places could not be saved. WrOS will try them again.".into());
     }
     let files = match project_folder(&at, Path::new("files")) {
         Ok(held) => Some(held),

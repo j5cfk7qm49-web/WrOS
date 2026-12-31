@@ -1074,7 +1074,9 @@ pub fn copies_of(path: &Path) -> Vec<(PathBuf, CopyOf)> {
 /// with a counter after the parentheses.
 pub(crate) fn own_copy_stem(stem: &str) -> Option<&str> {
     let (base, tail) = stem.rsplit_once(" (from ")?;
-    let tail = tail.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end();
+    let tail = tail
+        .trim_end_matches(|c: char| c.is_ascii_digit())
+        .trim_end();
     (!base.is_empty() && tail.ends_with(')') && tail.contains(", ")).then_some(base)
 }
 

@@ -2349,6 +2349,7 @@ fn scaffold_kind(
                 place += 1;
                 let dir = folder(&manuscript, place, t, "");
                 fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+                crate::titles::put_folder_title(&dir, Some(t))?;
                 dir
             }
             None => manuscript.clone(),
@@ -2363,6 +2364,7 @@ fn scaffold_kind(
             let ch_dir = folder(&part_dir, n, &chapter.title, "");
             fs::create_dir_all(&ch_dir)
                 .with_context(|| format!("creating {}", ch_dir.display()))?;
+            crate::titles::put_folder_title(&ch_dir, Some(&chapter.title))?;
             for (i, scene) in chapter.scenes.iter().enumerate() {
                 let path = folder(&ch_dir, i + 1, &scene.title, ".md");
                 let target = scene
@@ -2712,6 +2714,12 @@ pub fn create_with(
             before(&path)?;
         }
         fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
+        if crate::titles::is_manuscript_folder(&path)
+            && let Err(error) = crate::titles::put_folder_title(&path, Some(name))
+        {
+            let _ = fs::remove_dir(&path);
+            return Err(error);
+        }
         return Ok(path);
     }
     if path.exists() {
@@ -2974,6 +2982,77 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
     note_origin(root, went, from, &|file| fs::remove_file(file));
 }
 
+/// Keep the home of a trashed item with its folder when the outline moves.
+pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Option<String> {
+    let trash = trash_dir(root);
+    let folders: Vec<_> = renames
+        .iter()
+        .filter(|(from, to)| {
+            !from.starts_with(&trash)
+                && !to.starts_with(&trash)
+                && to.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        })
+        .collect();
+    if folders.is_empty() || !trash.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let warning = "Couldn't update the original folders in the Trash.";
+    let lock = TrashLock::take(&trash);
+    let origins = read_origins(&trash);
+    if !lock.may_rewrite() || !origins.whole || !origins.complete {
+        return Some(warning.into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut changed = std::collections::HashSet::new();
+    let mut changes = String::new();
+    for (name, was) in origins
+        .text
+        .lines()
+        .rev()
+        .filter_map(|line| line.split_once('\t'))
+    {
+        if !seen.insert(name) || !is_safe_rel_path(Path::new(was)) {
+            continue;
+        }
+        let was = root.join(was);
+        if let Some(now) = folders.iter().find_map(|(from, to)| {
+            let rest = was.strip_prefix(from).ok()?;
+            (!rest.as_os_str().is_empty()).then(|| to.join(rest))
+        }) && let Ok(now) = now.strip_prefix(root)
+        {
+            use std::fmt::Write;
+            let _ = writeln!(changes, "{name}\t{}", now.display());
+            changed.insert(name);
+        }
+    }
+    if changes.is_empty() {
+        return None;
+    }
+    if queue_origins(&trash, origins.last, &changes).is_ok() {
+        let settled = read_origins(&trash);
+        if settled.whole && settled.complete {
+            let mut kept = std::collections::HashSet::new();
+            let mut lines: Vec<_> = settled
+                .text
+                .lines()
+                .rev()
+                .filter(|line| {
+                    line.split_once('\t')
+                        .is_none_or(|(name, _)| !changed.contains(name) || kept.insert(name))
+                })
+                .collect();
+            lines.reverse();
+            let text = format!("{}\n", lines.join("\n"));
+            write_origins(&trash, &text, &settled.waiting, &|file| {
+                fs::remove_file(file)
+            });
+        }
+        None
+    } else {
+        Some(warning.into())
+    }
+}
+
 /// `clear` removes a line that has joined the record; tests use it to be a power cut.
 fn note_origin(
     root: &Path,
@@ -2981,8 +3060,6 @@ fn note_origin(
     from: &Path,
     clear: &dyn Fn(&Path) -> std::io::Result<()>,
 ) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) else {
         return;
     };
@@ -2997,7 +3074,18 @@ fn note_origin(
     // It waits in a file of its own first, behind any others, and counts from then on. The last line
     // about a name is the one that holds. If the power goes while they join the record, those still
     // waiting are read again after it, and this one is still the last.
-    let last = read_origins(&trash).last;
+    let _ = queue_origins(&trash, read_origins(&trash).last, &line);
+    // If something else has the lock, the writer goes on. The next change that has it takes the
+    // line into the record.
+    let origins = read_origins(&trash);
+    if lock.may_rewrite() && origins.whole && origins.complete {
+        write_origins(&trash, &origins.text, &origins.waiting, clear);
+    }
+}
+
+fn queue_origins(trash: &Path, last: u128, lines: &str) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -3007,13 +3095,7 @@ fn note_origin(
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let _ = crate::atomic::write_text(&own, &line);
-    // If something else has the lock, the writer goes on. The next change that has it takes the
-    // line into the record.
-    let origins = read_origins(&trash);
-    if lock.may_rewrite() && origins.whole && origins.complete {
-        write_origins(&trash, &origins.text, &origins.waiting, clear);
-    }
+    crate::atomic::write_text(&own, lines)
 }
 
 #[derive(Default)]
@@ -3236,6 +3318,17 @@ fn notebook_section(rel: &Path) -> Option<Area> {
 /// it was: a scene taken out of a deleted chapter whose folder is gone goes to
 /// the top of the manuscript (or notes) instead, and the note says so.
 pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option<String>)> {
+    restore_with_moves(root, trashed).map(|done| (done.path, done.note))
+}
+
+/// Restore with the complete batch, if neighbours had to move to make room.
+pub struct Restored {
+    pub path: PathBuf,
+    pub moves: Vec<(PathBuf, PathBuf)>,
+    pub note: Option<String>,
+}
+
+pub fn restore_with_moves(root: &Path, trashed: &Path) -> Result<Restored> {
     // The Trash can be all that's left of a project, and then it's there.
     let in_trash = trashed.starts_with(trash_dir(root)) && trashed.symlink_metadata().is_ok();
     if !in_trash && !is_here(root) {
@@ -3262,6 +3355,7 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     }
     // From here to the end: a restore from backup can put the same item back meanwhile, and its
     // record must not go with this one's. Two at once could also choose the same free name.
+    let turn = outline_lock(root)?;
     let lock = TrashLock::take(&trash_dir(root));
     anyhow::ensure!(
         lock.may_rewrite(),
@@ -3321,31 +3415,50 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         .filter(|l| l.split_once('\t').is_some_and(|(went, _)| went == name))
         .map(str::to_string)
         .collect();
-    let warning = crate::review_notes::tracked_rename(trashed, &target)
-        .with_context(|| format!("moving {} out of the trash", trashed.display()))?;
+    let renames = match crate::moving::restore_number(&dir, trashed, &wanted, &target)? {
+        Some(renames) => renames,
+        None => vec![(trashed.to_path_buf(), target)],
+    };
+    let target = renames[0].1.clone();
+    let warning = if renames.len() == 1 {
+        crate::review_notes::tracked_rename(trashed, &target)
+    } else {
+        apply_moves_checked(root, &renames, &turn)
+    }
+    .with_context(|| format!("moving {} out of the trash", trashed.display()))?;
+    rewrite_links(root, &renames[1..]);
     if let Some(warning) = warning {
         note = Some(note.map_or_else(|| warning.clone(), |note| format!("{note}. {warning}")));
     }
     // The record belongs to what was deleted; a scene out of a deleted
     // chapter leaves the chapter's record for the rest of it.
-    if !top {
-        return Ok((target, note));
+    if top {
+        // A record left behind is for a name that is gone, and does no harm.
+        let trash = trash_dir(root);
+        let Origins {
+            text,
+            waiting,
+            whole,
+            complete,
+            ..
+        } = read_origins(&trash);
+        if lock.may_rewrite() && whole && complete && !text.is_empty() {
+            write_origins(&trash, &without_lines(&text, ours), &waiting, &|file| {
+                fs::remove_file(file)
+            });
+        }
     }
-    // A record left behind is for a name that is gone, and does no harm.
-    let trash = trash_dir(root);
-    let Origins {
-        text,
-        waiting,
-        whole,
-        complete,
-        ..
-    } = read_origins(&trash);
-    if lock.may_rewrite() && whole && complete && !text.is_empty() {
-        write_origins(&trash, &without_lines(&text, ours), &waiting, &|file| {
-            fs::remove_file(file)
-        });
-    }
-    Ok((target, note))
+    drop(lock);
+    let origins = follow_trash_origins(root, &renames[1..]);
+    let note = match (note, origins) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
+    };
+    Ok(Restored {
+        path: target,
+        moves: renames,
+        note,
+    })
 }
 
 /// `text` without `gone`, each of which goes once.
@@ -4019,6 +4132,33 @@ pub(crate) fn apply_moves_in_turn(
     links: bool,
     turn: &OutlineTurn,
 ) -> Result<Option<String>> {
+    let warning = apply_moves_checked(root, renames, turn)?;
+    let trash = trash_dir(root);
+    for (from, to) in renames {
+        if !from.starts_with(&trash) && to.parent() == Some(trash.as_path()) {
+            note_trash_origin(root, to, from);
+        }
+    }
+    let origins = follow_trash_origins(root, renames);
+    if links {
+        let visible: Vec<_> = renames
+            .iter()
+            .filter(|(from, to)| !from.starts_with(&trash) && !to.starts_with(&trash))
+            .cloned()
+            .collect();
+        rewrite_links(root, &visible);
+    }
+    Ok(match (warning, origins) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
+    })
+}
+
+fn apply_moves_checked(
+    root: &Path,
+    renames: &[(PathBuf, PathBuf)],
+    turn: &OutlineTurn,
+) -> Result<Option<String>> {
     for (from, to) in renames {
         for path in [from, to] {
             let parent = path.parent().context("the outline item has no folder")?;
@@ -4062,11 +4202,7 @@ pub(crate) fn apply_moves_in_turn(
             anyhow::bail!("{}", clash_message(&name.to_string_lossy(), &other));
         }
     }
-    let warning = rename_in_turn(renames, turn)?;
-    if links {
-        rewrite_links(root, renames);
-    }
-    Ok(warning)
+    rename_in_turn(renames, turn)
 }
 
 /// What a thing is called while a move is under way. The original name rides
@@ -4249,7 +4385,25 @@ pub(crate) fn restore_stranded_at(root: &Path, now: std::time::SystemTime) -> Ve
         return Vec::new();
     };
     let mut out = Vec::new();
-    for tmp in find_stranded(root) {
+    let waiting = find_stranded(root);
+    // Finish a verified short copy before moves or save recovery take its source.
+    for log in waiting.iter().filter(|p| atomic::is_pending_pour(p)) {
+        if let Some(path) = atomic::resume_pour(log, root)
+            && !path
+                .file_name()
+                .is_some_and(|name| name.as_encoded_bytes().starts_with(MOVING.as_bytes()))
+        {
+            out.push(path);
+        }
+    }
+    for tmp in waiting {
+        if atomic::is_pending_pour(&tmp) {
+            continue;
+        }
+        if atomic::is_displacement(&tmp) {
+            out.extend(atomic::restore_displacement(&tmp, false));
+            continue;
+        }
         let raw = tmp
             .file_name()
             .unwrap_or_default()
@@ -4333,7 +4487,10 @@ fn find_stranded(root: &Path) -> Vec<PathBuf> {
         let Ok(rd) = fs::read_dir(&dir) else { continue };
         for e in rd.flatten() {
             let name = e.file_name().to_string_lossy().to_string();
-            if name.starts_with(MOVING) {
+            if name.starts_with(MOVING)
+                || atomic::is_displacement(&e.path())
+                || atomic::is_pending_pour(&e.path())
+            {
                 out.push(e.path());
             } else if dir != trash
                 && name != ".git"

@@ -1,14 +1,99 @@
 //! What a part or a chapter is called.
 //!
-//! A scene has its title inside its file. A part and a chapter are folders, so
-//! their title is the folder's name: `02-The-Long-Way` is "The Long Way".
+//! A scene has its title inside its file. Parts and chapters keep the typed
+//! title beside their scenes when the folder's name can't spell it.
 
+use anyhow::{Context, Result, ensure};
 use std::fs;
+use std::io::Read;
 use std::path::Path;
+
+/// A project file the book reader and copies carry along with a chapter.
+pub const FOLDER_TITLE_FILE: &str = "wros-folder-title.json";
+const TITLE_LIMIT: u64 = 65_536;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct FolderTitle {
+    wros_folder_stem: String,
+    title: Option<String>,
+}
+
+pub(crate) fn is_manuscript_folder(path: &Path) -> bool {
+    path.parent()
+        .and_then(crate::project::book_root)
+        .is_some_and(|root| {
+            let manuscript = root.join("manuscript");
+            path != manuscript && path.starts_with(manuscript)
+        })
+}
 
 /// The title of the part or chapter in the folder `dir`.
 pub(crate) fn of_folder(dir: &Path) -> String {
-    from_name(&name_of(dir))
+    let name = folder_name(dir);
+    typed_folder_title(dir).unwrap_or_else(|| from_name(&name))
+}
+
+fn folder_name(dir: &Path) -> String {
+    let name = name_of(dir);
+    if dir
+        .parent()
+        .is_some_and(|parent| parent.ends_with(".grimoire/trash"))
+    {
+        return without_stamp(&name).into();
+    }
+    name
+}
+
+pub(crate) fn typed_folder_title(dir: &Path) -> Option<String> {
+    let (_, record) = read_folder_title(&dir.join(FOLDER_TITLE_FILE)).ok()??;
+    (record.wros_folder_stem == after_number(&folder_name(dir))).then_some(record.title)?
+}
+
+fn read_folder_title(path: &Path) -> Result<Option<(Vec<u8>, FolderTitle)>> {
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        details => ensure!(
+            details?.is_file(),
+            "A regular file is needed for the title."
+        ),
+    }
+    let mut bytes = Vec::new();
+    crate::book_copy::open_regular(path)?
+        .take(TITLE_LIMIT + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= TITLE_LIMIT,
+        "The title file is too large."
+    );
+    let record = serde_json::from_slice(&bytes).context("The title file couldn't be read.")?;
+    Ok(Some((bytes, record)))
+}
+
+pub(crate) fn put_folder_title(dir: &Path, title: Option<&str>) -> Result<()> {
+    let path = dir.join(FOLDER_TITLE_FILE);
+    let before = read_folder_title(&path)?;
+    let name = name_of(dir);
+    let title = title.filter(|t| *t != from_name(&name));
+    if before.is_none() && title.is_none() {
+        return Ok(());
+    }
+    let text = serde_json::to_string(&FolderTitle {
+        wros_folder_stem: after_number(&name).into(),
+        title: title.map(str::to_owned),
+    })?;
+    ensure!(text.len() as u64 <= TITLE_LIMIT, "The title is too long.");
+    let seen = before
+        .as_ref()
+        .map(|(bytes, _)| crate::sync::Fingerprint::of_bytes(bytes));
+    ensure!(
+        matches!(
+            crate::sync::save_guarded(&path, &text, seen)?,
+            crate::sync::SaveOutcome::Written
+        ),
+        "The title file changed. Try again."
+    );
+    Ok(())
 }
 
 /// The title of whatever is at `path`: a part, a chapter or a scene.

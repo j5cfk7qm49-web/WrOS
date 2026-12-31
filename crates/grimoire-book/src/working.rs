@@ -11,7 +11,7 @@ use crate::{Book, fresh_id};
 use anyhow::{Context, Result, bail};
 use grimoire_core::book_copy::project_folder;
 use grimoire_core::typst_text::{to_working, turn};
-use grimoire_core::{project, sources, sync};
+use grimoire_core::{project, sources, sync, titles::FOLDER_TITLE_FILE};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -157,6 +157,8 @@ impl Reader {
                 self.chapters(root, &at, out)?;
             } else if name.ends_with(".md") {
                 scenes.extend(self.page(root, &at, &name, out)?);
+            } else if name == FOLDER_TITLE_FILE && place != "manuscript" {
+                read_small_file(root, &at, out)?;
             }
         }
         if !scenes.is_empty() || !inside {
@@ -290,6 +292,10 @@ pub(crate) fn is_file_of_a_project(at: &str) -> bool {
     }
     let top = at.split('/').next().unwrap_or_default();
     FILES.contains(&at)
+        || (top == "manuscript"
+            && at.matches('/').count() > 1
+            && at.rsplit('/').next() == Some(FOLDER_TITLE_FILE)
+            && is_visible(at))
         || (at.contains('/') && at.ends_with(".md") && is_visible(at))
             && (top == "manuscript" || PAGES.contains(&top))
 }
@@ -333,34 +339,7 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
         {
             return Ok(());
         }
-        let most = if at == sources::FILENAME {
-            SOURCES
-        } else {
-            SMALL
-        };
-        #[cfg(test)]
-        tests::BEFORE_SMALL.with(|hook| {
-            if let Some(run) = hook.take() {
-                run(&path);
-            }
-        });
-        let relative = Path::new(at);
-        let (_held, dir) = project_folder(root, relative.parent().context("missing folder")?)?;
-        let path = dir.join(relative.file_name().context("missing name")?);
-        let file = grimoire_core::book_copy::open_regular(&path)?;
-        let mut bytes = Vec::with_capacity(meta.len().min(most) as usize);
-        file.take(most + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > most {
-            out.left.push((at.into(), "too big for the book".into()));
-            return Ok(());
-        }
-        match String::from_utf8(bytes) {
-            Ok(text) => {
-                out.files.insert(at.into(), text);
-            }
-            Err(_) => out.left.push((at.into(), "not text".into())),
-        }
-        Ok(())
+        read_small_file(root, at, out)
     }
     let mut links: Vec<&str> = Vec::new();
     for at in FILES.into_iter().chain([DESK]) {
@@ -380,6 +359,34 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
     }
     for link in links {
         out.left.push((link.into(), LINK.into()));
+    }
+    Ok(())
+}
+
+fn read_small_file(root: &Path, at: &str, out: &mut Working) -> Result<()> {
+    let most = if at == sources::FILENAME {
+        SOURCES
+    } else {
+        SMALL
+    };
+    #[cfg(test)]
+    tests::BEFORE_SMALL.with(|hook| {
+        if let Some(run) = hook.take() {
+            run(&root.join(at));
+        }
+    });
+    let relative = Path::new(at);
+    let (_held, dir) = project_folder(root, relative.parent().context("missing folder")?)?;
+    let path = dir.join(relative.file_name().context("missing name")?);
+    let file = grimoire_core::book_copy::open_regular(&path)?;
+    let mut bytes = Vec::with_capacity(file.metadata()?.len().min(most) as usize);
+    file.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        out.left.push((at.into(), "too big for the book".into()));
+    } else if let Ok(text) = String::from_utf8(bytes) {
+        out.files.insert(at.into(), text);
+    } else {
+        out.left.push((at.into(), "not text".into()));
     }
     Ok(())
 }

@@ -275,7 +275,11 @@ fn one_line_pasted_on_a_blank_paragraph_keeps_its_kind_after_saving() {
         ("- milk", Block::Bullet, "milk"),
         ("1. First", Block::Number(1), "First"),
         ("> words", Block::Quote, "words"),
-        ("1984. That was the year", Block::Text, "1984. That was the year"),
+        (
+            "1984. That was the year",
+            Block::Text,
+            "1984. That was the year",
+        ),
     ] {
         let mut d = small("paste-paragraph", &[("Lamp", "")]);
         pick(&mut d, "Lamp", 0);

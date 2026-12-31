@@ -2853,13 +2853,18 @@ impl App {
         }
         let name = self.project.nodes[idx].title.clone();
         let before = self.day_totals();
-        match project::restore_with_note(&self.project.root, &path) {
-            Ok((to, note)) => {
-                self.follow_paths(&path, &to);
+        match project::restore_with_moves(&self.project.root, &path) {
+            Ok(project::Restored {
+                path: to,
+                moves: renames,
+                note,
+            }) => {
+                let links = renames.len() > 1;
+                self.follow_many(&renames);
                 self.record(TreeStep::Moved {
                     what: format!("restore {name}"),
-                    batches: vec![vec![(path, to.clone())]],
-                    links: false,
+                    batches: vec![renames],
+                    links,
                 });
                 if let Err(e) = self.reload_tree() {
                     self.msg = format!("restored, but couldn't re-read the tree: {e}");
@@ -3985,7 +3990,13 @@ impl App {
         static NEXT_REPLACE: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_REPLACE.fetch_add(1, Ordering::Relaxed);
         for (i, path, before, text, counts, n) in planned {
-            self.adopt_project_replace(i, &text, id, grimoire_core::measure::Origin::Replace, counts);
+            self.adopt_project_replace(
+                i,
+                &text,
+                id,
+                grimoire_core::measure::Origin::Replace,
+                counts,
+            );
             self.project.nodes[i].body = text.clone();
             self.mark_changed(i);
             metrics.insert(path.clone(), counts);
@@ -5754,7 +5765,7 @@ impl App {
             })
             .collect();
         format!(
-            "brought back {} left hidden by a move that didn't finish: {}{}",
+            "Recovered {} after an interruption: {}{}",
             back.len(),
             names.join(", "),
             if back.len() > 3 { ", …" } else { "" }

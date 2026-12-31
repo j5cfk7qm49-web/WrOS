@@ -32,6 +32,7 @@ pub fn copies_dir(home: &Path) -> PathBuf {
 /// The books in the books folder, the one worked on most recently first.
 /// (Brought over from another computer, they're found without being told.)
 pub fn books_in(home: &Path) -> Vec<PathBuf> {
+    crate::book_copy::recover_replacements(home);
     let touched = |root: &Path| {
         [
             root.join(".grimoire/resume.md"),
@@ -749,9 +750,19 @@ fn same_location(a: &Path, b: &Path) -> bool {
 }
 
 fn publish_project(from: &Path, home: &Path, name: &str) -> Result<PathBuf> {
+    publish_project_with(from, home, name, &mut |_, _| Ok(()))
+}
+
+fn publish_project_with(
+    from: &Path,
+    home: &Path,
+    name: &str,
+    prepare: &mut dyn FnMut(&Path, &Path) -> Result<()>,
+) -> Result<PathBuf> {
     loop {
         let dest = unique(home, name);
         crate::projects_shelf::check_project_destination(&dest)?;
+        prepare(from, &dest)?;
         match crate::book_copy::rename_new(from, &dest) {
             Ok(()) => return Ok(dest),
             // Another open (or move) claimed this name after unique().
@@ -767,6 +778,16 @@ fn publish_project(from: &Path, home: &Path, name: &str) -> Result<PathBuf> {
 /// way and is left where it is; a copy opened in the books folder does it
 /// instead. Returns where the book is now.
 pub fn move_to(root: &Path, home: &Path) -> Result<PathBuf> {
+    move_to_with(root, home, |_, _| Ok(()))
+}
+
+/// Record the intended move before the rename. A concurrent claimant may
+/// force another destination, in which case the new one is recorded first.
+pub fn move_to_with(
+    root: &Path,
+    home: &Path,
+    mut prepare: impl FnMut(&Path, &Path) -> Result<()>,
+) -> Result<PathBuf> {
     if !is_book(root) {
         bail!("{} isn't a project", root.display());
     }
@@ -803,7 +824,7 @@ pub fn move_to(root: &Path, home: &Path) -> Result<PathBuf> {
         );
         crate::atomic::write_private(&here.join(SOURCES), earlier.as_bytes())?;
     }
-    publish_project(&here, &home_real, &name).map_err(|e| {
+    publish_project_with(&here, &home_real, &name, &mut prepare).map_err(|e| {
         anyhow::anyhow!(
             "it couldn't be moved in one step ({e}), so it's left where it is. \
              Save a copy and open the copy instead: that puts it in your projects folder"

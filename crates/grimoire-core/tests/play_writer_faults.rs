@@ -290,7 +290,11 @@ fn a_chapter_keeps_its_title_when_its_old_folder_name_is_reused() {
     fs::write(chapter.join("01-Lamp.md"), "The lamp stayed lit.").unwrap();
     let back = project::restore(dir.path(), &went).unwrap();
     let book = Project::load(dir.path()).unwrap();
-    assert_eq!(book.nodes.iter().find(|n| n.path == back).unwrap().title, title);
-    assert!(book.nodes.iter().any(|n| n.path.is_file()
-        && fs::read_to_string(&n.path).unwrap() == "The lamp stayed lit."));
+    assert_eq!(
+        book.nodes.iter().find(|n| n.path == back).unwrap().title,
+        title
+    );
+    assert!(book.nodes.iter().any(
+        |n| n.path.is_file() && fs::read_to_string(&n.path).unwrap() == "The lamp stayed lit."
+    ));
 }

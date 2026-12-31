@@ -557,11 +557,27 @@ impl Editor {
     /// Replay a tree-level replacement and its shadow in the scene's own
     /// history. Undo removes that shadow step, leaving earlier typing next
     /// on the undo stack. The tree retains the redo.
-    pub fn adopt_project_replace(&mut self, text: &str, step: u64, origin: Origin, counts: Counts) -> bool {
+    pub fn adopt_project_replace(
+        &mut self,
+        text: &str,
+        step: u64,
+        origin: Origin,
+        counts: Counts,
+    ) -> bool {
         if origin == Origin::Undo {
-            if self.hist.undo.last().is_some_and(|s| s.project_replace == Some(step)) {
+            if self
+                .hist
+                .undo
+                .last()
+                .is_some_and(|s| s.project_replace == Some(step))
+            {
                 self.hist.undo.pop();
-            } else if self.hist.undo.iter().any(|s| s.project_replace == Some(step)) {
+            } else if self
+                .hist
+                .undo
+                .iter()
+                .any(|s| s.project_replace == Some(step))
+            {
                 // Somebody edited this scene since the replacement.
                 return false;
             }
@@ -627,16 +643,19 @@ impl Editor {
             }
             count += hits.len();
             let (out, put) = crate::search::spliced(&self.lines[line], &hits, query, with);
+            let marked =
+                crate::clean::replace_marked(&self.lines[line], self.at(line), &hits, &put);
             if self.measuring {
                 for ((a, b), text) in hits.into_iter().zip(put).rev() {
                     self.measure_range((line, a), (line, b), &text, Origin::Replace);
                 }
             }
             let keep = self.keep(line);
-            let parts: Vec<_> = out
-                .split('\n')
+            let rows = marked.unwrap_or_else(|| out.split('\n').map(str::to_owned).collect());
+            let parts: Vec<_> = rows
+                .into_iter()
                 .enumerate()
-                .map(|(i, text)| (text.to_string(), if i == 0 { keep } else { Form::Read }))
+                .map(|(i, text)| (text, if i == 0 { keep } else { Form::Read }))
                 .collect();
             if parts.len() > 1 {
                 self.cy = line;

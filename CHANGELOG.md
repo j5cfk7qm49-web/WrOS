@@ -2,6 +2,7 @@
 
 ## Next release
 
+- Chapter and part titles keep punctuation and emoji, just like scene titles.
 - With formatting shown, paste `# A heading`, `- an item` or `> a quotation` on an empty line to give it that form. It works for one line as well as several.
 - Replacing a name keeps a raised apostrophe like ʼ.
 - Signing in again right after you sign out no longer gets stuck while the sound shuts down.

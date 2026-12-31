@@ -91,6 +91,66 @@ fn name_of(path: &Path) -> String {
         .to_string()
 }
 
+/// Insert a restored item in its old numbered slot. Keep the relative
+/// order of neighbours when their numbers have to make room.
+pub(crate) fn restore_number(
+    dir: &Path,
+    source: &Path,
+    original: &Path,
+    target: &Path,
+) -> Result<Option<Vec<(PathBuf, PathBuf)>>> {
+    if sync::copy_of_path(original).is_some() {
+        return Ok(None);
+    }
+    // A numbered folder can reclaim its old name because the occupant is part
+    // of the same batch. Keep the stem that its typed title belongs to.
+    let target = if source.is_dir() { original } else { target };
+    let name = name_of(target);
+    let Some((number, _)) = number_of(&name) else {
+        return Ok(None);
+    };
+    let entries = tree_entries(dir);
+    let mut order: Vec<_> = entries
+        .into_iter()
+        .map(|path| Item {
+            name: name_of(&path),
+            path,
+            there: true,
+        })
+        .collect();
+    let mut places: Vec<_> = order.iter().map(|item| number_of(&item.name)).collect();
+    if !places
+        .iter()
+        .any(|place| place.is_some_and(|p| p.0 == number))
+    {
+        return Ok(None);
+    }
+    let original = name_of(original);
+    let slot = order.partition_point(|item| order_names(&item.name, &original) == Ordering::Less);
+    places.insert(slot, number_of(&name));
+    order.insert(
+        slot,
+        Item {
+            name,
+            path: source.to_owned(),
+            there: false,
+        },
+    );
+    let mut renames = renumber(dir, &order, &places, false)?;
+    let restored = renames
+        .iter()
+        .position(|(from, _)| from == source)
+        .context("The returning item is missing from its new place.")?;
+    renames[..=restored].rotate_right(1);
+    if number_of(&name_of(&renames[0].1)).is_some_and(|p| p.0 == number) {
+        renames[0].1 = target.to_owned();
+    }
+    let siblings = with_copies(&renames[1..]);
+    renames.truncate(1);
+    renames.extend(siblings);
+    Ok(Some(renames))
+}
+
 /// The order of things in a folder, everywhere the book decides it: by the
 /// leading number as a number (so `100-` comes after `99-`, not after `10-`),
 /// then by name. Anything without a number comes after the numbered ones.

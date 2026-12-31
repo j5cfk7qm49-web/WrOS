@@ -814,7 +814,13 @@ fn shown(piece: &str, whole_scene: bool, scan: Scan) -> (String, Option<String>)
 fn source_without_redundant_signs(piece: &str) -> String {
     let mut out = String::with_capacity(piece.len());
     let mut has_words = false;
-    fn copy(node: &SyntaxNode, piece: &str, at: &mut usize, out: &mut String, has_words: &mut bool) {
+    fn copy(
+        node: &SyntaxNode,
+        piece: &str,
+        at: &mut usize,
+        out: &mut String,
+        has_words: &mut bool,
+    ) {
         if node.children().next().is_some() {
             for child in node.children() {
                 copy(child, piece, at, out, has_words);
@@ -827,7 +833,9 @@ fn source_without_redundant_signs(piece: &str) -> String {
             && leaf.len() == 2
             && leaf.as_bytes()[1].is_ascii_digit()
             && *has_words
-            && piece[end..].trim_start_matches(|c: char| c.is_ascii_digit()).starts_with(". ")
+            && piece[end..]
+                .trim_start_matches(|c: char| c.is_ascii_digit())
+                .starts_with(". ")
         {
             out.push_str(&leaf[1..]);
         } else {
@@ -840,8 +848,18 @@ fn source_without_redundant_signs(piece: &str) -> String {
         }
         *at = end;
     }
-    if piece.as_bytes().windows(2).any(|w| w[0] == b'\\' && w[1].is_ascii_digit()) {
-        copy(&typst_syntax::parse(piece), piece, &mut 0, &mut out, &mut has_words);
+    if piece
+        .as_bytes()
+        .windows(2)
+        .any(|w| w[0] == b'\\' && w[1].is_ascii_digit())
+    {
+        copy(
+            &typst_syntax::parse(piece),
+            piece,
+            &mut 0,
+            &mut out,
+            &mut has_words,
+        );
     } else {
         out.push_str(piece);
     }
@@ -916,7 +934,9 @@ fn hear_block(typst: &str) -> Option<String> {
     if let Some(rest) = typst.strip_prefix("#quote(block: true)[\n") {
         let mut out = Vec::new();
         for line in rest.strip_suffix("\n]")?.split('\n') {
-            let line = line.strip_prefix("  ").or_else(|| line.is_empty().then_some(line))?;
+            let line = line
+                .strip_prefix("  ")
+                .or_else(|| line.is_empty().then_some(line))?;
             if line == "\\" {
                 out.push(">".to_string());
                 continue;

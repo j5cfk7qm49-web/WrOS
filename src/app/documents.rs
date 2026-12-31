@@ -184,8 +184,7 @@ impl App {
     }
     pub fn ensure_document_claims(&mut self) -> Result<()> {
         let claim = |pane| -> Result<_> {
-            self
-                .view_open(pane)
+            self.view_open(pane)
                 .and_then(|i| self.project.nodes.get(i))
                 .map(|n| {
                     Ok((
@@ -196,9 +195,11 @@ impl App {
                 .transpose()
         };
         let claims = [claim(Pane::Primary)?, claim(Pane::Secondary)?];
-        self.views
-            .registry
-            .refresh(claims.each_ref().map(|c| c.as_ref().map(|(p, view)| (p.as_path(), *view))))
+        self.views.registry.refresh(
+            claims
+                .each_ref()
+                .map(|c| c.as_ref().map(|(p, view)| (p.as_path(), *view))),
+        )
     }
     pub fn update_document_editor(&mut self, i: usize) {
         self.capture_productivity();

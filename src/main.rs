@@ -837,6 +837,7 @@ fn resolve_project(arg: Option<PathBuf>) -> Result<(PathBuf, Option<String>)> {
 }
 
 fn find_project(arg: Option<PathBuf>) -> Result<(PathBuf, Option<String>)> {
+    grimoire_core::book_copy::recover_replacements(&books::documents());
     if let Some(p) = arg {
         let abs = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
         if !abs.exists() {

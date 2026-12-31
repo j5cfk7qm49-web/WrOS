@@ -158,7 +158,8 @@ WrOS reports the problem and keeps the previous copy.
 - Commonplace comes back with its notes first, even if there is no room for all its books,
   PDFs and recordings. Those follow in the background as space allows. Your reading places
   stay as they are. WrOS adds only missing places. If some reading places can't be saved,
-  WrOS tells you and brings back the others. If Commonplace was empty, open views refresh
+  WrOS tells you and brings back the others. After an interruption, it tries the
+  reading places it could still find. If Commonplace was empty, open views refresh
   when the notes come back.
 - WrOS won't download a file through a symbolic link. It can save downloads on
   drives that support saving to a new name without replacing a file, including

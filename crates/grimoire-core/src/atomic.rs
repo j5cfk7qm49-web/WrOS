@@ -75,6 +75,10 @@ fn stage_name_hash(name: &str) -> u64 {
 /// Is this one of Grimoire's temporary siblings (from this or an earlier
 /// version)? Never shown in the tree, never taken for a scene.
 pub fn is_temp(path: &Path) -> bool {
+    is_staged_file(path) || is_pending_pour(path) || is_displacement(path)
+}
+
+fn is_staged_file(path: &Path) -> bool {
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -938,12 +942,17 @@ pub(crate) fn move_stopped(e: &io::Error) -> bool {
 /// Move the exact file at this name into a reserved sibling.
 fn displace(path: &Path) -> io::Result<PathBuf> {
     let keep = temp_path(path);
-    drop(fs::File::create_new(&keep)?);
-    fs::rename(path, &keep).inspect_err(|_| {
-        let _ = fs::remove_file(&keep);
-    })?;
-    sync_parent(&keep);
+    displace_to(path, &keep)?;
     Ok(keep)
+}
+
+fn displace_to(path: &Path, keep: &Path) -> io::Result<()> {
+    drop(fs::File::create_new(keep)?);
+    fs::rename(path, keep).inspect_err(|_| {
+        let _ = fs::remove_file(keep);
+    })?;
+    sync_parent(keep);
+    Ok(())
 }
 
 /// Publish from a private name. On error the source stays there.
@@ -1009,6 +1018,8 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
     if file.metadata()?.len() != 0 {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
+    #[cfg(target_os = "linux")]
+    let record = record_pour(from, to, &source, &file)?;
     let put = (|| -> io::Result<()> {
         preserve_access(&source, &file)?;
         #[cfg(test)]
@@ -1031,7 +1042,10 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
             if still != bytes {
                 return Err(io::Error::other("The original changed during the move."));
             }
-            fs::remove_file(from)
+            fs::remove_file(from)?;
+            #[cfg(target_os = "linux")]
+            finish_displacement(Some(record));
+            Ok(())
         }
         // A prefix is no proof we still own the name.
         (_, Err(e)) => Err(io::Error::new(
@@ -1047,6 +1061,132 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
         // Another program's words, on their own or before or after these.
         (Ok(_), _) => Err(io::ErrorKind::AlreadyExists.into()),
         (Err(e), Ok(())) => Err(e),
+    }
+}
+
+#[cfg(target_os = "linux")]
+const POUR: &str = ".wros-pouring-";
+
+#[cfg(target_os = "linux")]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct PendingPour {
+    from: Vec<u8>,
+    to: Vec<u8>,
+    source: (u64, u64),
+    target: (u64, u64),
+}
+
+#[cfg(target_os = "linux")]
+fn file_identity(file: &fs::File) -> io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let stat = file.metadata()?;
+    Ok((stat.dev(), stat.ino()))
+}
+
+#[cfg(target_os = "linux")]
+fn record_pour(
+    from: &Path,
+    to: &Path,
+    source: &fs::File,
+    target: &fs::File,
+) -> io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let from = from.canonicalize()?;
+    let folder = to.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let name = to.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+    let saved = PendingPour {
+        from: from.as_os_str().as_bytes().to_vec(),
+        to: name.as_bytes().to_vec(),
+        source: file_identity(source)?,
+        target: file_identity(target)?,
+    };
+    write_receipt(folder, POUR, &saved)
+}
+
+pub(crate) fn is_pending_pour(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    return receipt_pid(path, POUR).is_some();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn same_prefix(source: &mut fs::File, target: &mut fs::File, mut left: u64) -> io::Result<bool> {
+    source.rewind()?;
+    target.rewind()?;
+    let mut a = [0; 8192];
+    let mut b = [0; 8192];
+    while left > 0 {
+        let n = left.min(a.len() as u64) as usize;
+        source.read_exact(&mut a[..n])?;
+        target.read_exact(&mut b[..n])?;
+        if a[..n] != b[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
+}
+
+/// Continue an interrupted copy only into the exact file this operation made.
+/// Preserve the private original for normal save and move recovery.
+pub(crate) fn resume_pour(log: &Path, root: &Path) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
+        let saved: PendingPour = read_receipt(log, POUR)?;
+        let from = Path::new(std::ffi::OsStr::from_bytes(&saved.from));
+        if !from.starts_with(root.canonicalize().ok()?) || from.canonicalize().ok()? != from {
+            return None;
+        }
+        let to = receipt_sibling(log, &saved.to)?;
+        let open = |path: &Path, append| {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .append(append)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                .open(path)
+                .ok()?;
+            file.metadata().ok()?.is_file().then_some(file)
+        };
+        let mut source = open(from, false)?;
+        let mut target = open(&to, true)?;
+        if file_identity(&source).ok()? != saved.source
+            || file_identity(&target).ok()? != saved.target
+        {
+            return None;
+        }
+        let size = source.metadata().ok()?.len();
+        let written = target.metadata().ok()?.len();
+        if written > size
+            || !same_prefix(&mut source, &mut target, written).ok()?
+            || target.metadata().ok()?.len() != written
+            || !same_entry(&target, &to)
+        {
+            return None;
+        }
+        preserve_access(&source, &target).ok()?;
+        if io::copy(&mut (&mut source).take(size - written), &mut target).ok()? != size - written {
+            return None;
+        }
+        flush(&target).ok()?;
+        if !same_prefix(&mut source, &mut target, size).ok()?
+            || source.metadata().ok()?.len() != size
+            || target.metadata().ok()?.len() != size
+            || !same_entry(&target, &to)
+        {
+            return None;
+        }
+        finish_displacement(Some(log.to_owned()));
+        Some(to)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (log, root);
+        None
     }
 }
 
@@ -1193,7 +1333,12 @@ pub(crate) fn swap_by_hand(
     if !same(&read_ordinary(path)?) {
         return Ok(Replaced::Changed);
     }
-    let keep = displace(path)?;
+    let keep = temp_path(path);
+    let record = record_displacement(path, &keep)?;
+    if let Err(error) = displace_to(path, &keep) {
+        finish_displacement(record);
+        return Err(error);
+    }
     let result = read_ordinary(&keep).and_then(|old| {
         if !same(&old) {
             return Ok(Replaced::Changed);
@@ -1209,7 +1354,169 @@ pub(crate) fn swap_by_hand(
             )
         })?;
     }
+    finish_displacement(record);
     result
+}
+
+/// Before displacing a file or project folder, remember its exact name and
+/// identity. On a restart the previous version can take a vacant name back.
+pub(crate) fn record_displacement(path: &Path, aside: &Path) -> io::Result<Option<PathBuf>> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::MetadataExt;
+        let folder = path
+            .parent()
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        let (Some(previous), Some(kept)) = (path.file_name(), aside.file_name()) else {
+            return Err(io::ErrorKind::InvalidData.into());
+        };
+        if aside.parent() != Some(folder) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let info = path.symlink_metadata()?;
+        let saved = Displacement {
+            previous: previous.as_bytes().to_vec(),
+            kept: kept.as_bytes().to_vec(),
+            device: info.dev(),
+            inode: info.ino(),
+        };
+        write_receipt(folder, DISP, &saved).map(Some)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, aside);
+        Ok(None)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn write_receipt(folder: &Path, prefix: &str, info: &impl serde::Serialize) -> io::Result<PathBuf> {
+    let bytes = serde_json::to_vec(info).map_err(io::Error::other)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!("{prefix}{}-", std::process::id()))
+        .tempfile_in(if folder.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            folder
+        })?;
+    file.write_all(&bytes)?;
+    flush(file.as_file())?;
+    let (_, log) = file.keep()?;
+    sync_parent(&log);
+    Ok(log)
+}
+
+#[cfg(target_os = "linux")]
+fn read_receipt<T: serde::de::DeserializeOwned>(log: &Path, prefix: &str) -> Option<T> {
+    use std::os::unix::fs::OpenOptionsExt;
+    // A byte array of a full Linux path can need up to four bytes per byte in JSON.
+    const LIMIT: u64 = 20 * 1024;
+    let pid = receipt_pid(log, prefix)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(log)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file()
+        || meta.len() > LIMIT
+        || crate::recovery::still_saving(pid, meta.modified().ok()?)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    (bytes.len() as u64 <= LIMIT)
+        .then(|| serde_json::from_slice(&bytes).ok())
+        .flatten()
+}
+
+#[cfg(target_os = "linux")]
+fn receipt_sibling(log: &Path, name: &[u8]) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = std::ffi::OsStr::from_bytes(name);
+    (Path::new(name).file_name() == Some(name)).then(|| log.with_file_name(name))
+}
+
+pub(crate) fn finish_displacement(record: Option<PathBuf>) {
+    if let Some(log) = record
+        && fs::remove_file(&log).is_ok()
+    {
+        sync_parent(&log);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct Displacement {
+    previous: Vec<u8>,
+    kept: Vec<u8>,
+    device: u64,
+    inode: u64,
+}
+
+#[cfg(target_os = "linux")]
+const DISP: &str = ".wros-displaced-";
+
+#[cfg(target_os = "linux")]
+fn receipt_pid(path: &Path, prefix: &str) -> Option<u32> {
+    let (pid, nonce) = path
+        .file_name()?
+        .to_str()?
+        .strip_prefix(prefix)?
+        .split_once('-')?;
+    (!nonce.is_empty()).then_some(())?;
+    pid.parse().ok()
+}
+
+pub(crate) fn is_displacement(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    return receipt_pid(path, DISP).is_some();
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+pub(crate) fn restore_displacement(log: &Path, project: bool) -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let saved: Displacement = read_receipt(log, DISP)?;
+        let (to, kept) = (
+            receipt_sibling(log, &saved.previous)?,
+            receipt_sibling(log, &saved.kept)?,
+        );
+        let info = kept.symlink_metadata().ok()?;
+        if info.dev() != saved.device
+            || info.ino() != saved.inode
+            || !(if project {
+                info.is_dir() && crate::projects_shelf::is_book(&kept)
+            } else {
+                info.is_file() && is_staged_file(&kept)
+            })
+            || !to
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        {
+            return None;
+        }
+        if project {
+            publish_complete(&kept, &to).ok()?;
+        } else {
+            publish_new(&kept, &to).ok()?;
+        }
+        sync_parent(&to);
+        finish_displacement(Some(log.to_owned()));
+        Some(to)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (log, project);
+        None
+    }
 }
 
 /// Make the rename itself durable, where the platform allows: a crash just

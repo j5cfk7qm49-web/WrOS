@@ -258,7 +258,11 @@ fn replace_with_copy_inner(
             today.format("%-d %b")
         ),
     );
-    rename_new(local, &saved)?;
+    let record = crate::atomic::record_displacement(local, &saved)?;
+    if let Err(error) = rename_new(local, &saved) {
+        crate::atomic::finish_displacement(record);
+        return Err(error);
+    }
     if let Err(error) = rename_new(&incoming.0, local) {
         rename_new(&saved, local).with_context(|| {
             format!(
@@ -267,9 +271,22 @@ fn replace_with_copy_inner(
                 saved.display()
             )
         })?;
+        crate::atomic::finish_displacement(record);
         return Err(error);
     }
+    crate::atomic::finish_displacement(record);
     Ok(saved)
+}
+
+/// Finish a replacement that stopped before putting the verified copy in
+/// place. Published projects and independently created folders stay put.
+pub fn recover_replacements(home: &Path) {
+    for entry in fs::read_dir(home).into_iter().flatten().flatten() {
+        let at = entry.path();
+        if crate::atomic::is_displacement(&at) {
+            crate::atomic::restore_displacement(&at, true);
+        }
+    }
 }
 
 /// Add incoming words without changing existing files or the local .grimoire state.
@@ -1136,7 +1153,8 @@ mod tests {
         let local = f.book("Book");
         put(&source, "manuscript/Scene.md", "At the harbour.");
         put(&local, "manuscript/Scene.md", "At the inn.");
-        let merge = |at| merge_into(&source, &local, "Laptop", at, &AtomicBool::new(false)).unwrap();
+        let merge =
+            |at| merge_into(&source, &local, "Laptop", at, &AtomicBool::new(false)).unwrap();
         let first = merge(when());
         let later = when() + chrono::Duration::minutes(1);
         assert_eq!(first.conflicts.len(), 1);
@@ -1144,8 +1162,14 @@ mod tests {
         put(&local, first.conflicts[0].to_str().unwrap(), "At dawn.");
         let second = merge(later);
         assert_eq!(second.conflicts.len(), 1);
-        assert_eq!(fs::read(local.join(&first.conflicts[0])).unwrap(), b"At dawn.");
-        assert_eq!(fs::read(local.join(&second.conflicts[0])).unwrap(), b"At the harbour.");
+        assert_eq!(
+            fs::read(local.join(&first.conflicts[0])).unwrap(),
+            b"At dawn."
+        );
+        assert_eq!(
+            fs::read(local.join(&second.conflicts[0])).unwrap(),
+            b"At the harbour."
+        );
         assert!(merge(later).conflicts.is_empty());
     }
 

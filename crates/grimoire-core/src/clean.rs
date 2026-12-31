@@ -752,6 +752,91 @@ fn build(front: &str, parts: &[Part<'_>]) -> String {
     out
 }
 
+/// Replace visible spans together when a span crosses an emphasis mark.
+/// A replacement takes the look of its first letter. Other cells keep theirs.
+pub(crate) fn replace_marked(
+    text: &str,
+    at: At,
+    matches: &[(usize, usize)],
+    put: &[String],
+) -> Option<Vec<String>> {
+    if at.source || !text.contains(['*', '_']) {
+        return None;
+    }
+    let face = Line::read(text, at);
+    let spans: Vec<_> = matches.iter().map(|&(a, b)| face.between(a, b)).collect();
+    if !spans.iter().any(|span| {
+        face.cells[span.clone()].windows(2).any(|pair| {
+            pair[0].kind == Kind::Word && pair[1].kind == Kind::Word && pair[0].look != pair[1].look
+        })
+    }) {
+        return None;
+    }
+    // A visible search keeps the boundary of every atomic citation or link.
+    // Leave raw matches inside such signs to the existing source operation.
+    if spans.iter().zip(matches).any(|(span, &(a, b))| {
+        let cells = &face.cells[span.clone()];
+        cells.first().is_none_or(|cell| cell.from != a)
+            || cells.last().is_none_or(|cell| cell.to != b)
+            || cells.iter().any(|cell| cell.kind != Kind::Word)
+    }) {
+        return None;
+    }
+    let chars: Vec<_> = text.chars().collect();
+    let replacement: Vec<Vec<_>> = put
+        .iter()
+        .zip(&spans)
+        .map(|(words, span)| {
+            words
+                .split('\n')
+                .map(|words| {
+                    let mut line = Line::as_typed(words);
+                    for cell in &mut line.cells {
+                        cell.look = face.cells[span.start].look;
+                    }
+                    (line, words.chars().collect::<Vec<_>>())
+                })
+                .collect()
+        })
+        .collect();
+    let mut rows = Vec::new();
+    let mut parts = Vec::new();
+    let front: String = chars[..face.front].iter().collect();
+    let mut from = 0;
+    for (span, replacement) in spans.iter().zip(&replacement) {
+        parts.push(Part {
+            of: &face,
+            chars: &chars,
+            cells: &face.cells[from..span.start],
+        });
+        for (i, (line, chars)) in replacement.iter().enumerate() {
+            if i > 0 {
+                let first = rows.is_empty();
+                rows.push(build(if first { &front } else { "" }, &parts));
+                parts.clear();
+            }
+            parts.push(Part {
+                of: line,
+                chars,
+                cells: &line.cells,
+            });
+        }
+        from = span.end;
+    }
+    parts.push(Part {
+        of: &face,
+        chars: &chars,
+        cells: &face.cells[from..],
+    });
+    let first = rows.is_empty();
+    let mut last = build(if first { &front } else { "" }, &parts);
+    if face.goes_on {
+        last.push('\\');
+    }
+    rows.push(last);
+    Some(rows)
+}
+
 /// Signs that make marks. Typed by hand they do what they always did.
 fn makes_marks(c: char) -> bool {
     matches!(c, '*' | '_' | '%' | '[' | ']' | '\\' | '{' | '}' | '`')
@@ -895,7 +980,9 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
     let (left, right) = line.cells.split_at(line.slot(x));
     let (side, words) = Side::of(text);
     let before_dot = number_escape(words).is_some_and(|dot| {
-        right.first().is_some_and(|c| c.from == side.sign().len() + dot)
+        right
+            .first()
+            .is_some_and(|c| c.from == side.sign().len() + dot)
     });
     let unprotect = |mut tail: String| {
         if before_dot && tail.starts_with("\\.") {

@@ -26,6 +26,8 @@ Open a session, open a scene in it, and look at what changed.
 
 Both replace the scene details too. The words you have now aren't lost. They go into the scene's history first, and `Ctrl-Z` takes the whole thing back.
 
+If writing or moving a scene was interrupted, WrOS tries to finish the copy when you open the project again. Check the scene's history if it still needs to be brought back.
+
 It doesn't matter if you've renamed or moved the scene since then: WrOS finds it. A deleted scene or note comes back in its old folder or the nearest folder that still exists above it. If the whole notebook section is gone, WrOS makes it again for the note.
 
 ## Where it's kept
