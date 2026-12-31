@@ -18,14 +18,8 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
     match route {
         route @ (Route::Settings | Route::Category(_)) => {
             let mut rows = links(route);
-            match route {
-                Route::Category(Category::Writing) => {
-                    rows.extend(setting_rows(app, &[Action::Voices]))
-                }
-                Route::Category(Category::Interface) => rows.push(Entry::info(
-                    "Accessibility and notifications · more controls planned",
-                )),
-                _ => {}
+            if route == Route::Category(Category::Writing) {
+                rows.extend(setting_rows(app, &[Action::Voices]));
             }
             rows
         }
@@ -37,6 +31,9 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
                     Action::SpellingLanguage,
                     Action::LineWidth,
                     Action::Typewriter,
+                    Action::Formatting,
+                    Action::Headings,
+                    Action::TreeBeside,
                     Action::PomodoroChime,
                 ],
             );
@@ -49,6 +46,8 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
                 app,
                 &[
                     Action::ManuscriptLook,
+                    Action::PaperbackLook,
+                    Action::EbookDetails,
                     Action::AuthorDetails,
                     Action::MlaPaperDetails,
                     Action::CatalogueSearch,
@@ -130,6 +129,7 @@ fn page_entries(app: &App, route: Route) -> Vec<Entry> {
         Route::BackupDestinations => accounts::backup_destination_rows(app),
         Route::BackupKey => accounts::backup_key_rows(app),
         Route::BackupQueue => accounts::backup_queue_rows(app),
+        Route::BringBack => app.bring_back_rows(),
         Route::BackupForm => accounts::backup_form_rows(app),
         Route::RecoveryView => update_flow::recovery_rows(app),
         Route::Timezones => system::timezone_rows(app),
@@ -251,6 +251,16 @@ fn music_source_rows(app: &App) -> Vec<Entry> {
 pub(crate) fn page_labels(app: &App, route: Route) -> Vec<String> {
     page_entries(app, route)
         .into_iter()
+        .map(|e| e.label)
+        .collect()
+}
+
+/// The rows of a Settings page that do something, by label.
+#[cfg(test)]
+pub(crate) fn page_choices(app: &App, route: Route) -> Vec<String> {
+    page_entries(app, route)
+        .into_iter()
+        .filter(|e| !matches!(e.choice, Choice::Information))
         .map(|e| e.label)
         .collect()
 }

@@ -14,10 +14,12 @@ use crate::app::outline::DeskView;
 use crate::app::{App, Overlay};
 
 use super::backend::{Backend, WaylandState};
+use super::bars::Bars;
 use super::sway::{self, Arrange, Tiles};
 use super::{InputEvent, Terminal, frame_pictures};
 
 const BOOK_RETRY_DELAY: Duration = Duration::from_secs(1);
+const OUTPUT_CHECK_FAILED: &str = "Could not check the connected screens.";
 
 #[derive(Default)]
 pub struct Desk {
@@ -38,6 +40,16 @@ pub struct Desk {
     recovery: Option<(Layout, Mode)>,
     recovery_focus: Option<DeskView>,
     deferred_closes: Vec<DeferredClose>,
+    bars: Bars,
+    /// The output the views are on.
+    on: String,
+    /// Was the last request for a view over the whole screen, bars and all?
+    asked_full: Option<bool>,
+    retried_room: bool,
+    /// Sway has done one that leaves room for the bars.
+    between_bars: bool,
+    screens_changed: bool,
+    output_retry: Option<(PathBuf, u8, Instant)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +61,19 @@ struct DeferredClose {
 struct Discovery {
     project: PathBuf,
     purpose: DiscoveryPurpose,
-    result: Receiver<io::Result<String>>,
+    result: Receiver<io::Result<Found>>,
+}
+
+/// What sway says before anything is arranged.
+struct Found {
+    /// The connected screens, as a layout's setup key.
+    setup: String,
+    /// The one the views are on.
+    on: String,
 }
 
 impl Discovery {
-    fn poll(&self) -> Option<io::Result<String>> {
+    fn poll(&self) -> Option<io::Result<Found>> {
         match self.result.try_recv() {
             Ok(result) => Some(result),
             Err(TryRecvError::Empty) => None,
@@ -67,6 +87,7 @@ impl Discovery {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DiscoveryPurpose {
     Project,
+    Outputs(u8),
     Edit,
     Restore,
     Book,
@@ -92,6 +113,10 @@ impl PendingSetup {
             retry_at: None,
         }
     }
+}
+
+fn screen_retry_at(failures: u8) -> Instant {
+    Instant::now() + Duration::from_millis(250 * u64::from(failures))
 }
 
 struct Flight {
@@ -139,12 +164,13 @@ fn wayland(terminal: &Terminal) -> Option<&WaylandState> {
 }
 
 fn two_view_axis(layout: &Layout) -> Option<(Orientation, u16)> {
-    if let Node::Container {
-        orientation,
-        shares,
-        children,
-        ..
-    } = &layout.root
+    if !layout.on_two_screens()
+        && let Node::Container {
+            orientation,
+            shares,
+            children,
+            ..
+        } = &layout.root
         && children.len() == 2
         && children.iter().all(|c| matches!(c, Node::Leaf { .. }))
     {
@@ -266,19 +292,32 @@ impl Desk {
             "arranging {} views ({mode:?}, preview {preview})",
             layout.as_ref().map_or(1, Layout::leaf_count)
         ));
-        let request = layout
-            .clone()
-            .filter(Layout::is_multi)
-            .map_or(Arrange::Solo, |layout| {
-                let fullscreen = (mode == Mode::Focus).then(|| layout.focus_slot());
-                Arrange::Layout(layout, fullscreen)
-            });
+        let multi = layout.clone().filter(Layout::is_multi);
+        let fullscreen = if multi.is_some() {
+            mode == Mode::Focus
+        } else {
+            self.wants_whole_screen(app)
+        };
+        let request = match multi {
+            Some(layout) => {
+                let wide = fullscreen.then(|| layout.focus_slot());
+                Arrange::Layout(layout, wide)
+            }
+            None => Arrange::Solo {
+                fullscreen,
+                screen: layout
+                    .as_ref()
+                    .and_then(|layout| layout.screen_of(layout.focus))
+                    .map(str::to_owned),
+            },
+        };
         let (send, result) = mpsc::sync_channel(1);
         std::thread::Builder::new()
             .name("desk-sway".into())
             .spawn(move || {
                 let _ = send.send(sway::arrange(&socket, request));
             })?;
+        self.asked_full = Some(fullscreen);
         self.flight = Some(Flight {
             layout,
             mode,
@@ -291,9 +330,40 @@ impl Desk {
         Ok(())
     }
 
+    /// Does the view with the keyboard cover the bars, in focus mode?
+    fn covers_bars(app: &App) -> bool {
+        match app.pair.mode {
+            Mode::Focus => true,
+            Mode::Solo => app.focus_mode && app.desk_view == DeskView::Write,
+            Mode::Pair => false,
+        }
+    }
+
+    fn wants_whole_screen(&self, app: &App) -> bool {
+        !self.bars.ready() || Self::covers_bars(app)
+    }
+
+    /// Keep the bars on every screen, and say whether the views do without.
+    fn sync_bars(&mut self, primary: &WaylandState, app: &mut App) {
+        let changed = !primary
+            .presenter
+            .borrow_mut()
+            .take_output_changes()
+            .is_empty();
+        self.screens_changed |= changed;
+        self.bars.sync(
+            &primary.presenter,
+            app.pair.active_setup(),
+            &self.on,
+            app.box_over_the_desk(),
+        );
+        app.bars_apart = self.bars.ready() && self.between_bars && !Self::covers_bars(app);
+    }
+
     fn fail_to_solo(&mut self, app: &mut App) {
         let was_multi = self.close_all();
         app.pair.failed();
+        app.activate_paired_view(app.pair.view_in_front(app.desk_view));
         app.msg = layout::UNAVAILABLE.into();
         if was_multi {
             if self.flight.is_none() {
@@ -329,7 +399,7 @@ impl Desk {
                 && (focus != failed_layout.focus || next_focus == Some(focus))
                 && prev.contains(focus)
             {
-                prev.focus = focus;
+                prev.go_to(focus);
             }
             self.restore_arrangement(app, prev, self.confirmed_mode());
             return;
@@ -345,6 +415,7 @@ impl Desk {
             layout.book.clone_from(&requested.book);
         }
         self.recovery = Some((layout.clone(), mode));
+        app.pair.go_back_to(&layout);
         app.pair.saved = Some(layout);
         app.pair.mode = mode;
         app.pair.pending = true;
@@ -362,6 +433,7 @@ impl Desk {
         let Some(primary) = wayland(terminal).filter(|_| self.socket.is_some()) else {
             return;
         };
+        self.sync_bars(primary, app);
         let Some(layout) = self.tick_state(app) else {
             return;
         };
@@ -443,6 +515,15 @@ impl Desk {
                 crate::console_lock::log_desk_event(&format!("arranging the desk failed: {err}"));
             }
             let flight = self.flight.take()?;
+            // True whichever project or screens the request was for.
+            self.between_bars = result.is_ok()
+                && (self.asked_full == Some(false)
+                    || (flight.mode == Mode::Focus
+                        && flight.layout.as_ref().is_some_and(Layout::on_two_screens)));
+            if let Ok(Some(tiles)) = &result {
+                self.on.clone_from(&tiles.on);
+                app.pair.on.clone_from(&tiles.on);
+            }
             let expected_companions = flight
                 .layout
                 .as_ref()
@@ -456,6 +537,27 @@ impl Desk {
                 match result {
                     Err(_) => {
                         app.pair.clear_confirmed_rects();
+                        if flight.mode == Mode::Solo
+                            && app.pair.mode == Mode::Solo
+                            && self.asked_full == Some(false)
+                        {
+                            if !std::mem::replace(&mut self.retried_room, true)
+                                && self
+                                    .submit(
+                                        app,
+                                        flight.layout.clone(),
+                                        false,
+                                        flight.solo_rollback.clone(),
+                                    )
+                                    .is_ok()
+                            {
+                                return None;
+                            }
+                            // The view can't make room for the bars, so it draws its own.
+                            // The next request puts it over the whole screen again.
+                            self.bars.fail();
+                            flight.solo_rollback.as_ref()?;
+                        }
                         let stale_preview = flight.preview
                             && self.drag.as_ref().is_none_or(|drag| {
                                 app.pair.mode != Mode::Pair
@@ -491,6 +593,7 @@ impl Desk {
                         return None;
                     }
                     Ok(tiles) => {
+                        self.retried_room = false;
                         let observed_setup = tiles
                             .as_ref()
                             .filter(|t| !t.outputs.is_empty())
@@ -575,9 +678,15 @@ impl Desk {
                         }
                     }
                 }
+            } else if result.is_err() {
+                self.asked_full = None;
+                self.retried_room = false;
             }
         }
 
+        if self.pending_setup.is_none() && self.discovery.is_none() && self.check_outputs(app) {
+            return None;
+        }
         if self.pending_setup.is_none()
             && !app.pair.edits_waiting_for_screens.is_empty()
             && !self.poll_discovery(app)
@@ -595,6 +704,7 @@ impl Desk {
                 .is_none_or(|deadline| Instant::now() >= deadline);
         if self.socket.is_some()
             && self.pending_setup.is_none()
+            && self.discovery.is_none()
             && book_check_due
             && self.applied_placement_matches(app)
         {
@@ -627,7 +737,12 @@ impl Desk {
                     && survivor.is_some()
                     && book_check_due
                     && self.confirmed_solo.is_none();
-            if !self.companions.is_empty() || self.confirmed.is_some() || needs_verification {
+            let room_changed = self.asked_full.unwrap_or(true) != self.wants_whole_screen(app);
+            if !self.companions.is_empty()
+                || self.confirmed.is_some()
+                || needs_verification
+                || room_changed
+            {
                 self.close_all();
                 if self.submit(app, survivor, false, rollback.clone()).is_err() {
                     if let Some((layout, mode)) = rollback {
@@ -692,6 +807,46 @@ impl Desk {
         self.discovery.is_some()
     }
 
+    fn check_outputs(&mut self, app: &mut App) -> bool {
+        let failures = if std::mem::take(&mut self.screens_changed) {
+            0
+        } else if let Some((project, failures, retry_at)) = &self.output_retry {
+            if project != &app.project.root {
+                self.output_retry = None;
+                return false;
+            }
+            if Instant::now() < *retry_at {
+                return false;
+            }
+            *failures
+        } else {
+            return false;
+        };
+        self.output_retry = None;
+        if self.start_discovery(app, DiscoveryPurpose::Outputs(failures)) {
+            return true;
+        }
+        self.output_check_failed(app, failures);
+        false
+    }
+
+    fn output_check_failed(&mut self, app: &mut App, failures: u8) {
+        app.msg = OUTPUT_CHECK_FAILED.into();
+        let failures = failures + 1;
+        if failures < PendingSetup::MAX_ATTEMPTS {
+            self.output_retry = Some((
+                app.project.root.clone(),
+                failures,
+                screen_retry_at(failures),
+            ));
+        }
+    }
+
+    fn found_on(&mut self, app: &mut App, on: &str, setup: &str) {
+        app.pair.found_on(on, setup);
+        self.on.clone_from(&app.pair.on);
+    }
+
     fn poll_discovery(&mut self, app: &mut App) -> bool {
         if let Some(discovery) = self.discovery.take() {
             let Some(result) = discovery.poll() else {
@@ -703,10 +858,16 @@ impl Desk {
                     || !app.pair.edits_waiting_for_screens.is_empty()
                     || !app.pair.project_is(&app.project.root))
             {
-                if let Ok(setup) = result {
+                if let Ok(Found { setup, on }) = result {
+                    self.found_on(app, &on, &setup);
                     let same_setup = app.pair.project_setup_is(&app.project.root, &setup);
                     match self.load_project(app, setup) {
                         Ok(true) => {
+                            if matches!(discovery.purpose, DiscoveryPurpose::Outputs(_))
+                                && app.msg == OUTPUT_CHECK_FAILED
+                            {
+                                app.msg.clear();
+                            }
                             if same_setup
                                 && discovery.purpose == DiscoveryPurpose::Book
                                 && self.applied_placement_matches(app)
@@ -734,6 +895,8 @@ impl Desk {
                     } else if discovery.purpose == DiscoveryPurpose::Edit {
                         app.pair.edits_waiting_for_screens.clear();
                         app.msg = "Could not check the connected screens. Try again.".into();
+                    } else if let DiscoveryPurpose::Outputs(failures) = discovery.purpose {
+                        self.output_check_failed(app, failures);
                     }
                 }
             }
@@ -768,14 +931,15 @@ impl Desk {
         if std::thread::Builder::new()
             .name("desk-sway-outputs".into())
             .spawn(move || {
-                let setup = sway::outputs(&socket).and_then(|outputs| {
+                let found = sway::outputs(&socket).and_then(|(outputs, on)| {
                     if outputs.is_empty() {
                         Err(io::Error::other("sway reported no screens"))
                     } else {
-                        Ok(layout::format_setup_key(&outputs))
+                        let setup = layout::format_setup_key(&outputs);
+                        Ok(Found { setup, on })
                     }
                 });
-                let _ = send.send(setup);
+                let _ = send.send(found);
             })
             .is_ok()
         {
@@ -825,7 +989,10 @@ impl Desk {
             };
             self.discovery = None;
             match result {
-                Ok(setup) => self.finish_setup_restore(app, setup),
+                Ok(Found { setup, on }) => {
+                    self.found_on(app, &on, &setup);
+                    self.finish_setup_restore(app, setup);
+                }
                 Err(_) => return self.retry_setup_restore(app),
             }
             return true;
@@ -872,8 +1039,7 @@ impl Desk {
                 "Could not check the connected screens. Open or close a view to try again.".into();
             true
         } else {
-            pending.retry_at =
-                Some(Instant::now() + Duration::from_millis(250 * u64::from(pending.failures)));
+            pending.retry_at = Some(screen_retry_at(pending.failures));
             false
         }
     }
@@ -919,7 +1085,7 @@ impl Desk {
                 [flight.layout.as_ref(), app.pair.saved.as_ref()]
                     .into_iter()
                     .flatten()
-                    .any(|request| request.root != previous.root)
+                    .any(|request| request.trees() != previous.trees())
             });
         if !discarded_edit {
             return self.load_project(app, setup);
@@ -961,13 +1127,14 @@ impl Desk {
             app.save_paired_epub_place()?;
         }
         app.pair.use_project(&app.project.root, setup);
+        self.retried_room = false;
         let was_multi = self.close_all();
         if let Some(layout) = app.pair.saved.clone() {
             restore_saved_layout(app, &layout);
         } else if switching_setup {
             app.restore_paired_epub(None);
         }
-        if was_multi && app.pair.mode == Mode::Solo {
+        if (was_multi || switching_setup) && app.pair.mode == Mode::Solo {
             app.pair.pending = true;
         }
         Ok(true)
@@ -983,6 +1150,11 @@ impl Desk {
     }
 
     pub fn draw(&mut self, primary: &mut Terminal, app: &mut App) -> Option<io::Result<()>> {
+        self.bars.draw(
+            app,
+            !Self::covers_bars(app),
+            self.between_bars && self.full.is_some(),
+        );
         if self.companions.is_empty() {
             return None;
         }
@@ -1012,6 +1184,23 @@ impl Desk {
             None
         };
         if let Some(slot) = self.full.filter(|&slot| slot < views.len()) {
+            let popup_on_other_screen = app.bars_apart;
+            // The views on another screen are still between their bars.
+            app.bars_apart = self.bars.ready() && self.between_bars;
+            for (other, &view) in views.iter().enumerate() {
+                if other == slot || !apart(&layout, &views, self.full, view) {
+                    continue;
+                }
+                let drawn = match other.checked_sub(1) {
+                    None => draw_view(primary, app, (view, None), true, false),
+                    Some(at) => draw_view(&mut self.companions[at], app, (view, None), true, false),
+                };
+                if drawn.is_err() {
+                    self.fail_to_solo(app);
+                    return None;
+                }
+            }
+            app.bars_apart = popup_on_other_screen;
             if slot == 0 {
                 return Some(draw_view(primary, app, (views[0], None), false, true));
             }
@@ -1109,7 +1298,18 @@ impl Desk {
             };
             return Some(event);
         };
+        if let Some(passed_on) = self.bars.input(app, &event) {
+            return passed_on;
+        }
         let slot = self.slot_for_window(primary, event.window())?;
+        if app.bars_apart
+            && app.overlay.is_menu()
+            && matches!(event, WindowEvent::PointerButton { pressed: true, .. })
+        {
+            // A click away from a menu closes it, and does nothing else.
+            app.close_menu();
+            return None;
+        }
         let is_primary = slot == 0;
         if matches!(event, WindowEvent::CloseRequested { .. }) && !is_primary {
             self.close_slot(app, slot, event.window());
@@ -1160,14 +1360,14 @@ impl Desk {
             }
             return None;
         }
-        if self.full.is_some_and(|wide| wide != slot) {
+        if self.full.is_some_and(|wide| wide != slot) && !apart(&layout, &views, self.full, view) {
             return None;
         }
         if !requested_view(app, view) {
             return None;
         }
         let modal = app.pair_modal();
-        if modal
+        if app.box_in_view()
             && crate::ui::narrow_desk_tile(app.screen.0, app.screen.1)
             && let Some(input @ (Event::Key(_) | Event::Mouse(_) | Event::Paste(_))) =
                 wros_wayland::to_crossterm_event(&event)
@@ -1366,7 +1566,7 @@ impl Desk {
 }
 
 pub(crate) fn restore_saved_layout(app: &mut App, layout: &Layout) {
-    for view in layout.views() {
+    for view in layout.all_views() {
         if let Err(error) = app.prepare_paired_view(view) {
             app.pair.failed();
             app.msg = format!("{} {error}", layout::UNAVAILABLE);
@@ -1376,7 +1576,7 @@ pub(crate) fn restore_saved_layout(app: &mut App, layout: &Layout) {
     let book = layout
         .book
         .as_deref()
-        .filter(|_| layout.contains(DeskView::Read));
+        .filter(|_| layout.holds(DeskView::Read));
     app.restore_paired_epub(book);
     if !layout.is_multi() {
         app.activate_paired_view(layout.focus);
@@ -1452,6 +1652,7 @@ fn notice_input(app: &App, modal: bool, event: Event) -> Option<Event> {
             _ => None,
         };
         expand
+            || app.bars_apart && key.code == KeyCode::Esc
             || alias.is_none() && layout::Command::from_key(key).is_some()
             || key.modifiers == KeyModifiers::SUPER && matches!(key.code, KeyCode::Char('1'..='4'))
     };
@@ -1460,10 +1661,16 @@ fn notice_input(app: &App, modal: bool, event: Event) -> Option<Event> {
 
 fn same_placement(left: Option<&Layout>, right: Option<&Layout>) -> bool {
     match (left, right) {
-        (Some(left), Some(right)) => left.root == right.root && left.focus == right.focus,
+        (Some(left), Some(right)) => left.trees() == right.trees() && left.focus == right.focus,
         (None, None) => true,
         _ => false,
     }
+}
+
+/// In focus mode, is this view on another screen than the one that fills its own?
+fn apart(layout: &Layout, views: &[DeskView], full: Option<usize>, view: DeskView) -> bool {
+    let wide = full.and_then(|slot| views.get(slot));
+    wide.is_some_and(|&wide| layout.screen_of(wide) != layout.screen_of(view))
 }
 
 fn requested_view(app: &App, view: DeskView) -> bool {
@@ -1512,7 +1719,7 @@ fn activate_view_from_input(app: &mut App, view: DeskView, event: &WindowEvent) 
     app.pair.cancel_openings_on_view_change(app.desk_view, view);
     app.activate_paired_view(view);
     if let Some(layout) = &mut app.pair.saved {
-        layout.focus = view;
+        layout.go_to(view);
         app.pair.pending = true;
     }
     true
@@ -1531,7 +1738,7 @@ fn draw_view(
     let caret = app.caret;
     let modal = (view != active).then(|| std::mem::replace(&mut app.overlay, Overlay::None));
     app.desk_view = view;
-    app.focus_mode = view == DeskView::Write && fullscreen;
+    app.focus_mode = view.writes() && fullscreen;
     let layer = frame_pictures(terminal);
     let result = terminal.draw(|frame| {
         let mut images = layer.as_ref().map(|layer| layer.borrow_mut());
@@ -1595,6 +1802,7 @@ mod tests {
             focus: 0,
             total: sway::Rect::default(),
             outputs: vec![("HDMI-1".into(), 1920, 1080)],
+            on: "HDMI-1".into(),
         })))
         .unwrap();
         let mut desk = Desk {
@@ -1881,6 +2089,7 @@ mod tests {
                 focus: 0,
                 total: sway::Rect::default(),
                 outputs: vec![("HDMI-1".into(), 1920, 1080)],
+                on: "HDMI-1".into(),
             })))
             .unwrap();
         }
@@ -1936,7 +2145,13 @@ mod tests {
         let sock = base.path().join("sway-tiled.sock");
         let commands = Arc::new(Mutex::new(Vec::new()));
         let server = spawn_sway_stuck_in_tiled_mode(&sock, commands.clone());
-        let result = sway::arrange(&sock, Arrange::Solo);
+        let result = sway::arrange(
+            &sock,
+            Arrange::Solo {
+                fullscreen: true,
+                screen: None,
+            },
+        );
         server.join().unwrap();
         assert_eq!(*commands.lock().unwrap(), ["[con_id=10] fullscreen enable"]);
         assert!(
@@ -2285,6 +2500,7 @@ mod tests {
             root: Node::leaf(DeskView::Read),
             focus: DeskView::Read,
             book: Some("a".repeat(64)),
+            screens: Default::default(),
         };
         app.pair.saved = Some(read);
         app.activate_paired_view(DeskView::Read);
@@ -2337,13 +2553,234 @@ mod tests {
     }
 
     fn feed_book_discovery(desk: &mut Desk, app: &App, setup: &str) {
+        feed_discovery(desk, app, DiscoveryPurpose::Book, setup, "");
+    }
+
+    #[test]
+    fn r4_box_hotplug_during_an_arrangement_waits_for_discovery() {
+        let (_dir, mut app) = paired_app();
+        let old = "eDP-1:1280x800";
+        app.pair.use_project(&app.project.root, old.into());
+        let (reply, result) = mpsc::sync_channel(1);
+        reply.send(Ok(None)).unwrap();
+        let mut desk = Desk {
+            flight: Some(Flight {
+                layout: None,
+                mode: Mode::Solo,
+                preview: false,
+                project: app.project.root.clone(),
+                setup: old.into(),
+                solo_rollback: None,
+                result,
+            }),
+            screens_changed: true,
+            ..Desk::default()
+        };
+        feed_discovery(&mut desk, &app, DiscoveryPurpose::Project, old, "eDP-1");
+        desk.tick_state(&mut app);
+        assert!(
+            desk.screens_changed,
+            "the older discovery cannot consume the new event"
+        );
+    }
+
+    fn feed_discovery(
+        desk: &mut Desk,
+        app: &App,
+        purpose: DiscoveryPurpose,
+        setup: &str,
+        on: &str,
+    ) {
         let (send, result) = mpsc::sync_channel(1);
-        send.send(Ok(setup.into())).unwrap();
+        let (setup, on) = (setup.into(), on.into());
+        send.send(Ok(Found { setup, on })).unwrap();
         desk.discovery = Some(Discovery {
             project: app.project.root.clone(),
-            purpose: DiscoveryPurpose::Book,
+            purpose,
             result,
         });
+    }
+
+    fn r5_solo_app() -> (tempfile::TempDir, App) {
+        let (dir, mut app) = paired_app();
+        app.pair.use_project(&app.project.root, TWO_SCREENS.into());
+        assert_eq!(app.pair.mode, Mode::Solo);
+        assert!(!app.pair.pending);
+        (dir, app)
+    }
+
+    fn fail_solo_room_request(desk: &mut Desk, app: &App, project: PathBuf) {
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Err(io::Error::other("lost the reply"))).unwrap();
+        desk.asked_full = Some(false);
+        desk.flight = Some(Flight {
+            layout: None,
+            mode: Mode::Solo,
+            preview: false,
+            project,
+            setup: app.pair.setup_key.clone(),
+            solo_rollback: None,
+            result,
+        });
+    }
+
+    #[test]
+    fn r5_a_late_room_failure_does_not_count_as_the_new_desks_request() {
+        let (dir, mut app) = r5_solo_app();
+        let mut desk = Desk::default();
+        fail_solo_room_request(&mut desk, &app, dir.path().join("previous"));
+        desk.tick_state(&mut app);
+        assert!(desk.asked_full.is_none());
+    }
+
+    #[test]
+    fn r5_a_solo_room_request_has_a_second_chance() {
+        let (dir, mut app) = r5_solo_app();
+        let mut desk = Desk {
+            socket: Some(dir.path().join("unused-sway.sock")),
+            ..Desk::default()
+        };
+        fail_solo_room_request(&mut desk, &app, app.project.root.clone());
+        desk.tick_state(&mut app);
+        let retry = desk.flight.take().expect("the room is requested again");
+        assert_eq!(retry.project, app.project.root);
+
+        fail_solo_room_request(&mut desk, &app, app.project.root.clone());
+        desk.tick_state(&mut app);
+        assert!(desk.flight.is_none(), "the retry is bounded");
+    }
+
+    #[test]
+    fn r5_a_failed_hotplug_check_reports_the_error() {
+        let (dir, mut app) = r5_solo_app();
+        let mut desk = Desk {
+            socket: Some(dir.path().join("unused-sway.sock")),
+            screens_changed: true,
+            ..Desk::default()
+        };
+        desk.tick_state(&mut app);
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Err(io::Error::other("lost the reply"))).unwrap();
+        desk.discovery.as_mut().unwrap().result = result;
+        assert!(desk.poll_discovery(&mut app));
+        assert!(app.msg.contains("Could not check the connected screens"));
+        assert_eq!(app.pair.setup_key, TWO_SCREENS);
+    }
+
+    #[test]
+    fn r5_unplugging_the_keyboard_screen_in_solo_refocuses_the_view() {
+        let (dir, mut app) = r5_solo_app();
+        app.pair.on = "HDMI-A-1".into();
+        let mut desk = Desk {
+            socket: Some(dir.path().join("unused-sway.sock")),
+            on: app.pair.on.clone(),
+            asked_full: Some(true),
+            ..Desk::default()
+        };
+        feed_discovery(
+            &mut desk,
+            &app,
+            DiscoveryPurpose::Project,
+            "eDP-1:1280x800",
+            "eDP-1",
+        );
+        desk.tick_state(&mut app);
+        assert_eq!(desk.on, "eDP-1");
+        assert_eq!(app.pair.on, "eDP-1");
+        assert_eq!(desk.flight.as_ref().expect("refocus solo").mode, Mode::Solo);
+    }
+
+    const TWO_SCREENS: &str = "HDMI-A-1:1920x1080+eDP-1:1280x800";
+
+    /// Pressed right after signing in, before sway has said which screens there are.
+    #[test]
+    fn a_view_sent_to_the_next_screen_waits_until_the_screens_are_known() {
+        let (_dir, mut app) = paired_app();
+        app.pair.saved = None;
+        app.pair.mode = Mode::Solo;
+        app.pair.check_screens_before_edit = true;
+        assert!(app.pair.setup_key.is_empty() && app.pair.on.is_empty());
+        app.pair_command(layout::Command::ToScreen);
+        assert_eq!(app.pair.edits_waiting_for_screens.len(), 1, "{}", app.msg);
+
+        let mut desk = Desk::default();
+        feed_discovery(
+            &mut desk,
+            &app,
+            DiscoveryPurpose::Project,
+            TWO_SCREENS,
+            "HDMI-A-1",
+        );
+        assert!(desk.poll_discovery(&mut app));
+        let layout = app.pair.saved.as_ref().expect("it went somewhere");
+        assert_eq!(layout.screen_of(DeskView::Write), Some("eDP-1"));
+        assert!(app.pair.pending);
+        assert!(app.msg.is_empty(), "{}", app.msg);
+    }
+
+    /// An answer that is older than the last arrangement doesn't take its place.
+    #[test]
+    fn an_arrangement_knows_the_screen_better_than_an_earlier_look() {
+        let (_dir, mut app) = paired_app();
+        app.pair.use_project(&app.project.root, TWO_SCREENS.into());
+        app.pair.on = "eDP-1".into();
+        let mut desk = Desk::default();
+        let purpose = DiscoveryPurpose::Project;
+        feed_discovery(&mut desk, &app, purpose, TWO_SCREENS, "HDMI-A-1");
+        assert!(desk.poll_discovery(&mut app));
+        assert_eq!(app.pair.on, "eDP-1");
+        // Unless that screen is gone.
+        feed_discovery(&mut desk, &app, purpose, "DP-2:1920x1080", "DP-2");
+        assert!(desk.poll_discovery(&mut app));
+        assert_eq!(app.pair.on, "DP-2");
+    }
+
+    #[test]
+    fn box_focus_leaves_the_other_screen_between_bars() {
+        let (_dir, mut app) = paired_app();
+        app.pair.setup_key = TWO_SCREENS.into();
+        app.pair.on = "eDP-1".into();
+        app.pair.command(layout::Command::ToScreen, DeskView::Read);
+        assert!(app.pair.saved.as_ref().unwrap().on_two_screens());
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Ok(None)).unwrap();
+        let mut desk = Desk {
+            asked_full: Some(true),
+            flight: Some(Flight {
+                layout: app.pair.saved.clone(),
+                mode: Mode::Focus,
+                preview: false,
+                project: app.project.root.clone(),
+                setup: TWO_SCREENS.into(),
+                solo_rollback: None,
+                result,
+            }),
+            ..Desk::default()
+        };
+        desk.tick_state(&mut app);
+        assert!(desk.between_bars);
+    }
+
+    #[test]
+    fn a_click_on_the_other_screen_keeps_an_arrangement_that_can_be_loaded() {
+        let (_dir, mut app) = paired_app();
+        app.pair.setup_key = TWO_SCREENS.into();
+        app.pair.on = "eDP-1".into();
+        app.pair.command(layout::Command::ToScreen, DeskView::Read);
+        let before = app.pair.saved.clone().unwrap();
+        assert!(before.on_two_screens() && before.valid());
+        app.desk_view = DeskView::Read;
+        let click = WindowEvent::PointerButton {
+            window: companion_window(),
+            cell: CellPos { column: 1, row: 1 },
+            button: PointerButton::Left,
+            pressed: true,
+        };
+        assert!(activate_view_from_input(&mut app, DeskView::Write, &click));
+        let after = app.pair.saved.as_ref().unwrap();
+        assert_eq!(after.focus, DeskView::Write);
+        assert_eq!(after.trees(), before.trees(), "nothing moved");
+        assert!(after.valid());
     }
 
     #[test]
@@ -2450,6 +2887,7 @@ mod tests {
             root: Node::leaf(DeskView::Study),
             focus: DeskView::Study,
             book: None,
+            screens: Default::default(),
         };
         restore_saved_layout(&mut app, &study);
         assert!(app.msg.contains(layout::UNAVAILABLE));
@@ -2564,13 +3002,13 @@ mod tests {
         assert_eq!(app.desk_view, DeskView::Study);
         let mut desk = desk_with_confirmed(Layout::pair(DeskView::Write, DeskView::Read));
         desk.close_all();
-        let (send, result) = mpsc::sync_channel(1);
-        send.send(Ok("HDMI-1:1920x1080".into())).unwrap();
-        desk.discovery = Some(Discovery {
-            project: app.project.root.clone(),
-            purpose: DiscoveryPurpose::Edit,
-            result,
-        });
+        feed_discovery(
+            &mut desk,
+            &app,
+            DiscoveryPurpose::Edit,
+            "HDMI-1:1920x1080",
+            "HDMI-1",
+        );
         desk.tick_state(&mut app);
         assert_eq!(app.desk_view, DeskView::Study);
         assert_eq!(app.pair.mode, Mode::Solo);
@@ -2836,6 +3274,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(app.pair.setup_key, "eDP-1:1280x800");
+        assert_eq!(app.pair.on, "eDP-1");
         server.join().unwrap();
     }
 

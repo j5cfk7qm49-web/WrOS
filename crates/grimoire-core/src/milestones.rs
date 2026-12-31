@@ -394,7 +394,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("grimoire-variant-64mib-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
 
         let mut store = VariantStore::load(&root).unwrap();
         let body = "a".repeat(20_000);

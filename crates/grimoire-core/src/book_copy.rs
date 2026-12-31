@@ -25,6 +25,80 @@ pub struct MergeReport {
     pub kept_local: Vec<PathBuf>,
 }
 
+/// Keep a folder under the project open while reading it. Descend from
+/// each checked descriptor so swapping a parent cannot redirect the read.
+pub fn project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, PathBuf)> {
+    open_project_folder(root, relative, false)
+}
+
+/// Make missing folders from their open parents, then hold the final folder.
+pub fn create_project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, PathBuf)> {
+    open_project_folder(root, relative, true)
+}
+
+fn open_project_folder(
+    root: &Path,
+    relative: &Path,
+    create: bool,
+) -> io::Result<(fs::File, PathBuf)> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let open = |path: &Path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)
+        };
+        let mut dir = open(root)?;
+        let pinned = |f: &fs::File| PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()));
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            let child = pinned(&dir).join(name);
+            dir = match open(&child) {
+                Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                    match fs::create_dir(&child) {
+                        Ok(()) => crate::atomic::sync_parent(&child),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e),
+                    }
+                    open(&child)?
+                }
+                result => result?,
+            };
+        }
+        let path = pinned(&dir);
+        Ok((dir, path))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = root.join(relative);
+        if create {
+            fs::create_dir_all(&path)?;
+        }
+        Ok((fs::File::open(&path)?, path))
+    }
+}
+
+/// Open or create a project lock without following an existing link.
+pub fn open_project_lock(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 /// Copy into a hidden sibling, check every file, then publish the finished book.
 pub fn copy_book(
     source: &Path,
@@ -33,6 +107,32 @@ pub fn copy_book(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
     copy_book_inner(source, dest, false, cancel, progress)
+}
+
+/// Remember the conversion source, including attachments outside the book file.
+pub struct ConversionFiles(Vec<Entry>);
+
+impl ConversionFiles {
+    pub fn read(root: &Path, stop: &AtomicBool) -> Result<Self> {
+        let mut files = collect(root, false, true, stop)?;
+        files.retain(|entry| !entry.directory);
+        Ok(Self(files))
+    }
+
+    /// Building the new project can take time after the initial copy was checked.
+    pub fn check(&self, old: &Path, new: &Path, stop: &AtomicBool) -> Result<()> {
+        ensure!(
+            self.0 == Self::read(old, stop)?.0,
+            "project files changed while copying"
+        );
+        for entry in &self.0 {
+            let path = &entry.path;
+            if path != Path::new(".grimoire/project-id") && path != Path::new(".grimoire/book-id") {
+                verify_file(&old.join(path), &new.join(path), stop)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Copy a book without inheriting the source's `.grimoire/sync.json` identity.
@@ -454,14 +554,12 @@ fn verify_entries(
     Ok(())
 }
 
-fn open_regular(path: &Path) -> Result<fs::File> {
-    ensure!(
-        fs::symlink_metadata(path)
-            .with_context(|| format!("reading {}", path.display()))?
-            .is_file(),
-        "not a regular file: {}",
-        path.display()
-    );
+pub fn open_regular(path: &Path) -> Result<fs::File> {
+    let reading = || format!("reading {}", path.display());
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    if !fs::symlink_metadata(path).with_context(reading)?.is_file() {
+        return Err(not_regular()).with_context(reading);
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -469,16 +567,10 @@ fn open_regular(path: &Path) -> Result<fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
-        .open(path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    ensure!(
-        file.metadata()
-            .with_context(|| format!("reading {}", path.display()))?
-            .is_file(),
-        "not a regular file: {}",
-        path.display()
-    );
+    let file = options.open(path).with_context(reading)?;
+    if !file.metadata().with_context(reading)?.is_file() {
+        return Err(not_regular()).with_context(reading);
+    }
     Ok(file)
 }
 

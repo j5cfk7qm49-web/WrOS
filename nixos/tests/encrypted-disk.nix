@@ -192,13 +192,16 @@ rec {
             time.sleep(0.4)
         raise Exception(f"could not select {pattern!r}; highlighted {highlighted(machine)!r}")
 
+    # What a writer's session opens on: the welcome page the first time, then the project.
+    WELCOME = r"A quiet place to write\."
+    FIRST_SCREEN = WELCOME + "|GRIMOIRE"
+
     def to_editor(machine) -> None:
-        # rc13 (os/tests/rc_vm_phases.py grim_editor): the session may open on the dashboard,
-        # where Ctrl-K is not Find anything. Esc closes the dashboard; in the editor Esc would
-        # open the menu bar instead, so it is pressed only when the dashboard is showing.
-        lines = screen(machine).splitlines()
-        if lines and "Resume writing" in chr(10).join(lines) and "GRIMOIRE" not in lines[0]:
-            machine.send_key("esc")
+        # The very first start opens on the welcome page (src/app/overlays/welcome.rs), which
+        # covers the whole desk. "Start writing" is picked there, so Enter goes to the editor.
+        machine.wait_until_tty_matches("1", FIRST_SCREEN)
+        if re.search(WELCOME, screen(machine)):
+            machine.send_key("ret")
         machine.wait_until_tty_matches("1", "GRIMOIRE")
 
     def restart(machine) -> None:

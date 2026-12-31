@@ -25,11 +25,45 @@ pub enum MarkKind {
 }
 
 /// Byte ranges of every note in `text`, fences included. A note may cross
-/// lines; one left open ends with its line.
+/// lines; one left open ends with its line. In a block of source the signs are
+/// the source's own, as they are on the page.
 pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
+    note_ranges_with(text, false)
+}
+
+fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
+    if !text.contains("%%") {
+        return Vec::new();
+    }
+    let code = (!voice_v1 && text.contains('`'))
+        .then(|| {
+            use pulldown_cmark::{Event, Options, Parser};
+            Parser::new_ext(text, Options::ENABLE_FOOTNOTES)
+                .into_offset_iter()
+                .filter_map(|(event, range)| matches!(event, Event::Code(_)).then_some(range))
+        })
+        .into_iter()
+        .flatten();
+    let mut code = code.peekable();
     let mut out = Vec::new();
     let mut from = 0;
+    let mut endless = Vec::new();
     while let Some(a) = text[from..].find("%%").map(|i| from + i) {
+        if !voice_v1 && let Some(end) = source_end(text, from, a, &mut endless) {
+            from = end;
+            continue;
+        }
+        while code
+            .peek()
+            .is_some_and(|range| range.end <= a || range.start < from)
+        {
+            code.next();
+        }
+        if let Some(span) = code.peek().filter(|span| span.contains(&a)) {
+            from = span.end;
+            continue;
+        }
+        // Backticks within a private note do not change where the note ends.
         match text[a + 2..].find("%%").map(|i| a + 2 + i) {
             Some(b) => {
                 out.push((a, b + 2));
@@ -48,6 +82,37 @@ pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+/// The end of the first block of source that begins between `from` and `to`, by
+/// the rule of [`crate::clean::fence_end`]. `endless` has the lengths of fences
+/// that are known to have no end further on.
+fn source_end(text: &str, from: usize, to: usize, endless: &mut Vec<usize>) -> Option<usize> {
+    if !text[from..to].contains("```") {
+        return None;
+    }
+    let mut at = from;
+    if from > 0 && !text[..from].ends_with('\n') {
+        at += text[from..].find('\n')? + 1;
+    }
+    while at < to {
+        let line = text[at..].split('\n').next().unwrap_or_default();
+        let next = at + line.len() + 1;
+        let ticks = line.bytes().take_while(|&b| b == b'`').count();
+        if ticks >= 3 && !line[ticks..].contains('`') && !endless.contains(&ticks) {
+            let mut end = next;
+            for later in text.get(next..).unwrap_or_default().split('\n') {
+                end += later.len();
+                if later == &line[..ticks] {
+                    return Some(end);
+                }
+                end += 1;
+            }
+            endless.push(ticks);
+        }
+        at = next;
+    }
+    None
+}
+
 /// Is this whitespace-separated token a TK, allowing the punctuation around
 /// it (`TK.`, `(TK)`, `TKTK,`)?
 pub fn is_tk_token(token: &str) -> bool {
@@ -64,7 +129,10 @@ pub fn tk_ranges(text: &str) -> Vec<(usize, usize)> {
     if !text.contains("TK") {
         return Vec::new();
     }
-    let notes = note_ranges(text);
+    tk_ranges_outside(text, &note_ranges(text))
+}
+
+fn tk_ranges_outside(text: &str, notes: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let in_note = |i: usize| notes.iter().any(|&(a, b)| i >= a && i < b);
     let mut out = Vec::new();
     let bytes = text.as_bytes();
@@ -92,14 +160,21 @@ pub fn tk_ranges(text: &str) -> Vec<(usize, usize)> {
 
 /// Every note and TK in `text`, in order, as byte ranges.
 pub fn ranges(text: &str) -> Vec<(usize, usize, MarkKind)> {
-    let mut out: Vec<(usize, usize, MarkKind)> = note_ranges(text)
+    ranges_with(text, false)
+}
+
+/// Keep the original projection for profiles saved as writingdeck-native-1.
+pub(crate) fn voice_v1_ranges(text: &str) -> Vec<(usize, usize, MarkKind)> {
+    ranges_with(text, true)
+}
+
+fn ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize, MarkKind)> {
+    let notes = note_ranges_with(text, voice_v1);
+    let tks = tk_ranges_outside(text, &notes);
+    let mut out: Vec<(usize, usize, MarkKind)> = notes
         .into_iter()
         .map(|(a, b)| (a, b, MarkKind::Note))
-        .chain(
-            tk_ranges(text)
-                .into_iter()
-                .map(|(a, b)| (a, b, MarkKind::Tk)),
-        )
+        .chain(tks.into_iter().map(|(a, b)| (a, b, MarkKind::Tk)))
         .collect();
     out.sort_by_key(|r| r.0);
     out
@@ -114,12 +189,17 @@ fn may_have_marks(text: &str) -> bool {
 /// Words, not counting notes or TKs.
 pub fn count_words(text: &str) -> usize {
     if !may_have_marks(text) {
-        return text.split_whitespace().count();
+        return text.split_whitespace().filter(|t| !is_sign(t)).count();
     }
     strip_notes(text)
         .split_whitespace()
-        .filter(|t| !is_tk_token(t))
+        .filter(|t| !is_sign(t) && !is_tk_token(t))
         .count()
+}
+
+/// The dot of a list, or what sets a paragraph in the middle or on the right.
+fn is_sign(token: &str) -> bool {
+    token.starts_with(['•', '{']) && matches!(token, "•" | "{.center}" | "{.right}")
 }
 
 /// `text` with the notes taken out. A line that held nothing but a note goes
@@ -130,7 +210,8 @@ pub fn strip_notes(text: &str) -> Cow<'_, str> {
 }
 
 /// Also report the source piece directly before each removed note and the
-/// piece's end in the output, after trimming and dropping private lines.
+/// piece's end in the output, after trimming and dropping private lines. A
+/// piece that lost the spaces at its end isn't reported.
 pub(crate) fn strip_notes_with_seams(
     text: &str,
     mut seam: impl FnMut(Range<usize>, Range<usize>, usize),
@@ -155,7 +236,7 @@ pub(crate) fn strip_notes_with_seams(
         while let Some(&(a, b)) = notes.peek().filter(|&&(a, _)| a < end) {
             touched = true;
             if a > pos {
-                let skipped = join(&mut out, &text[pos..a]);
+                let skipped = join(&mut out, &text[pos..a], &mut seams);
                 seams.push((pos + skipped..a, a..b, out.len()));
             }
             pos = b.min(end);
@@ -165,7 +246,7 @@ pub(crate) fn strip_notes_with_seams(
             notes.next();
         }
         let kept = if touched {
-            join(&mut out, &text[pos..end]);
+            join(&mut out, &text[pos..end], &mut seams);
             out.trim_end()
         } else {
             line
@@ -193,15 +274,33 @@ pub(crate) fn strip_notes_with_seams(
     Cow::Owned(public)
 }
 
-/// Append `piece` after a removed note, keeping a single space at the seam.
-fn join(out: &mut String, piece: &str) -> usize {
+/// The piece before a removed note, the note, and where the piece ends.
+type Seam = (Range<usize>, Range<usize>, usize);
+
+/// Append `piece` after a removed note, keeping a single space at the seam,
+/// and none where the piece goes on with the end of a sentence. Gives back
+/// how much of the piece was left off its front, and forgets the seams whose
+/// words were cut short.
+fn join(out: &mut String, piece: &str, seams: &mut Vec<Seam>) -> usize {
     let kept = if out.ends_with(' ') {
         piece.trim_start_matches(' ')
     } else {
         piece
     };
+    if kept.len() == piece.len() && goes_on(piece) && !out.trim_end_matches(' ').is_empty() {
+        out.truncate(out.trim_end_matches(' ').len());
+        while seams.pop_if(|(_, _, end)| *end > out.len()).is_some() {}
+    }
     out.push_str(kept);
     piece.len() - kept.len()
+}
+
+/// Does `piece` begin with a sign that ends the words before it? One right
+/// before a letter belongs to the next word: “’twas”, “.45”.
+fn goes_on(piece: &str) -> bool {
+    let sign = |c: char| !c.is_alphanumeric() && !c.is_whitespace();
+    piece.starts_with(|c| ",.;:!?…)]}’”»\"'".contains(c))
+        && !(piece.trim_start_matches(sign)).starts_with(char::is_alphanumeric)
 }
 
 /// Lines back into text; `None` is a line that held only a note, dropped with
@@ -418,10 +517,60 @@ mod tests {
     }
 
     #[test]
+    fn the_signs_in_a_block_of_source_hide_nothing() {
+        let source = "```\n50 %% 7\n```";
+        let t = format!("One two.\n\n{source}\n\nThree %% private %% four.");
+        let out = format!("One two.\n\n{source}\n\nThree four.");
+        assert_eq!(strip(&t), out);
+        let t = format!("One two.\n\n{source}\n\nFour five six.");
+        assert_eq!(strip(&t), t);
+        // A note with such a block in it hides all of it.
+        let t = "One.\n\n%%\n```\nx\n```\n%%\n\nTwo.";
+        assert_eq!(strip(t), "One.\n\nTwo.");
+        // Without an end it's no block, as on the page.
+        assert_eq!(strip("```\nOne %% private %% two."), "```\nOne two.");
+    }
+
+    #[test]
     fn a_stray_opening_only_hides_its_own_line() {
         let t = "Kept words %% forgot to close\nNext line counts.";
         assert_eq!(count_words(t), 5);
         assert_eq!(strip(t), "Kept words\nNext line counts.");
+    }
+
+    #[test]
+    fn a_note_before_a_comma_leaves_no_gap() {
+        for (with, without) in [
+            (
+                "It was dark %% how? %%, and cold.",
+                "It was dark, and cold.",
+            ),
+            ("It was dark %% how? %%.", "It was dark."),
+            (
+                "“Is it dark %% how? %%?” she said.",
+                "“Is it dark?” she said.",
+            ),
+            (
+                "(It was dark %% how? %%) She left.",
+                "(It was dark) She left.",
+            ),
+            ("It was %% how? %%... dark.", "It was... dark."),
+            // These belong to the word that comes next.
+            (
+                "She had a %% check %%.45 with her.",
+                "She had a .45 with her.",
+            ),
+            ("Then %% check %%’twas dark.", "Then ’twas dark."),
+            ("He said %% check %%\"Go.\"", "He said \"Go.\""),
+            ("It was dark %% how? %%— or not.", "It was dark — or not."),
+            // And here the writer has a space before the sign.
+            (
+                "Il fait noir %% ? %% ; elle part.",
+                "Il fait noir ; elle part.",
+            ),
+        ] {
+            assert_eq!(strip_notes(with), without);
+        }
     }
 
     #[test]

@@ -446,10 +446,16 @@ impl ChapterLayout {
 
 fn needs_blank_line_between(prev: &Block, next: &Block) -> bool {
     // Keep consecutive items of a list compact; separate all other blocks with a blank row.
-    !matches!(
-        (&prev.kind, &next.kind),
-        (BlockKind::ListItem { .. }, BlockKind::ListItem { .. })
-    )
+    let item = |block: &Block| {
+        matches!(
+            block.kind,
+            BlockKind::ListItem {
+                continued: false,
+                ..
+            }
+        )
+    };
+    !(item(prev) && item(next))
 }
 
 /// A width-specific index of row counts, with sparse wrap checkpoints inside
@@ -729,6 +735,9 @@ impl<'a> LayoutBuilder<'a> {
             }
         }
 
+        // A window can start in the middle of an item. Remember the
+        // initial paragraph at each depth, including across nested lists.
+        let mut starts = std::collections::HashMap::new();
         for block_index in range.clone() {
             if self.done() {
                 break;
@@ -757,7 +766,37 @@ impl<'a> LayoutBuilder<'a> {
                 self.emit_blank(block_index, &block.anchor)?;
             }
             if !self.done() {
-                self.emit_block(block_index, block)?;
+                let mut first = block;
+                if let BlockKind::ListItem {
+                    item,
+                    depth,
+                    continued,
+                    ..
+                } = &block.kind
+                {
+                    if let Some(&(previous, opening)) = starts.get(depth) {
+                        if previous == *item {
+                            first = opening;
+                        }
+                    } else if *continued {
+                        for other in chapter.blocks[..block_index].iter().rev() {
+                            if let BlockKind::ListItem {
+                                item: earlier,
+                                depth: d,
+                                ..
+                            } = other.kind
+                                && d == *depth
+                            {
+                                if earlier != *item {
+                                    break;
+                                }
+                                first = other;
+                            }
+                        }
+                    }
+                    starts.insert(*depth, (*item, first));
+                }
+                self.emit_block(block_index, block, first)?;
             }
         }
         Ok(())
@@ -909,7 +948,12 @@ impl<'a> LayoutBuilder<'a> {
         Ok(())
     }
 
-    fn emit_block(&mut self, block_index: usize, block: &Block) -> Result<(), EpubError> {
+    fn emit_block(
+        &mut self,
+        block_index: usize,
+        block: &Block,
+        first: &Block,
+    ) -> Result<(), EpubError> {
         match &block.kind {
             BlockKind::Heading { level: _, runs } => {
                 let style = SpanStyle {
@@ -932,7 +976,9 @@ impl<'a> LayoutBuilder<'a> {
                 ordered,
                 number,
                 depth,
+                continued,
                 runs,
+                ..
             } => {
                 let base_indent = (depth.min(&6) * 2).min(self.measure.saturating_sub(4));
                 let marker = if *ordered {
@@ -941,10 +987,34 @@ impl<'a> LayoutBuilder<'a> {
                     "• ".to_owned()
                 };
                 let marker_w: usize = marker.graphemes(true).map(grapheme_cell_width).sum();
-                let first_width = runs
-                    .iter()
-                    .find_map(|run| run.text.graphemes(true).next())
-                    .map_or(1, grapheme_cell_width);
+                let first_runs = match &first.kind {
+                    BlockKind::ListItem { runs, .. } => runs,
+                    _ => runs,
+                };
+                let opening_width = |runs: &[Run]| {
+                    runs.iter()
+                        .find_map(|run| run.text.graphemes(true).next())
+                        .map_or(1, grapheme_cell_width)
+                };
+                let first_width = opening_width(first_runs);
+                if *continued {
+                    let width = first_width.max(opening_width(runs));
+                    let indent = if base_indent + marker_w + width > self.measure {
+                        base_indent
+                    } else {
+                        base_indent + marker_w
+                    };
+                    return self.emit_wrapped_runs(
+                        block_index,
+                        &block.anchor,
+                        runs,
+                        indent,
+                        indent.min(self.measure.saturating_sub(2)),
+                        None,
+                        SpanStyle::default(),
+                        0,
+                    );
+                }
                 let prefix = if base_indent + marker_w + first_width > self.measure {
                     let run = Run {
                         anchor: block.anchor.clone(),
@@ -1989,13 +2059,92 @@ mod tests {
     }
 
     #[test]
+    fn r6_text_continuation_without_an_opening_block_belongs_to_its_own_item() {
+        let options = LayoutOptions::for_width(4);
+        for opening in ["漢", "A"] {
+            let xhtml = format!(
+                "<html><body><ol><li>{opening}</li><li><blockquote><p>Quote</p></blockquote><p>B</p></li></ol></body></html>"
+            );
+            let chapter =
+                super::super::parse_xhtml_chapter("list.xhtml", &xhtml, false, &Default::default())
+                    .unwrap();
+            let second = chapter.blocks.len() - 1;
+            for view in [
+                ChapterLayout::layout_chapter(&chapter, options)
+                    .unwrap()
+                    .lines,
+                ChapterLayout::layout_block(&chapter, second, options).unwrap(),
+            ] {
+                let last = view
+                    .iter()
+                    .flat_map(|line| &line.spans)
+                    .find(|span| span.text == "B")
+                    .unwrap();
+                assert_eq!(last.start_cell, 3, "{opening}");
+            }
+        }
+    }
+
+    #[test]
+    fn r3_text_list_width() {
+        let item = |continued, text| Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::ListItem {
+                item: 1,
+                ordered: true,
+                number: Some(1),
+                depth: 0,
+                continued,
+                runs: vec![plain_run(&[1, 2, 1], text)],
+            },
+        };
+        let chapter = stream_of(vec![item(false, "漢"), item(true, "B")]);
+        let view = ChapterLayout::layout_chapter(&chapter, LayoutOptions::for_width(4)).unwrap();
+        let col = |s: &str| {
+            view.lines
+                .iter()
+                .flat_map(|l| &l.spans)
+                .find(|p| p.text == s)
+                .unwrap()
+                .start_cell
+        };
+        assert_eq!(col("漢"), col("B"));
+    }
+
+    #[test]
+    fn r4_text_list_continuation_fits_a_wide_character() {
+        let item = |continued, text| Block {
+            anchor: anchor(&[1, 2, 1]),
+            kind: BlockKind::ListItem {
+                item: 1,
+                ordered: true,
+                number: Some(1),
+                depth: 0,
+                continued,
+                runs: vec![plain_run(&[1, 2, 1], text)],
+            },
+        };
+        let chapter = stream_of(vec![item(false, "A"), item(true, "漢")]);
+        let view = ChapterLayout::layout_chapter(&chapter, LayoutOptions::for_width(4)).unwrap();
+        let wide = view
+            .lines
+            .iter()
+            .flat_map(|l| &l.spans)
+            .find(|s| s.text == "漢")
+            .unwrap();
+        assert!(wide.start_cell + 2 <= 4);
+    }
+
+    #[test]
     fn an_overlong_list_marker_wraps_without_clipping_item_text() {
         let chapter = stream_of(vec![Block {
             anchor: anchor(&[1, 2, 1]),
             kind: BlockKind::ListItem {
+                item: 1,
                 ordered: true,
                 number: Some(10_000_000_000_000_000_000),
                 depth: 0,
+                continued: false,
                 runs: vec![plain_run(&[1, 2, 1], "Tide")],
             },
         }]);
@@ -2504,18 +2653,22 @@ mod tests {
             Block {
                 anchor: anchor(&[1, 2, 3, 1]),
                 kind: BlockKind::ListItem {
+                    item: 1,
                     ordered: true,
                     number: Some(1),
                     depth: 0,
+                    continued: false,
                     runs: vec![plain_run(&[1, 2, 3, 1], "Outer item")],
                 },
             },
             Block {
                 anchor: anchor(&[1, 2, 3, 1, 1, 1]),
                 kind: BlockKind::ListItem {
+                    item: 1,
                     ordered: false,
                     number: None,
                     depth: 1,
+                    continued: false,
                     runs: vec![plain_run(&[1, 2, 3, 1, 1, 1], "Nested bullet")],
                 },
             },
