@@ -262,11 +262,11 @@ impl Helper {
 type Ask7 = protocol::Ask;
 
 fn read_laid(bytes: &[u8]) -> Option<Laid> {
-    let mut words = bytes
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|word| u32::from_le_bytes(*word));
+    let (words, rest) = bytes.as_chunks::<4>();
+    if !rest.is_empty() {
+        return None;
+    }
+    let mut words = words.iter().map(|word| u32::from_le_bytes(*word));
     let mut laid = Laid::default();
     let pages = words.next().filter(|&n| n as usize <= MAX_PAGES)?;
     for _ in 0..pages {

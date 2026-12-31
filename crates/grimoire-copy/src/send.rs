@@ -31,8 +31,8 @@ pub struct Outgoing {
     pub book: u64,
     pub time: String,
     pub wros: String,
-    /// The number of the last copy, if this device remembers it. A place may
-    /// be slow to say what it has.
+    /// The highest number already reserved by this device, even if the upload
+    /// did not answer. A place may be slow to say what it has.
     pub last: u64,
     pub files: Vec<Source>,
     /// What stays out, and why.
@@ -191,6 +191,17 @@ pub fn send(
     marks: &mut Marks,
     go_on: &mut dyn FnMut() -> bool,
 ) -> Result<Sent> {
+    send_recording(shelf, out, marks, go_on, &mut |_| Ok(()))
+}
+
+/// Reserve the number on this computer before publishing its manifest.
+pub fn send_recording(
+    shelf: &dyn Shelf,
+    out: &Outgoing,
+    marks: &mut Marks,
+    go_on: &mut dyn FnMut() -> bool,
+    reserve: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<Sent> {
     let folder = out.kind.folder(&out.id)?;
     let device = out.device.id.as_str();
     plain(device)?;
@@ -339,6 +350,7 @@ pub fn send(
         let from = copy_root(dir.path())?.join("copy.json");
         fs::write(&from, &text).map_err(|e| here(e.to_string()))?;
         let name = manifest_name(new.number, &mark);
+        reserve(new.number)?;
         there.put(&from, &format!("{device}/{name}"), &mark)?;
         before.insert(0, (name, Some(new.clone())));
     }

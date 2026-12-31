@@ -5,6 +5,7 @@ use crate::shelf::{Entry, Mark, Result, Shelf, Trouble};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::io::Read as _;
 use std::path::Path;
 
 /// A request that goes wrong.
@@ -57,6 +58,11 @@ impl StandIn {
             None => act(),
         }
     }
+
+    fn give_back(&self, bytes: usize) {
+        self.room
+            .set(self.room.get().map(|n| n.saturating_add(bytes)));
+    }
 }
 
 impl Shelf for StandIn {
@@ -83,7 +89,10 @@ impl Shelf for StandIn {
 
     fn put_over(&self, from: &Path, name: &str, mark: &Mark, others: usize) -> Result<()> {
         self.request(|| {
-            let bytes = fs::read(from).map_err(|e| Trouble::Here(e.to_string()))?;
+            let mut bytes = Vec::new();
+            crate::shelf::open_source(from)
+                .and_then(|mut file| Ok(file.read_to_end(&mut bytes)?))
+                .map_err(|e| Trouble::Here(e.to_string()))?;
             if Mark::of_bytes(&bytes) != *mark {
                 return Err(Trouble::Here("it changed while it was sent".into()));
             }
@@ -94,11 +103,14 @@ impl Shelf for StandIn {
             self.puts.set(self.puts.get() + 1);
             let mut files = self.files.borrow_mut();
             let there = files.entry(name.to_string()).or_default();
-            there.truncate(there.len().saturating_sub(others));
+            let keep = there.len().saturating_sub(others);
+            self.give_back(there.drain(keep..).map(|bytes| bytes.len()).sum());
             if self.slow.get() {
                 self.late.borrow_mut().insert(name.to_string());
             } else {
-                there.pop();
+                if let Some(old) = there.pop() {
+                    self.give_back(old.len());
+                }
             }
             there.push(bytes);
             Ok(())
@@ -122,7 +134,9 @@ impl Shelf for StandIn {
         self.request(|| {
             let mut files = self.files.borrow_mut();
             if let Some(all) = files.get_mut(name) {
-                all.pop();
+                if let Some(old) = all.pop() {
+                    self.give_back(old.len());
+                }
                 if all.is_empty() {
                     files.remove(name);
                 }

@@ -1,7 +1,7 @@
 //! What goes into a copy, and knowing it again without reading it.
 
 use crate::manifest::Waiting;
-use crate::shelf::{Mark, Result, Trouble};
+use crate::shelf::{Mark, Result, Trouble, open_source};
 use grimoire_core::sync::{Stat, settled};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -70,7 +70,13 @@ impl Source {
     /// How its files are now, or `None` if that can't tell a change.
     fn stats(&self) -> Option<Vec<Input>> {
         match &self.what {
-            What::File(path) => Some(vec![Input::read(None, path)?]),
+            What::File(path) => Some(vec![Input {
+                member: None,
+                path: path.clone(),
+                stat: settled(Some(Stat::from_metadata(
+                    &open_source(path).ok()?.metadata().ok()?,
+                )))?,
+            }]),
             What::Pack { members, .. } => members
                 .iter()
                 .map(|member| {
@@ -152,16 +158,6 @@ struct Input {
     member: Option<String>,
     path: PathBuf,
     stat: Stat,
-}
-
-impl Input {
-    fn read(member: Option<&str>, path: &Path) -> Option<Self> {
-        Some(Self {
-            member: member.map(str::to_owned),
-            path: path.to_path_buf(),
-            stat: settled(Stat::of(path))?,
-        })
-    }
 }
 
 /// Resolve only roots chosen by the app. The Drive helper checks each

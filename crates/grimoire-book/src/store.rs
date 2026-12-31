@@ -540,6 +540,11 @@ impl Store {
         Ok(taken)
     }
 
+    /// The files represented in the last committed working-folder scan.
+    pub fn seen_files(&self) -> impl Iterator<Item = &str> {
+        self.seen.working.keys().map(String::as_str)
+    }
+
     /// Put what's new on the disk. Safe at any moment: either all of it is
     /// there afterwards or none.
     pub fn save(&mut self) -> Result<()> {

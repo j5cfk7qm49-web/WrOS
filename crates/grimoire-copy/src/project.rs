@@ -59,9 +59,20 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
     walk(&root, "", &mut all, &mut Vec::new(), &mut out.left);
     // What the book takes in never goes along as a file: one that is newer
     // than the book comes with the next copy.
-    let now = Reader::default().read(&root).map_err(here)?;
-    let mut held: BTreeSet<String> = now.prose().into_keys().collect();
-    held.extend(now.files.into_keys());
+    let held: BTreeSet<String> = match Reader::default().read(&root) {
+        Ok(now) => {
+            let mut held: BTreeSet<_> = now.prose().into_keys().collect();
+            held.extend(now.files.into_keys());
+            held
+        }
+        Err(why) => {
+            out.left.push(Waiting {
+                name: "project files".into(),
+                why: Some(format!("Some project files could not be checked: {why:#}")),
+            });
+            store.seen_files().map(str::to_owned).collect()
+        }
+    };
 
     let mut packs: BTreeMap<String, Vec<PackMember>> = BTreeMap::new();
     let mut loose = Vec::new();

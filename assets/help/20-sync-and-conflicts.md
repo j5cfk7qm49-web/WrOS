@@ -124,6 +124,7 @@ as your files take here. The page says how much that is before you say yes.
   copy as incomplete. It counts the missing files and names up to five of them. If a copy has been
   behind for a day, WrOS tells you.
   If a check fails, the page shows the problem until WrOS can check again.
+  A copy can include the last saved project text even if a later check could not read a file.
 - The list includes reading places too large to copy. A reading place can be up to 1 MB.
 - *Copy everything now* looks right away. While it runs, that line shows the copy is running.
   *Stop keeping a complete copy* stops uploads of complete copies in every window. What is on

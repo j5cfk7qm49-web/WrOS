@@ -211,12 +211,23 @@ def copy_parent(path):
         os.close(fd)
 
 
+@contextmanager
+def upload_source(path):
+    """Let rclone read the same open file that WrOS checked."""
+    with copy_parent(path) as pinned, open_regular(pinned) as stream:
+        yield stream, f'/proc/{os.getpid()}/fd/{stream.fileno()}'
+
+
 def digests(path):
-    md5, sha = hashlib.md5(usedforsecurity=False), hashlib.sha256()
     with open_regular(path) as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            md5.update(chunk)
-            sha.update(chunk)
+        return stream_digests(stream)
+
+
+def stream_digests(stream):
+    md5, sha = hashlib.md5(usedforsecurity=False), hashlib.sha256()
+    for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+        md5.update(chunk)
+        sha.update(chunk)
     return md5.hexdigest(), sha.hexdigest()
 
 
@@ -645,13 +656,13 @@ class Service:
         require(isinstance(machine, str) and MACHINE_NAME.fullmatch(machine), 'Invalid timeline machine name.')
         require(isinstance(name, str) and BUNDLE_NAME.fullmatch(name), 'Invalid timeline bundle name.')
         require(isinstance(bundle, str) and bundle, 'Choose a timeline bundle file.')
-        source = Path(bundle).resolve()
-        require(source.is_file(), 'Choose a timeline bundle file.')
+        source = Path(bundle).absolute()
         location = f'{self.timeline_remote(project)}/{machine}'
         part = f'{location}/.part-{secrets.token_hex(16)}'
         final = f'{location}/{name}'
-        md5 = digests(source)[0]
-        self.rclone('copyto', str(source), part)
+        with upload_source(source) as (stream, opened):
+            md5 = stream_digests(stream)[0]
+            self.rclone('copyto', opened, part, '--copy-links')
         row = self.timeline_stat(part, '--hash') or {}
         hashes = row.get('Hashes') or {}
         require((hashes.get('MD5') or hashes.get('md5')) == md5,
@@ -725,7 +736,8 @@ class Service:
             raise CopyTrouble('here', f'The program that reaches Google Drive did not start: {error}') from None
         if result.returncode == 0:
             return result
-        text = result.stderr.decode('utf-8', 'replace').lower()
+        stderr = result.stderr.decode('utf-8', 'replace')
+        text = stderr.lower()
         says = lambda *words: any(word in text for word in words)
         if says('storagequotaexceeded', 'storage quota has been exceeded'):
             raise CopyTrouble('full', 'Google Drive is full.')
@@ -733,11 +745,16 @@ class Service:
             raise CopyTrouble('limited', 'Google Drive takes no more just now.')
         if says('invalid_grant', 'unauthorized', 'expired or revoked', 'section in config file'):
             raise CopyTrouble('signed-out', 'Google Drive needs you to sign in again.')
-        if says('no space left on device'):
+        if result.returncode == 8 or says('no space left on device'):
             raise CopyTrouble('here', 'There is not enough free space on this laptop.')
         if result.returncode in (3, 4):  # no such folder, no such file
             return None
-        raise CopyTrouble('offline', 'Google Drive could not be reached.')
+        if result.returncode in (5, 10) or says('connection refused', 'network is unreachable',
+                                                'no such host', 'connection reset', 'i/o timeout'):
+            raise CopyTrouble('offline', 'Google Drive could not be reached.')
+        lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+        detail = ''.join(c for c in lines[-1][:240] if c.isprintable()) if lines else ''
+        raise CopyTrouble('here', f'The Google Drive command failed (code {result.returncode}). {detail}'.rstrip())
 
     def copy_list(self, name, forget=None):
         at = copy_name(name)
@@ -777,12 +794,12 @@ class Service:
         require(isinstance(path, str) and os.path.isabs(path), 'Choose a file to copy.')
         require(type(others) is int and others >= 0, 'Invalid number of files.')
         try:
-            with copy_parent(path) as pinned:
-                md5, now = digests(pinned)
-                if now != sha256 or os.stat(pinned).st_size != size:
+            with upload_source(path) as (stream, opened):
+                md5, now = stream_digests(stream)
+                if now != sha256 or os.fstat(stream.fileno()).st_size != size:
                     raise CopyTrouble('here', f'{path} changed while it was being copied.')
                 part = f"{final.rpartition('/')[0]}/{PART}{int(time.time())}-{secrets.token_hex(8)}"
-                self.copy_rclone('copyto', pinned, part, size=size)
+                self.copy_rclone('copyto', opened, part, '--copy-links', size=size)
         except OSError as error:
             raise CopyTrouble('here', f'{path} can not be read: {error}') from None
         # What arrived is what counts: the file can have changed meanwhile.
@@ -850,24 +867,29 @@ class Service:
                 'Choose a new file for what comes from Google Drive.')
         require(not any(folder.is_symlink() for folder in Path(path).parents),
                 'Choose a folder without symbolic links for what comes from Google Drive.')
-        room = shutil.disk_usage(os.path.dirname(path)).free - FREE_AFTER
-        if room < (size or 0) or room <= 0:
-            raise CopyTrouble('here', 'There is not enough free space on this laptop.')
         try:
-            with copy_parent(path) as pinned, tempfile.TemporaryDirectory(dir=os.path.dirname(pinned)) as temp:
-                staged = Path(temp) / 'download'
-                found = self.copy_rclone('copyto', at, str(staged), '--max-transfer', f'{room}b',
-                                         '--cutoff-mode', 'hard', size=size)
-                if found is None or not stat.S_ISREG(staged.lstat().st_mode):
-                    raise CopyTrouble('missing', 'It is not on Google Drive any more.')
-                if sha256 and (staged.stat().st_size != size or digests(staged)[1] != sha256):
-                    if size > 0:
-                        self.copy_duplicates(at, staged, size, sha256, room)
-                    if staged.stat().st_size != size or digests(staged)[1] != sha256:
-                        raise CopyTrouble('missing', 'No file with that name matches the copy.')
-                publish_new(staged, pinned)
+            with copy_parent(path) as pinned:
+                return self.copy_download(at, pinned, size, sha256)
         except OSError as error:
             raise CopyTrouble('here', f'The download could not be saved: {error}') from None
+
+    def copy_download(self, at, pinned, size, sha256):
+        parent = os.path.dirname(pinned)
+        room = shutil.disk_usage(parent).free - FREE_AFTER
+        if room < (size or 0) or room <= 0:
+            raise CopyTrouble('here', 'There is not enough free space on this laptop.')
+        with tempfile.TemporaryDirectory(prefix='.wros-copy-', dir=parent) as temp:
+            staged = Path(temp) / 'download'
+            found = self.copy_rclone('copyto', at, str(staged), '--max-transfer', f'{room}b',
+                                     '--cutoff-mode', 'hard', size=size)
+            if found is None or not stat.S_ISREG(staged.lstat().st_mode):
+                raise CopyTrouble('missing', 'It is not on Google Drive any more.')
+            if sha256 and (staged.stat().st_size != size or digests(staged)[1] != sha256):
+                if size > 0:
+                    self.copy_duplicates(at, staged, size, sha256, room)
+                if staged.stat().st_size != size or digests(staged)[1] != sha256:
+                    raise CopyTrouble('missing', 'No file with that name matches the copy.')
+            publish_new(staged, pinned)
         return {}
 
     def copy_delete(self, name):

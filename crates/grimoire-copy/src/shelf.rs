@@ -56,11 +56,11 @@ pub struct Mark {
 impl Mark {
     pub fn of(path: &Path) -> Result<Mark> {
         let shut = |e| Trouble::Here(format!("{} can't be read: {e}", path.display()));
-        let mut file = File::open(path).map_err(shut)?;
+        let mut file = open_source(path).map_err(|e| shut(format!("{e:#}")))?;
         let (mut sum, mut size) = (Sha256::new(), 0);
         let mut part = vec![0; 64 * 1024];
         loop {
-            let n = file.read(&mut part).map_err(shut)?;
+            let n = file.read(&mut part).map_err(|e| shut(e.to_string()))?;
             if n == 0 {
                 break;
             }
@@ -79,6 +79,27 @@ impl Mark {
             sha256: hex(&Sha256::digest(bytes)),
         }
     }
+}
+
+/// Open the source itself, without following a replacement anywhere below
+/// the already resolved root supplied by the collector.
+pub(crate) fn open_source(path: &Path) -> anyhow::Result<File> {
+    use grimoire_core::book_copy::open_regular;
+    #[cfg(target_os = "linux")]
+    {
+        use anyhow::Context as _;
+        let absolute = std::path::absolute(path)?;
+        let root = Path::new("/");
+        let relative = absolute.strip_prefix(root)?;
+        let (_held, parent) = grimoire_core::book_copy::project_folder(
+            root,
+            relative.parent().context("missing copy source folder")?,
+        )?;
+        let name = relative.file_name().context("missing copy source name")?;
+        open_regular(&parent.join(name))
+    }
+    #[cfg(not(target_os = "linux"))]
+    open_regular(path)
 }
 
 fn hex(bytes: &[u8]) -> String {

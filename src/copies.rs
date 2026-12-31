@@ -13,7 +13,8 @@ use grimoire_book::alone::Alone;
 use grimoire_book::convert::has_moved;
 use grimoire_book::store::{had_one, is_there};
 use grimoire_copy::{
-    Device, Kind, Marks, Outgoing, Shelf, Source, Trouble, Waiting, brain, explain, send, stamp_of,
+    Device, Kind, Marks, Outgoing, Shelf, Source, Trouble, Waiting, brain, explain, send_recording,
+    stamp_of,
 };
 use grimoire_core::{atomic, projects_shelf, resume};
 use serde::{Deserialize, Serialize};
@@ -54,6 +55,7 @@ pub(crate) struct Thing {
     pub title: String,
     pub id: String,
     pub number: u64,
+    reserved: u64,
     /// How its files were when it was copied.
     stamp: String,
     pub made: Option<DateTime<Utc>>,
@@ -733,7 +735,7 @@ impl Run {
                 let remote = self.shelf.list("projects")?;
                 id = own_id(kept, root, &ready.id, &remote);
             }
-            (thing.id, thing.number) = (id, 0);
+            (thing.id, thing.number, thing.reserved) = (id, 0, 0);
             // A stopped first upload can already have put history on Drive.
             if ready.kind == Kind::Project {
                 kept.things.insert(root.to_path_buf(), thing.clone());
@@ -748,15 +750,23 @@ impl Run {
             book: ready.book,
             time: Utc::now().to_rfc3339(),
             wros: env!("CARGO_PKG_VERSION").into(),
-            last: thing.number,
+            last: thing.number.max(thing.reserved),
             files: ready.files,
             left: ready.left,
         };
         let mut all = self.marks.lock().unwrap_or_else(|e| e.into_inner());
         let marks = all.entry(root.to_path_buf()).or_default();
-        let sent = send(&self.shelf, &out, marks, &mut || {
-            Instant::now() < self.until
-        })?;
+        let sent = send_recording(
+            &self.shelf,
+            &out,
+            marks,
+            &mut || Instant::now() < self.until,
+            &mut |number| {
+                thing.reserved = number;
+                kept.things.insert(root.to_path_buf(), thing.clone());
+                self.keep(kept).map_err(Trouble::Here)
+            },
+        )?;
         thing.number = sent.number;
         thing.waiting = sent.waiting.iter().filter(|w| w.why.is_none()).count();
         thing.left = sent.waiting.len() - thing.waiting;
