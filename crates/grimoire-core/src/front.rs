@@ -369,16 +369,14 @@ fn items_under(entry: &Entry<'_>) -> Option<Vec<String>> {
             } else {
                 value.to_owned()
             });
-        } else if let Some(last) = items
-            .last_mut()
-            .filter(|_| quoted || at.is_some_and(|at| indent > at))
-        {
+        } else {
+            let last = items
+                .last_mut()
+                .filter(|_| quoted || at.is_some_and(|at| indent > at))?;
             if !last.is_empty() {
                 last.push(' ');
             }
             last.push_str(words);
-        } else {
-            return None;
         }
     }
     at?;
