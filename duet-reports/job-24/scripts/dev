@@ -1,0 +1,6 @@
+#!/bin/bash
+# dev DIR CMD...  : run CMD in DIR inside that checkout's nix develop, as user claude, clean environment
+d=$1; shift
+exec runuser -u claude -- env -i HOME=/home/claude USER=claude LOGNAME=claude LANG=C.UTF-8 TERM=xterm-256color \
+ PATH=/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin NIX_REMOTE=daemon ${NET:+HTTPS_PROXY=$HTTPS_PROXY https_proxy=$https_proxy NO_PROXY= CARGO_HTTP_CAINFO=/home/claude/ca.crt SSL_CERT_FILE=/home/claude/ca.crt NIX_SSL_CERT_FILE=/home/claude/ca.crt} \
+ $EXTRA bash -c 'cd "$0" && exec nix develop -c "$@"' "$d" "$@"
