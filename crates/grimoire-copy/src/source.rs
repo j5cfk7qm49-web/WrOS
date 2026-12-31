@@ -95,7 +95,7 @@ impl Source {
         let (members, limit) = match &self.what {
             What::File(path) => {
                 return Ok(Ready {
-                    mark: Mark::of(path)?,
+                    mark: Mark::of_source(path)?,
                     path: path.clone(),
                     lost: Vec::new(),
                 });

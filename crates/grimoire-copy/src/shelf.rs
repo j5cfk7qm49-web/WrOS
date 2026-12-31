@@ -55,8 +55,17 @@ pub struct Mark {
 
 impl Mark {
     pub fn of(path: &Path) -> Result<Mark> {
+        Self::read(path, File::open(path).map_err(Into::into))
+    }
+
+    /// Hash a collected pathname, checking all of its parent directories.
+    pub(crate) fn of_source(path: &Path) -> Result<Mark> {
+        Self::read(path, open_source(path))
+    }
+
+    fn read(path: &Path, opened: anyhow::Result<File>) -> Result<Mark> {
         let shut = |e| Trouble::Here(format!("{} can't be read: {e}", path.display()));
-        let mut file = open_source(path).map_err(|e| shut(format!("{e:#}")))?;
+        let mut file = opened.map_err(|e| shut(format!("{e:#}")))?;
         let (mut sum, mut size) = (Sha256::new(), 0);
         let mut part = vec![0; 64 * 1024];
         loop {
