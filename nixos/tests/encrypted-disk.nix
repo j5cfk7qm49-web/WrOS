@@ -285,9 +285,14 @@ rec {
         return disk_img
 
     def prepare_installed_disk(target_vm, disk_img: Path) -> None:
+        # qemu-vm.nix opens ./<system.name>.qcow2, and mkInstalledNode keeps that name equal to the
+        # machine's. One copy only: each is several GB, and four of them for each of
+        # boot-unlock-login's three systems once filled GitHub's runner.
         target_vm.state_dir.mkdir(mode=0o700, exist_ok=True)
-        for candidate in (f"{target_vm.name}.qcow2", "installed.qcow2", "machine.qcow2", "empty0.qcow2"):
-            shutil.copyfile(disk_img, target_vm.state_dir / candidate)
+        copy = target_vm.state_dir / f"{target_vm.name}.qcow2"
+        shutil.copyfile(disk_img, copy)
+        free = shutil.disk_usage(target_vm.state_dir).free
+        print(f"{copy.name}: {copy.stat().st_size / 1e9:.1f} GB; {free / 1e9:.1f} GB left on the host")
 
     def boot_installed_disk(target_vm, made: str, toplevel: str) -> None:
         # A copy of installedDisk (below) for this test's VM, which must be the system it holds.
