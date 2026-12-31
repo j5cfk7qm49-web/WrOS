@@ -39,6 +39,10 @@ Before rc22, `.grimoire/project-id` was `.grimoire/book-id`, and `Project-Format
 
 Words you write while a project's folder is away (a stick pulled out, a network drive that dropped) wait in a `recovery` folder in WrOS's data folder: `~/.local/share/grimoire` on Linux, `~/Library/Application Support/grimoire` on a Mac, `%APPDATA%\grimoire` on Windows. They're plain files too, and they go once they're back in the project.
 
+If WrOS can't check a recovery copy, it can wait to give a project a new ID. Check that the recovery folder can be read and try again.
+
+If a link to a scene changes while you save, check both versions. Keeping both gives the copy its own title. Check for a second message if its revision notes need reconnecting.
+
 If the project folder is away, try the rename, move or delete again once it returns.
 If a scene is a relative link, WrOS leaves it in place when a move would change where it points.
 

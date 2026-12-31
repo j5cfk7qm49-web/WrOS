@@ -2,6 +2,7 @@
 
 ## Next release
 
+- Replacing a name keeps a raised apostrophe like ʼ.
 - Signing in again right after you sign out no longer gets stuck while the sound shuts down.
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted.
 - Empty headings no longer add scene breaks to an export.

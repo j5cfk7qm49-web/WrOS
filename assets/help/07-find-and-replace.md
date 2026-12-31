@@ -20,6 +20,8 @@ If a scene changes while the list or confirmation is open, WrOS refreshes the ma
 
 ## Whole words and capitals
 
+Replacing a name keeps a raised apostrophe like ʼ.
+
 Find matches **whole words in their exact case** unless you say otherwise, so replacing "Ann" never touches "planned".
 
 - `Ctrl-W` (or `Alt-W`) switches between whole words and inside words.

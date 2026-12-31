@@ -3931,13 +3931,27 @@ pub fn settle_compared(
             let stem = crate::names::stem(&label);
             // A very long name has to leave room for what's added.
             let short = |name: &str| crate::names::cut(name, 200);
+            // Only our own link rewrite may advance the compared version.
+            let mut copy_seen = copy_seen;
+            let mut follow = |to: &Path, moves: &[(PathBuf, PathBuf)]| {
+                let updates = follow_links(root, moves, &LinkNames::new(), &[], &mut Vec::new());
+                for update in &updates {
+                    if update.file == to
+                        && update.before.as_deref().map(Fingerprint::of) == copy_seen
+                        && update.before.is_some()
+                    {
+                        copy_seen = Some(update.after);
+                    }
+                }
+                updates.iter().filter(|u| u.before.is_some()).count()
+            };
             let (renames, to) = match split_number(&original) {
                 // Right after the original. Whatever has that number already
                 // moves along.
                 Some((_, _, rest)) => {
                     let rest = rest.strip_suffix(".md").unwrap_or(&rest);
                     let name = format!("{}-{stem}.md", short(rest));
-                    let moved = moving::place_after(root, copy, &original, name, turn)?;
+                    let moved = moving::place_after(root, copy, &original, name, turn, follow)?;
                     if !moved.warnings.is_empty() {
                         out.warning = Some(moved.warnings.join(" "));
                     }
@@ -3946,7 +3960,8 @@ pub fn settle_compared(
                 None => {
                     let to = dir.join(format!("{}-{stem}.md", short(&of.original)));
                     let renames = with_copies(&[(copy.to_path_buf(), to.clone())]);
-                    out.warning = apply_moves_in_turn(root, &renames, true, turn)?;
+                    out.warning = apply_moves_in_turn(root, &renames, false, turn)?;
+                    follow(&to, &renames);
                     (renames, to)
                 }
             };
@@ -3961,8 +3976,11 @@ pub fn settle_compared(
                     match sync::save_guarded(&to, &after, copy_seen) {
                         Ok(SaveOutcome::Written) => out.texts.push((to.clone(), before, after)),
                         _ => {
-                            out.warning =
-                                Some("The copy was moved. Its title was left alone.".into());
+                            let warning = out.warning.get_or_insert_default();
+                            if !warning.is_empty() {
+                                warning.push(' ');
+                            }
+                            warning.push_str("The copy was moved. Its title was left alone.");
                         }
                     }
                 }
@@ -5925,6 +5943,7 @@ mod tests {
     #[test]
     fn a_move_another_grimoire_is_making_right_now_is_left_alone() {
         let d = temp_dir("stranded-live");
+        fs::create_dir_all(d.join("manuscript")).unwrap();
         let _back = drive::that_cant(drive::Cant {
             lock: true,
             ..drive::Cant::default()

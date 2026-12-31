@@ -289,6 +289,10 @@ fn publish_at(
     let (tmp, alike) = atomic::stage_over(file, text.as_ref())?;
     let _turn = swap_turn(path);
     staged();
+    if !still_points_to(path, file) {
+        let _ = fs::remove_file(tmp);
+        return Ok(conflict(path));
+    }
     if !alike {
         // An in-place write cannot keep a change made after the last check.
         let _ = fs::remove_file(tmp);
@@ -315,7 +319,7 @@ fn publish_at(
     #[cfg(test)]
     just_swapped(path);
     // The new text is in place and `tmp` holds what it replaced.
-    if matches!(probe(&tmp), Probe::Bytes(b) if same(&b)) {
+    if still_points_to(path, file) && matches!(probe(&tmp), Probe::Bytes(b) if same(&b)) {
         let _ = fs::remove_file(&tmp);
         atomic::sync_parent(file);
         return Ok(SaveOutcome::Written);
@@ -348,6 +352,24 @@ fn text_now(path: &Path) -> String {
         .unwrap_or_default()
 }
 
+// A formerly dangling link may now have a canonical spelling.
+fn still_points_to(path: &Path, file: &Path) -> bool {
+    let now = atomic::real(path);
+    now == file
+        || (path != file
+            && path.is_symlink()
+            && !file.is_symlink()
+            && fs::canonicalize(file).is_ok_and(|p| p == now))
+}
+
+fn published(path: &Path, file: &Path) -> SaveOutcome {
+    if still_points_to(path, file) {
+        SaveOutcome::Written
+    } else {
+        conflict(path)
+    }
+}
+
 /// The first save of a scene: nothing was there. Anything that is now belongs to someone else.
 fn publish_first(
     path: &Path,
@@ -359,10 +381,14 @@ fn publish_first(
     #[cfg(target_os = "linux")]
     let _turn = swap_turn(path);
     staged();
+    if !still_points_to(path, file) {
+        let _ = fs::remove_file(tmp);
+        return Ok(conflict(path));
+    }
     match atomic::publish_new(&tmp, file) {
         Ok(()) => {
             atomic::sync_parent(file);
-            Ok(SaveOutcome::Written)
+            Ok(published(path, file))
         }
         Err(e) => {
             let _ = fs::remove_file(&tmp);
@@ -424,7 +450,7 @@ fn settle_replaced(
             anyhow::bail!("Another version is still in {}", hidden.display());
         }
     }
-    Ok(SaveOutcome::Written)
+    Ok(published(path, file))
 }
 
 /// `tmp` holds a version that `ours` replaced at `path` before anyone had seen it. Put it back. A
@@ -518,6 +544,9 @@ fn publish_guarded(
         return publish_first(path, file, text, staged);
     };
     staged();
+    if !still_points_to(path, file) {
+        return Ok(conflict(path));
+    }
     let same = |bytes: &[u8]| Fingerprint::of_bytes(bytes) == seen;
     let done = atomic::replace_keep(file, text.as_ref(), &same)
         .with_context(|| format!("publishing {}", path.display()))?;
@@ -567,7 +596,7 @@ fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<R
     let file = &atomic::real(path);
     let (tmp, alike) = atomic::stage_over(file, text.as_bytes())
         .with_context(|| format!("staging the rollback of {}", path.display()))?;
-    if !alike {
+    if !alike || !still_points_to(path, file) {
         // Another account's file can only be written where it stands, and that isn't one step.
         let _ = fs::remove_file(&tmp);
         return Ok(unchanged(path));
@@ -587,7 +616,7 @@ fn rollback_exchange(path: &Path, text: &str, expected: Fingerprint) -> Result<R
     // writer may still hold an open descriptor to it. Move the inode itself
     // under a no-clobber conflict-copy name beside the scene.
     let preserved = on_show(&tmp, path, file);
-    if known {
+    if known && still_points_to(path, file) {
         return Ok(RollbackOutcome::Restored { kept: preserved });
     }
 
@@ -1621,7 +1650,11 @@ mod tests {
         assert!(matches!(raced, SaveOutcome::Conflict { on_disk } if on_disk == "other writing"));
         assert!(link.symlink_metadata().unwrap().is_symlink());
         assert_eq!(fs::read_to_string(&link).unwrap(), "other writing");
-        assert_eq!(shown(&d.join("book")).len(), 2, "the scene and the copy");
+        #[cfg(target_os = "linux")]
+        {
+            let parked = can_swap() && !drive::cant().swap;
+            assert_eq!(shown(&d.join("book")).len(), 1 + usize::from(parked));
+        }
         assert_eq!(all(&d.join("shared")), 1);
     }
 

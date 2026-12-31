@@ -853,8 +853,10 @@ fn in_index(root: &Path, index: &Path, commit: &str, was: &str) -> Result<Option
     )
     .index(Some(index))
     .stdout()?;
-    let now = follow_changes(&raw, was)?.map(|name| native_path(&name));
-    Ok(now.filter(|p| !p.starts_with(".grimoire") && root.join(p).is_file()))
+    Ok(follow_changes(&raw, was)?
+        .filter(|name| is_writing(name))
+        .map(|name| native_path(&name))
+        .filter(|p| root.join(p).is_file()))
 }
 
 // ---------------------------------------------------------------------------

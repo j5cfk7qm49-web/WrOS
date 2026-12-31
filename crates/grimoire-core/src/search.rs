@@ -399,6 +399,7 @@ pub fn replaced(line: &str, (start, end): (usize, usize), query: &str, with: &st
 fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
     let has = |signs: &[char]| found.iter().any(|c| signs.contains(c));
     let (curly, dots, dash) = (has(&['‘', '’', '“', '”']), has(&['…']), has(&['—']));
+    let modifier = has(&['ʼ']);
     let spaces: Vec<char> = found.iter().copied().filter(|c| is_space(*c)).collect();
     let paired = spaces.len() == with.chars().filter(|c| *c == ' ').count();
     let mut spaces = spaces.into_iter();
@@ -421,6 +422,7 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
             1
         };
         let (sign, took) = match c {
+            '\'' if modifier => ('ʼ', 1),
             '"' | '\'' if curly => (typeset::curly(c, out, &text[i + 1..]), 1),
             '.' if dots && text[i..len].starts_with(&['.'; 3]) => ('…', 3),
             '-' if dash && (run == 2 || run == 3) => ('—', run),

@@ -14,6 +14,10 @@ use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 /// What this computer keeps for projects that were out of reach, a folder each.
 fn on_this_computer() -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_STORAGE.with(|d| d.borrow().as_ref().map(|d| d.path().to_owned())) {
+        return dir;
+    }
     crate::paths::data_dir().join("recovery")
 }
 
@@ -56,6 +60,9 @@ fn ids() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
 // A short starter scene cannot distinguish two folders at one path.
 #[cfg(test)]
 thread_local! {
+    // Tests that deliberately break or remove records must not interrupt
+    // another test's scan of this computer's recovery storage.
+    static TEST_STORAGE: std::cell::RefCell<Option<tempfile::TempDir>> = const { std::cell::RefCell::new(None) };
     static NO_BIRTH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -297,13 +304,11 @@ pub(crate) fn publish_id(
     id: &str,
     publish: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
-    let (Some(previous), Some(here)) = (previous, directory(root)) else {
-        return publish();
-    };
+    let here = directory(root);
     let mine = mine();
     let mut bases = BTreeSet::new();
     for (file, copy) in mine.iter() {
-        if copy.identity.directory.as_ref() == Some(&here) && file.try_exists()? {
+        if copy.root == root && file.try_exists()? {
             bases.insert(copy.base.clone());
         }
     }
@@ -312,18 +317,37 @@ pub(crate) fn publish_id(
     }
     #[cfg(target_os = "linux")]
     let _turn = reservation()?;
-    bases.extend(folders_in(&on_this_computer()).into_iter().filter(|base| {
-        Record::read(base)
-            .is_some_and(|r| r.directory.as_ref() == Some(&here) && r.has_id(previous))
-    }));
+    // A prior run has no entry in mine. A failed read cannot rule it out.
+    for entry in fs::read_dir(on_this_computer())? {
+        let entry = entry?;
+        if entry.file_type()?.is_dir() && fs::read_dir(entry.path())?.next().transpose()?.is_some()
+        {
+            bases.insert(entry.path());
+        }
+    }
     for base in bases {
         let path = base.join(Record::FILE);
         let read = || format!("reading the recovery record at {}", path.display());
         let bytes = crate::atomic::read_ordinary(&path).with_context(read)?;
         let raw = std::str::from_utf8(&bytes).with_context(read)?;
         let mut r: Record = toml::from_str(raw).with_context(read)?;
-        if r.directory.as_ref() == Some(&here) && r.has_id(previous) {
-            r.id = Some(previous.into());
+        let matches = match previous {
+            Some(old) => r.has_id(old),
+            None => {
+                r.id.is_none()
+                    && (here.is_some() && here == r.directory
+                        || names::same_path(root, Path::new(&r.project)))
+            }
+        };
+        if !matches {
+            continue;
+        }
+        anyhow::ensure!(
+            here.is_some() && r.directory.is_some(),
+            "Can't identify the folder for a recovery copy."
+        );
+        if r.directory == here {
+            r.id = previous.map(String::from);
             r.next_id = Some(id.into());
             let text = toml::to_string(&r)?;
             crate::atomic::write_private(&path, text.as_bytes())?;
@@ -812,6 +836,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn an_unreadable_away_record_stops_the_id_change() {
+        TEST_STORAGE.set(Some(tempfile::tempdir().unwrap()));
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
@@ -839,6 +864,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn r7c_prior_unreadable_away_record_stops_the_id_change() {
+        TEST_STORAGE.set(Some(tempfile::tempdir().unwrap()));
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("manuscript/01-One")).unwrap();
@@ -1060,6 +1086,7 @@ mod tests {
 
     #[test]
     fn r3_reserve_recovery() {
+        TEST_STORAGE.set(Some(tempfile::tempdir().unwrap()));
         let root = project_at("reserve_recovery");
         fs::write(scene_in(&root), "Start.").unwrap();
         with_id(&root);

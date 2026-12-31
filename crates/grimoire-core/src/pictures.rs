@@ -75,7 +75,7 @@ pub struct Facts {
 /// Read them. None if it's no JPEG or PNG, or a broken one.
 pub fn facts(bytes: &[u8]) -> Option<Facts> {
     let found = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        if bytes.get(12..16)? != b"IHDR" {
+        if bytes.get(8..16)? != b"\0\0\0\x0dIHDR" {
             return None;
         }
         let side = |at: usize| {
@@ -236,7 +236,12 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
         let want = u32::from_be_bytes(bytes.get(checksum..next)?.try_into().ok()?);
         let mut crc = flate2::Crc::new();
         crc.update(part);
-        if crc.sum() != want {
+        let known = match name {
+            b"IHDR" => at == 8,
+            b"PLTE" | b"IDAT" | b"IEND" => true,
+            _ => name[0].is_ascii_lowercase(),
+        };
+        if !known || crc.sum() != want {
             return None;
         }
         if name == b"PLTE" {

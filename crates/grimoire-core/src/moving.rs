@@ -485,6 +485,7 @@ pub(crate) fn place_after(
     other: &Path,
     name: String,
     turn: &OutlineTurn,
+    follow: impl FnOnce(&Path, &[(PathBuf, PathBuf)]) -> usize,
 ) -> Result<Moved> {
     let dir = other.parent().context("that has no folder")?;
     let at = tree_entries(dir)
@@ -492,7 +493,7 @@ pub(crate) fn place_after(
         .position(|p| p == other)
         .context("it isn't in its folder any more")?;
     // Any number will do in front: it gets its own from its place.
-    place(root, path, format!("0-{name}"), dir, at + 1, turn)
+    place_with(root, path, format!("0-{name}"), dir, at + 1, turn, follow)
 }
 
 /// A number in front of a name, and how many digits it is written with.
@@ -520,6 +521,20 @@ fn place(
     dir: &Path,
     at: usize,
     turn: &OutlineTurn,
+) -> Result<Moved> {
+    place_with(root, path, name, dir, at, turn, |_, moves| {
+        rewrite_links(root, moves)
+    })
+}
+
+fn place_with(
+    root: &Path,
+    path: &Path,
+    name: String,
+    dir: &Path,
+    at: usize,
+    turn: &OutlineTurn,
+    follow: impl FnOnce(&Path, &[(PathBuf, PathBuf)]) -> usize,
 ) -> Result<Moved> {
     crate::project::reject_linked_ancestors(root, dir, "outline")?;
     let mut order: Vec<Item> = tree_entries(dir)
@@ -602,7 +617,7 @@ fn place(
             });
         }
     }
-    let links = rewrite_links(root, &all);
+    let links = follow(&target, &all);
     Ok(Moved {
         room,
         renames,
