@@ -46,6 +46,21 @@ fn text(words: &str) -> (Block, String) {
 }
 
 #[test]
+fn a_note_does_not_break_a_styled_replacement_on_the_same_line() {
+    use grimoire_core::search::Opts;
+    for original in [
+        "*Kestrel* sailed. %%Kestrel sailed%%",
+        "%%Kestrel sailed%% *Kestrel* sailed.",
+    ] {
+        let mut e = page(original);
+        assert_eq!(e.replace_matches("Kestrel sailed", "tern flew", Opts::default()), 2);
+        assert_eq!(e.text(), original.replace("*Kestrel* sailed", "*tern flew*").replace("Kestrel sailed", "tern flew"));
+        assert!(e.undo());
+        assert_eq!(e.text(), original);
+    }
+}
+
+#[test]
 fn replacing_visible_words_keeps_the_marks_outside_the_match() {
     use grimoire_core::search::Opts;
 
