@@ -864,6 +864,28 @@ fn makes_marks(c: char) -> bool {
     matches!(c, '*' | '_' | '%' | '[' | ']' | '\\' | '{' | '}' | '`')
 }
 
+/// Keep the words of an ordinary paragraph from beginning like something else.
+/// Returns the character position of the backslash that does it.
+fn protect(line: &Line, text: &mut String, at: At) -> Option<usize> {
+    if line.block != Block::Text {
+        return None;
+    }
+    let (side, _) = Side::of(text);
+    if line.side != side && line.side == Side::Left {
+        text.insert(0, '\\');
+        return Some(0);
+    }
+    match at.kind(text).0 {
+        Block::Number(_) => protect_number(text),
+        Block::Heading(_) | Block::Bullet | Block::Quote => {
+            let start = side.sign().len();
+            text.insert(start, '\\');
+            Some(start)
+        }
+        Block::Text => None,
+    }
+}
+
 /// `typed` put in at `x`, in `look`.
 pub(crate) fn insert(text: &str, x: usize, typed: &str, look: Look, at: At) -> Changed {
     let line = Line::read(text, at);
@@ -872,24 +894,8 @@ pub(crate) fn insert(text: &str, x: usize, typed: &str, look: Look, at: At) -> C
     let n = typed.chars().count();
     let mut spliced = raw(&chars, 0, x) + typed + &raw(&chars, x, chars.len());
     let mut cursor = x + n;
-    if line.block == Block::Text {
-        let (side, _) = Side::of(&spliced);
-        let escape = if line.side != side && line.side == Side::Left {
-            spliced.insert(0, '\\');
-            Some(0)
-        } else {
-            match at.kind(&spliced).0 {
-                Block::Number(_) => protect_number(&mut spliced),
-                Block::Heading(_) | Block::Bullet | Block::Quote => {
-                    let start = side.sign().len();
-                    spliced.insert(start, '\\');
-                    Some(start)
-                }
-                Block::Text => None,
-            }
-        };
-        cursor += usize::from(escape.is_some_and(|at| at < cursor));
-    }
+    let escape = protect(&line, &mut spliced, at);
+    cursor += usize::from(escape.is_some_and(|at| at < cursor));
     let after = Line::read(&spliced, at);
     // As the marks around it have it.
     let simply = || Changed::at(spliced.clone(), cursor, after.look_at(cursor), at);
@@ -923,6 +929,7 @@ pub(crate) fn insert(text: &str, x: usize, typed: &str, look: Look, at: At) -> C
     if line.goes_on {
         made.push('\\');
     }
+    protect(&line, &mut made, at);
     let read = Line::read(&made, at);
     if n > 0 && same(&read.cells, &want) {
         return Changed::at(made, read.cells[k + n - 1].to, look, at);
@@ -984,7 +991,7 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
             cells: &want,
         }],
     );
-    if line.goes_on && !want.is_empty() {
+    if line.goes_on && (!want.is_empty() || can_carry_break("", at.scan)) {
         made.push('\\');
     }
     let x = Line::read(&made, kept).place(gone.start);
@@ -1051,6 +1058,24 @@ fn restyled(now: &[Cell], was: &[Cell]) -> bool {
             .any(|(n, w)| n.c.is_alphanumeric() && n.look != w.look)
 }
 
+/// Words that come to stand behind others. A sign they begin with, `from` that
+/// many letters on, is one no more.
+fn behind_words(text: &str, from: usize) -> Line {
+    let mut line = Line::read(text, At::for_words());
+    let cells = Line::as_typed(text).cells;
+    let from = from.min(line.front);
+    let signs = cells[from..line.front].to_vec();
+    line.cells.splice(0..0, signs);
+    line.front = from;
+    line.block = Block::Text;
+    line
+}
+
+/// The second of two sides, as it stands behind the first.
+fn second_side(text: &str) -> Line {
+    behind_words(text, Side::of(text).0.sign().len())
+}
+
 /// [`split`], for a line that was just made of two `sides`. What the line
 /// couldn't say about one of them is still in that side.
 pub(crate) fn split_sides(
@@ -1061,6 +1086,10 @@ pub(crate) fn split_sides(
 ) -> (String, String, Look) {
     let (mut one, mut two, look) = split(text, x, at);
     if let Some((a, b)) = sides {
+        // The line took the first words of the second side for its sign.
+        if second_side(&two).letters() != second_side(b).letters() {
+            return (a.clone(), b.clone(), look);
+        }
         for (now, was, at) in [(&mut one, a, at), (&mut two, b, At::for_words())] {
             if restyled(&Line::read(now, at).cells, &Line::read(was, at).cells) {
                 now.clone_from(was);
@@ -1070,11 +1099,14 @@ pub(crate) fn split_sides(
     (one, two, look)
 }
 
-/// [`insert`] between two `sides` that were just made one line, if they keep
-/// their own look that way.
+/// [`insert`] or [`insert_pasted`].
+pub(crate) type Insert = fn(&str, usize, &str, Look, At) -> Changed;
+
+/// Put in between two `sides` that were just made one line, so that they keep
+/// their own look and their place.
 pub(crate) fn insert_sides(
-    text: &str,
-    x: usize,
+    insert: Insert,
+    (text, x): (&str, usize),
     typed: &str,
     look: Look,
     at: At,
@@ -1085,41 +1117,30 @@ pub(crate) fn insert_sides(
         return now;
     };
     let left = insert(a, a.chars().count(), typed, look, at);
-    let made = join(&left.line, b, at, At::for_words());
-    let want = [
-        Line::read(&left.line, at).cells,
-        Line::read(b, At::for_words()).cells,
-    ]
-    .concat();
+    let made = join_words(&left.line, b, at);
+    let right = second_side(b);
+    let want = [&Line::read(&left.line, at).cells[..], &right.cells].concat();
     let read = |line: &str| Line::read(line, at).cells;
-    if restyled(&read(&now.line), &want) && !restyled(&read(&made.line), &want) {
+    let (is, other) = (read(&now.line), read(&made.line));
+    let letters = |cells: &[Cell]| cells.iter().map(|c| c.c).collect::<String>();
+    // The line took the first words of the second side for its sign.
+    let moved =
+        Line::read(b, At::for_words()).front > right.front && letters(&is) != letters(&want);
+    if (moved || restyled(&is, &want))
+        && letters(&other) == letters(&want)
+        && !restyled(&other, &want)
+    {
         made
     } else {
         now
     }
 }
 
-/// A pasted line that comes to stand behind words. A sign it begins with is
-/// one no more.
-fn behind_words(text: &str) -> Line {
-    let mut line = Line::read(text, At::for_words());
-    let front: String = text.chars().take(line.front).collect();
-    line.cells.splice(0..0, Line::as_typed(&front).cells);
-    line
-}
-
 /// [`insert`] for something pasted, which can have italics or bold of its own.
 /// Its marks and those around it must not pair up.
-pub(crate) fn insert_pasted(
-    text: &str,
-    x: usize,
-    typed: &str,
-    look: Look,
-    at: At,
-    sides: Option<&(String, String)>,
-) -> Changed {
-    let simply = insert_sides(text, x, typed, look, at, sides);
-    let mut new = behind_words(typed);
+pub(crate) fn insert_pasted(text: &str, x: usize, typed: &str, look: Look, at: At) -> Changed {
+    let simply = insert(text, x, typed, look, at);
+    let mut new = behind_words(typed, 0);
     let line = Line::read(text, at);
     if new.cells.iter().all(|c| c.look == PLAIN)
         || new.goes_on
@@ -1159,6 +1180,7 @@ pub(crate) fn insert_pasted(
     if line.goes_on {
         made.push('\\');
     }
+    protect(&line, &mut made, at);
     let read = Line::read(&made, at);
     if same(&read.cells, &want) {
         let x = read.cells[left.len() + new.cells.len() - 1].to;
@@ -1171,7 +1193,7 @@ pub(crate) fn insert_pasted(
 /// they meet.
 pub(crate) fn beside(a: &str, b: &str, at: At) -> (String, usize) {
     let simple = (format!("{a}{b}"), a.chars().count());
-    let (one, two) = (Line::read(a, at), behind_words(b));
+    let (one, two) = (Line::read(a, at), behind_words(b, 0));
     let want = [&one.cells[..], &two.cells[..]].concat();
     if one.goes_on
         || one.cells.is_empty()
@@ -1230,7 +1252,25 @@ fn bridge(left: &mut [Cell], right: &mut [Cell]) -> bool {
 
 /// Two lines as one, and the place where they meet.
 pub(crate) fn join(a: &str, b: &str, at_a: At, at_b: At) -> Changed {
-    let (one, two) = (Line::read(a, at_a), Line::read(b, at_b));
+    join_read(
+        (a, Line::read(a, at_a)),
+        (b, Line::read(b, at_b)),
+        at_a,
+        at_b,
+    )
+}
+
+/// The same for a second line of nothing but words, however they begin.
+pub(crate) fn join_words(a: &str, b: &str, at: At) -> Changed {
+    join_read(
+        (a, Line::read(a, at)),
+        (b, second_side(b)),
+        at,
+        At::for_words(),
+    )
+}
+
+fn join_read((a, one): (&str, Line), (b, two): (&str, Line), at_a: At, at_b: At) -> Changed {
     // Whichever has words says what the paragraph is.
     if two.cells.is_empty() && !takes_second(&one, &two) {
         let x = one.end();

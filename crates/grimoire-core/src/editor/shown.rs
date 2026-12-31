@@ -379,8 +379,8 @@ impl Editor {
             ch.encode_utf8(&mut typed)
         };
         let now = clean::insert_sides(
-            &self.lines[self.cy],
-            self.cx,
+            clean::insert,
+            (&self.lines[self.cy], self.cx),
             typed,
             look,
             self.at(self.cy),
@@ -610,9 +610,13 @@ impl Editor {
         }
         let (first, last) = (&self.lines[from.0], &self.lines[to.0]);
         let sides = (self.clean && !a.source && !b.source).then(|| {
-            let (left, ..) = clean::split(first, from.1, a);
-            let (_, right, _) = clean::split(last, to.1, b);
-            (left, right)
+            let line = Line::read(first, a);
+            let left = if from.0 < to.0 && line.slot(from.1) == 0 {
+                line.side.sign().to_string()
+            } else {
+                clean::split(first, from.1, a).0
+            };
+            (left, clean::split(last, to.1, b).1)
         });
         let (now, form) = if a.source || b.source {
             // Cut source to the letter, keeping the marks of any prose whole.
@@ -648,7 +652,11 @@ impl Editor {
                 line.side.sign().to_string()
             };
             let last_form = Line::read(last, b);
-            let mut now = clean::join(&left, &end.line, a, At::for_block(last_form.block));
+            let mut now = if last_form.block == Block::Text {
+                clean::join_words(&left, &end.line, a)
+            } else {
+                clean::join(&left, &end.line, a, At::for_block(last_form.block))
+            };
             if last_form.goes_on
                 && !Line::read(&now.line, a).goes_on
                 && clean::can_carry_break(&now.line, a.scan)
@@ -690,7 +698,8 @@ impl Editor {
                     paste_paragraph(part)
                 };
                 self.cx = text.chars().count();
-                if goes_on {
+                // A scene break stands alone.
+                if goes_on && !crate::prose::is_scene_break(part) {
                     text.push('\\');
                 }
                 self.write_line(self.cy, text, Form::Read);
@@ -698,9 +707,9 @@ impl Editor {
                 self.hist.last = Some((Edit::Whole, Instant::now()));
                 return true;
             }
-            let now = clean::insert_pasted(
-                &self.lines[self.cy],
-                self.cx,
+            let now = clean::insert_sides(
+                clean::insert_pasted,
+                (&self.lines[self.cy], self.cx),
                 part,
                 self.look(),
                 self.at(self.cy),
@@ -761,17 +770,29 @@ impl Editor {
             lines[last] = self.lines[y].clone();
         } else {
             lines[0] = clean::beside(&one, &lines[0], self.at(y)).0;
+            let above = lines[..last].iter();
+            let scan = above.fold(self.at(y).scan, |at, line| at.after(line));
+            let alone = lines[last].is_empty() && !clean::can_carry_break("", scan);
             let stray = two == "\\"
                 && self.dressed(y).goes_on
-                && lines[last].is_empty()
-                && !clean::can_carry_break(
-                    "",
-                    lines[..last]
-                        .iter()
-                        .fold(self.at(y).scan, |at, line| at.after(line)),
-                );
+                && (alone || crate::prose::is_scene_break(&lines[last]));
             if !stray {
                 (lines[last], x) = clean::beside(&lines[last], &two, At::default());
+            }
+        }
+        if self.clean && origin == Origin::Paste {
+            // A line break pasted where there is nothing to go on is a sign
+            // like any other, and doesn't wait there for words before it.
+            let source = clean::source_lines(&lines);
+            let mut at = self.at(y);
+            for (i, line) in lines.iter_mut().enumerate() {
+                at.source = source[i];
+                let pasted = parts[i] == "\\" && (i < last || !before);
+                if pasted && !at.source && line == "\\" && !clean::can_carry_break("", at.scan) {
+                    line.push('\\');
+                    x += usize::from(i == last);
+                }
+                at.scan = at.after(line);
             }
         }
         self.cy += last;
@@ -828,16 +849,21 @@ impl Editor {
                 let full_cut =
                     cutting && from.0 == to.0 && face.slot(from.1) == 0 && to.1 >= face.end();
                 let at_next_start = y == to.0 && from.0 < y && face.slot(to.1) == 0;
+                let inside = y == from.0
+                    && (face.slot(from.1) > 0
+                        || self.clean && from.0 == to.0 && !whole_rows && !full_cut);
                 let mut first = from.1;
                 if y == to.0 && to.1 < self.line_len(y) {
                     line = clean::split(&line, to.1, at).0;
+                    if inside && Line::read(&line, at).front < face.front {
+                        // Too few words are left for the paragraph's own sign
+                        // to be one, and it isn't copied.
+                        line = line.chars().skip(face.front).collect();
+                    }
                     if y == from.0 {
                         first = Line::read(&line, at).place(self.face(y).slot(from.1));
                     }
                 }
-                let inside = y == from.0
-                    && (face.slot(from.1) > 0
-                        || self.clean && from.0 == to.0 && !whole_rows && !full_cut);
                 let form = if inside {
                     line = clean::split(&line, first, at).1;
                     Form::Keep(Block::Text, y)
