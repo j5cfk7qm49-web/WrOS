@@ -45,6 +45,19 @@ fn text(words: &str) -> (Block, String) {
     (Block::Text, words.into())
 }
 
+#[test]
+fn replacing_visible_words_keeps_the_marks_outside_the_match() {
+    use grimoire_core::search::Opts;
+
+    let mut e = page("The *Kestrel* sailed at dawn. **O**nce more. ❤️Kestrel.");
+    for (find, replace) in [("Kestrel sailed", "tern flew"), ("Once", "Now"), ("Kestrel", "Tern")] {
+        assert_eq!(e.replace_matches(find, replace, Opts::default()), 1, "{find}");
+    }
+    assert_eq!(shown(&e), [text("The tern flew at dawn. Now more. ❤️Tern.")]);
+    assert!(e.undo());
+    assert_eq!(shown(&e), [text("The tern flew at dawn. Now more. ❤️Kestrel.")]);
+}
+
 fn heading(words: &str) -> (Block, String) {
     (Block::Heading(1), words.into())
 }
