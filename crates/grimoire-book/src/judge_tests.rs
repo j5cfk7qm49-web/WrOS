@@ -371,3 +371,19 @@ fn r4_two_subtitles_need_a_decision() {
     });
     asks(&a, &b);
 }
+
+#[test]
+fn r7_a_recovered_scene_keeps_leading_breaks() {
+    let (mut a, mut b) = two();
+    let state = b.state();
+    let (id, chapter) = state
+        .texts
+        .iter()
+        .find(|(_, text)| text.kind == Kind::Chapter)
+        .unwrap();
+    let copy = format!("\n\n\n\nFound.{}", chapter.typst);
+    b.take_copy(id, &copy).unwrap();
+    fits(&mut a, &b);
+    let state = a.state();
+    assert_eq!(state.texts[id].scenes().1[0].1, "\n\nFound.");
+}

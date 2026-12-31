@@ -296,6 +296,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r7_the_album_checks_replaced_pictures() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut album = Album::default();
+        let file = "leaf.png";
+        let path = dir.path().join(file);
+        let png = include_bytes!("../../tests/fixtures/red-30x20.png");
+        for good in [true, false] {
+            let data = if good {
+                png.to_vec()
+            } else {
+                vec![0; png.len()]
+            };
+            fs::write(&path, data).unwrap();
+            fs::File::open(&path)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+            assert_eq!(album.find(dir.path(), file).is_some(), good);
+            fs::rename(&path, path.with_extension(good.to_string())).unwrap();
+        }
+    }
+
+    #[test]
     fn r5_a_picture_stays_eligible_after_the_helper_exits() {
         let dir = tempfile::tempdir().unwrap();
         let file = "orchard.png";
