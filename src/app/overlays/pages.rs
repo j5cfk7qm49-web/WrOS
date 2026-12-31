@@ -10,7 +10,7 @@ use grimoire_core::export_print::{self, Trim};
 use grimoire_core::project::{EbookMeta, PaperbackMeta, Project, ProjectMeta};
 use grimoire_core::submission::{Choice, Contact};
 use grimoire_core::{days, export, novel_toml};
-use std::path::PathBuf;
+use std::path::Path;
 
 const W: u16 = 76;
 const SAVES: &str = "save and close";
@@ -142,6 +142,10 @@ fn as_published(typed: &str, today: NaiveDate) -> String {
     )
 }
 
+fn inside_project(root: &Path, file: &Path) -> bool {
+    matches!((root.canonicalize(), file.canonicalize()), (Ok(root), Ok(file)) if file.starts_with(root))
+}
+
 /// What the cover's row says: which picture the ebook gets, as things are.
 fn cover_says(project: &Project, typed: &str) -> String {
     let Some(from) = typed_path(&project.root, typed) else {
@@ -157,7 +161,7 @@ fn cover_says(project: &Project, typed: &str) -> String {
         "There's no picture there.".into()
     } else if !export::is_cover(&from) {
         "That isn't a JPEG or a PNG, the two kinds an e-reader shows.".into()
-    } else if from.starts_with(&project.root) {
+    } else if inside_project(&project.root, &from) {
         "There it is, in the project's folder.".into()
     } else {
         "There it is. A copy goes in the project's folder when you save.".into()
@@ -507,9 +511,8 @@ impl App {
             }
         }
         let mut said = "ebook details saved".to_string();
-        let new: Option<PathBuf> = (now.cover != was.cover)
-            .then(|| typed_path(&self.project.root, &now.cover))
-            .flatten();
+        let new = typed_path(&self.project.root, &now.cover)
+            .filter(|from| now.cover != was.cover || !inside_project(&self.project.root, from));
         if let Some(from) = new {
             if !from.is_file() {
                 said = format!("saved, but there's no picture at {}", now.cover);

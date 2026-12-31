@@ -53,7 +53,7 @@ The *Settings* menu opens Settings on one of its six groups, in a box over the p
 - **Reading voice…**: the voice for *Read aloud* (see *Revision*). Its speed is set while it reads, with `-` and `+`.
 - **Manuscript look…**: the submission manuscript's format (see *Compile*).
 - **Paperback look…**: the printed book's page size, font and size of text (see *Paperback & EPUB*).
-- **Ebook details…**: the cover, description, ISBN and the rest a shop asks for.
+- **Ebook details…**: the cover, description, ISBN and the rest a shop asks for. If a cover outside the project could not be copied, save the details again when the picture is available.
 - **Author details…**: your name and contact block for the title page.
 
 Open **Settings › Look and keyboard › Keyboard › Keyboard shortcuts** to give an
