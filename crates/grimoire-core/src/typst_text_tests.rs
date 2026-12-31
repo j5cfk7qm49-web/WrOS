@@ -28,6 +28,29 @@ fn r6_text_inline_typst_content_does_not_become_a_heading_or_list() {
     assert!(structural(&typst_syntax::parse(&to_typst("# Door"))));
 }
 
+/// A sign that would begin a list or a heading is kept as a word by a
+/// backslash. With words typed before it in Source it needs none, and the line
+/// stays the writer's words and no block of source.
+#[test]
+fn words_typed_before_a_protected_sign_in_source_stay_words() {
+    for line in [
+        "7.", "7. Door", "- eggs", "-", "+ eggs", "+", "/ eggs", "= Door", "== Door", "==",
+    ] {
+        for (front, before, after) in [
+            ("", "", ""),
+            ("{.center} ", "#align(center)[", "]"),
+            ("> ", "#quote(block: true)[\n  ", "\n]"),
+        ] {
+            let typst = to_typst(&format!("{front}{line}"));
+            let inside = typst.strip_prefix(before).and_then(|t| t.strip_suffix(after));
+            let inside = inside.unwrap_or_else(|| panic!("{line}: {typst}"));
+            assert!(inside.starts_with('\\'), "{line}: {typst}");
+            let typed = format!("{before}Lamp {inside}{after}");
+            assert_eq!(to_working(&typed), format!("{front}Lamp {line}"), "{typed}");
+        }
+    }
+}
+
 /// Each way of saying something, in both.
 const FORMS: &[(&str, &str)] = &[
     ("The rain came.", "The rain came."),

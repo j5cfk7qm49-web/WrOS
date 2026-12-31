@@ -94,6 +94,78 @@ fn whatever_replaces_a_selection_leaves_both_sides_in_their_own_style() {
     }
 }
 
+/// The marks of a pasted word stand right beside those of the page, and must
+/// not pair up with them.
+#[test]
+fn a_pasted_word_keeps_its_style_beside_words_that_have_one() {
+    const PLAIN: [bool; 2] = [false, false];
+    const ITALIC: [bool; 2] = [true, false];
+    const BOLD: [bool; 2] = [false, true];
+    let table = [
+        ("{.center} *1. é1à*", 0, "*1. w2*", [ITALIC, ITALIC]),
+        ("*rain*", 0, "*w2*", [ITALIC, ITALIC]),
+        ("**rain**", 0, "*w2* ", [ITALIC, BOLD]),
+        ("**rain**", 4, " *w2*", [ITALIC, BOLD]),
+        ("**rain fell**", 5, "*w2* ", [ITALIC, BOLD]),
+        ("*rain fell*", 5, "**w2** ", [BOLD, ITALIC]),
+        ("rain fell", 5, "**w2** ", [BOLD, PLAIN]),
+    ];
+    for (original, at, put, [new, old]) in table {
+        let mut e = page(original);
+        go(&mut e, 0, at);
+        e.insert_str(put);
+        for (c, look) in looks(&e) {
+            let want = if "w2".contains(c) { new } else { old };
+            // The number is there twice, and once it's a pasted one.
+            assert_eq!(look, want, "{c} of {put:?} in {original:?}: {:?}", e.text());
+        }
+        let words: String = shown(&e).into_iter().map(|line| line.1).collect();
+        assert!(!words.contains('*'), "{put:?} in {original:?}: {words:?}");
+        assert!(e.undo());
+        assert_eq!(e.text(), original);
+    }
+}
+
+/// The same for the first and the last of several pasted lines.
+#[test]
+fn pasted_lines_keep_their_style_beside_words_that_have_one() {
+    for (original, put, words) in [
+        ("*rain*", "*w1*\n*w2*", ["raw1", "w2in"]),
+        ("**rain**", "**w1**\n**w2**", ["raw1", "w2in"]),
+        ("*rain*\\\nfell", "*w1*\n*w2*", ["raw1", "w2in"]),
+    ] {
+        let mut e = page(original);
+        let look = e.face(0).cells[0].look;
+        go(&mut e, 0, 2);
+        e.insert_str(put);
+        for (y, words) in words.into_iter().enumerate() {
+            assert_eq!(shown(&e)[y], text(words), "{put:?} in {original:?}");
+            assert!(e.face(y).cells.iter().all(|cell| cell.look == look));
+        }
+        assert_eq!(e.face(1).goes_on, original.contains('\\'), "{original:?}");
+        write(&mut e, "x");
+        assert_eq!(shown(&e)[1], text("w2xin"), "the cursor is behind the paste");
+    }
+}
+
+/// What was cut can leave the cursor inside the mark that ends the italics,
+/// and the sign for the next line stands behind that mark.
+#[test]
+fn a_paragraph_goes_on_after_lines_pasted_at_the_end_of_italics() {
+    let original = "*rain* fell\\\nall night";
+    let mut e = page(original);
+    choose(&mut e, (0, 2), (0, 11));
+    e.replace_selection_with("in\nsnow");
+    let lines = [text("rain"), text("snow"), text("all night")];
+    assert_eq!(shown(&e), lines, "{:?}", e.text());
+    assert!(e.face(1).goes_on, "{:?}", e.text());
+
+    let mut e = page("*rain*\\\nall night");
+    e.place(0, 5);
+    e.insert_str(" and\nsnow");
+    assert!(e.face(1).goes_on, "{:?}", e.text());
+}
+
 /// An empty line between lines of one paragraph looks like any empty line, so
 /// a line pasted there becomes what it would become on any other.
 #[test]

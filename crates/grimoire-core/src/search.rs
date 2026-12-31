@@ -1008,6 +1008,27 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// The page hides the signs round a comment, but a word beside it is still
+    /// a word of its own, in bold as in plain letters.
+    #[test]
+    fn a_word_beside_a_comment_is_found_in_italics_too() {
+        for words in [
+            "%%later%%rain",
+            "rain%%later%%",
+            "%%one%%rain%%two%%",
+            "%%later%% rain",
+        ] {
+            for mark in ["", "*", "**", "***"] {
+                let line = format!("{mark}{words}{mark}");
+                let at = line.find("rain").unwrap();
+                let found = matches_in(&line, At::default(), "rain", Opts::default());
+                assert_eq!(found, [(at, at + 4)], "{line}");
+            }
+        }
+        // Half a word in italics is still no word.
+        assert!(matches_in("un*rain*ed", At::default(), "rain", Opts::default()).is_empty());
+    }
+
     #[test]
     fn what_a_keyboard_types_finds_what_a_printed_page_shows() {
         // (in the draft, typed, where it is)
