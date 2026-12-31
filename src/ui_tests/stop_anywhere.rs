@@ -1080,6 +1080,21 @@ fn an_older_export_is_there_until_the_new_one_is() {
 /// the scene. If the copy is cut short, the start after it takes the empty one
 /// for the scene.
 #[test]
+fn a_move_stopped_before_the_copy_begins_keeps_the_scene_in_the_chapter() {
+    for call in ["openat .grimoire-moving-0", "write .wros-pouring-"] {
+        let Some(mut l) = Laptop::new("move") else {
+            return;
+        };
+        l.disk_like = "plain";
+        assert!(l.work(Some((call, 1))));
+        let look = l.look();
+        let scenes = look["folders"]["Documents/The Lamp"]["scenes"].as_array().unwrap();
+        assert!(scenes.iter().any(|s| s["title"] == "Tide"
+            && s["text"].as_str().unwrap().contains("tide301 came in302")), "{call}: {scenes:?}");
+    }
+}
+
+#[test]
 fn a_scene_whose_move_stops_on_a_network_drive_keeps_its_words() {
     let Some(mut l) = Laptop::new("move") else {
         return;
