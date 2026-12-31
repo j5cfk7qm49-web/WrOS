@@ -288,6 +288,36 @@ fn an_answer_from_google_drive_counts_only_for_the_forget_it_was_asked_for() {
     assert_eq!(asked(), 2);
 }
 
+/// Both work in the project's folder, and Forget doesn't begin while a sync runs.
+#[test]
+fn no_sync_begins_while_a_project_forgets() {
+    let mut d = talkative("forget-no-sync");
+    fs::write(d.root.join(".grimoire/sync.json"), "{}").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("wros-sync");
+    fs::write(&script, r#"print('{"ok": true, "data": {}}')"#).unwrap();
+    let backup = &mut d.app.deck.shell.backup;
+    backup.sync.script = Some(script);
+    backup.status.google_connected = true;
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &_, _| {
+        let _ = wait.recv();
+        Ok(())
+    };
+    d.app.forgetting = Some(crate::backup_service::spawn_work("forget", work).unwrap());
+    let begins = |d: &mut Desk| {
+        (0..3).any(|_| {
+            d.app.tick_sync();
+            d.app.deck.shell.backup.sync.has_work()
+        })
+    };
+    let early = begins(&mut d);
+    go.send(()).unwrap();
+    until(&mut d, "the end of it", |app| app.forgetting.is_none());
+    assert!(!early, "a sync began in the middle of it");
+    assert!(begins(&mut d), "it comes afterwards");
+}
+
 /// The history of the project may be on its way to Google Drive at that moment.
 #[test]
 fn clearing_google_drive_waits_for_its_turn() {
