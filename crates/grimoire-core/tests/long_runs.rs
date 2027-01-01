@@ -113,3 +113,19 @@ fn a_cut_into_a_heading_of_signs_leaves_no_sign_of_it() {
     assert_eq!(cut("# Part ***", 4), "The lamp ***");
     assert_eq!(cut("• Part ***", 4), "The lamp ***");
 }
+
+/// A line has a word in italics, and ends with a quote or a bracket that was
+/// just opened, right behind a word. Made bold as a whole it stays as it was.
+#[test]
+fn a_line_that_ends_in_an_open_quote_can_be_made_bold() {
+    for text in ["*Ada* said: “", "*Ada* said—“", "*他*说：“"] {
+        let mut e = page(text);
+        let all = e.face(0).cells.len();
+        choose(&mut e, (0, 0), (0, all));
+        e.toggle_wrap("**");
+        let words: String = shown(&e).remove(0).1;
+        let bold = in_look(&e, 0, 1);
+        let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+        assert_eq!(letters(&bold), letters(&words), "{text}: {:?}", e.text());
+    }
+}
