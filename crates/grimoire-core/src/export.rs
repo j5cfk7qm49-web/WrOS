@@ -33,20 +33,31 @@ use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use crate::clean::Side;
+use crate::codex;
 use crate::manuscript::{Section, commas, numbered, rounded_words, section_of, spell};
 use crate::notes;
+use crate::pictures::{Alone, alone};
 use crate::project::{Kind, Node, Project};
+use crate::prose::{heading, inline, is_scene_break, plain, without_links};
 use crate::submission::{
     ChapterHeading, Contact, FirstParagraph, Format, Manuscript, Paper, Spacing,
 };
 use crate::typeset;
+pub use drawn::Pictures;
 
 mod docx_footnotes;
+mod drawn;
 mod epub_footnotes;
 mod footnote_source;
 mod mla;
+pub(crate) mod noted;
+pub mod page;
+mod pages;
+
+pub(crate) use mla::typst_string;
 
 /// Roughly how much of a novel fits on one double-spaced manuscript page.
 const WORDS_PER_PAGE: usize = 250;
@@ -149,6 +160,9 @@ pub struct Exported {
     pub tks: Vec<String>,
     /// Scenes, chapters and parts left out because nothing was written in them.
     pub empty: usize,
+    /// Files of an earlier export that somebody worked in, where they are
+    /// now. See [`crate::made`].
+    pub kept: Vec<PathBuf>,
     /// The PDF couldn't be made, and why. The other files were still written.
     pub pdf_error: Option<String>,
     /// Anything else worth saying about what was (or wasn't) written, e.g.
@@ -162,6 +176,12 @@ pub struct Exported {
     pub paperback_document: Option<(String, PathBuf)>,
     /// Prepared Typst layout for the desk's background PDF worker.
     pub mla_document: Option<(String, PathBuf)>,
+    /// The manuscript and the paperback as Typst, for a PDF without
+    /// LibreOffice ([`crate::pdf::print`]).
+    pub manuscript_typst: Option<String>,
+    pub paperback_typst: Option<String>,
+    /// For the PDFs that are still to be made.
+    pub pictures: Pictures,
 }
 
 /// The book's top-level parts (acts), in order: node index and title.
@@ -204,7 +224,7 @@ pub struct ExportPreflight {
 /// Review original source selected for export. Indices are transient and are
 /// never persisted or used for navigation. This is not a rendered-output check.
 pub fn preflight(p: &Project, opts: &ExportOptions) -> Result<ExportPreflight> {
-    p.ensure_whole()?;
+    ensure_available(p, opts.parts.as_deref(), &editions(opts))?;
     if !(opts.docx || opts.pdf || opts.epub || opts.markdown || opts.paperback) {
         bail!("nothing to review — choose at least one export format");
     }
@@ -226,7 +246,7 @@ pub fn preflight(p: &Project, opts: &ExportOptions) -> Result<ExportPreflight> {
             || (n.area == crate::project::Area::BackMatter
                 && ((opts.epub && enabled(Edition::Ebook))
                     || (opts.paperback && enabled(Edition::Paperback))));
-        if included && !prose(&n.body, p.meta.manuscript.spaced_hyphen).is_empty() {
+        if included && !prose(p, &n.body, p.meta.manuscript.spaced_hyphen).is_empty() {
             indices.push(i);
         }
     }
@@ -340,20 +360,66 @@ pub fn preflight(p: &Project, opts: &ExportOptions) -> Result<ExportPreflight> {
     Ok(ExportPreflight { report })
 }
 
+/// Every picture this export shows, read before anything is written.
+fn pictures_of(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Pictures> {
+    let mut others = Vec::new();
+    if p.meta.uses_mla() {
+        // The MLA reader also recognises a picture inside a quotation.
+        for &i in &b.source_indices {
+            let body = &p.nodes[i].body;
+            if !body.contains("![") {
+                continue;
+            }
+            let text = notes::strip_notes(body);
+            let events: Vec<_> = pulldown_cmark::Parser::new_ext(
+                &text,
+                pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_FOOTNOTES,
+            )
+            .collect();
+            for at in 0..events.len() {
+                if let Some((line, _)) = footnote_source::picture_at(&events, at) {
+                    others.push(Cow::Owned(line));
+                }
+            }
+        }
+    } else {
+        for edition in editions(opts) {
+            others.extend(front_pages(p, edition));
+            if edition != Edition::Manuscript {
+                others.extend(back_pages(p, edition));
+            }
+        }
+    }
+    let scenes = b.pieces.iter().flat_map(|piece| match piece {
+        // A paper reads its own, above.
+        _ if p.meta.uses_mla() => &[][..],
+        Piece::Part { .. } => &[][..],
+        Piece::Chapter { scenes, .. } => &scenes[..],
+        Piece::Scene(scene) => std::slice::from_ref(scene),
+    });
+    let hyphen = (!p.meta.uses_mla()).then_some(p.meta.manuscript.spaced_hyphen);
+    let texts = scenes.chain(&others).map(|text| &**text);
+    Pictures::of(&p.root, texts, hyphen)
+}
+
 /// Write the chosen formats to `<book>/exports/`.
 #[expect(
     clippy::expect_used,
     reason = "Word bytes are prepared under the same docx or PDF condition"
 )]
 pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
-    p.ensure_whole()?;
+    ensure_available(p, opts.parts.as_deref(), &editions(opts))?;
     if !(opts.docx || opts.pdf || opts.epub || opts.markdown || opts.paperback) {
-        bail!("nothing to export — choose Word, PDF, Paperback, EPUB or Markdown");
+        bail!("nothing to export. Choose Word, PDF, Paperback, EPUB or Markdown");
     }
     let mut book = book(p, opts.parts.as_deref(), opts.scope)?;
     if book.pieces.is_empty() {
         bail!("there's nothing written to export yet");
     }
+    if !crate::project::is_here(&p.root) {
+        bail!(crate::project::AWAY);
+    }
+    book.pictures = pictures_of(p, &book, opts)?;
     if p.meta.uses_mla() {
         return mla::export(p, &book, opts);
     }
@@ -391,13 +457,18 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
     };
     let dir = p.root.join("exports");
     std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-    let stem = slug(book.name);
+    let stem = format!(
+        "{}{}",
+        slug(book.name),
+        scope_suffix(&book, opts.parts.is_some(), opts.scope)
+    );
     let manuscript = manuscript_stem(&book, opts.parts.is_some(), opts.scope);
 
     let mut files = Vec::new();
+    let mut kept = Vec::new();
     let mut put = |name: &str, bytes: &[u8]| -> Result<PathBuf> {
         let path = dir.join(name);
-        crate::atomic::write(&path, bytes)?;
+        kept.extend(crate::made::put(&p.root, &path, bytes)?);
         files.push(path.clone());
         Ok(path)
     };
@@ -407,19 +478,33 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
             &format!("{manuscript}.docx"),
             &manuscript_docx.as_ref().expect("Word edition prepared").0,
         )?;
-        if opts.pdf {
+        if opts.pdf && crate::pdf::has_typst() {
+            let path = docx_path.with_extension("pdf");
+            let document = &manuscript_docx.as_ref().expect("Word edition prepared").2;
+            match crate::pdf::print(document, &book.pictures, &path) {
+                Ok(aside) => {
+                    kept.extend(aside);
+                    files.push(path);
+                }
+                Err(e) => pdf_error = Some(format!("{e:#}")),
+            }
+        } else if opts.pdf {
             match crate::pdf::find() {
                 None => pdf_error = Some(crate::pdf::HOW_TO_GET.to_string()),
-                Some(office) => match crate::pdf::convert(&office, &docx_path) {
-                    Ok(pdf) => files.push(pdf),
-                    Err(e) => pdf_error = Some(format!("{e:#}")),
-                },
+                Some(office) => {
+                    let old = docx_path.with_extension("pdf");
+                    kept.extend(crate::made::step_aside(&p.root, &old)?);
+                    match crate::pdf::convert(&office, &docx_path) {
+                        Ok(pdf) => files.push(pdf),
+                        Err(e) => pdf_error = Some(format!("{e:#}")),
+                    }
+                }
             }
         }
     }
     let mut put = |name: &str, bytes: &[u8]| -> Result<()> {
         let path = dir.join(name);
-        crate::atomic::write(&path, bytes)?;
+        kept.extend(crate::made::put(&p.root, &path, bytes)?);
         files.push(path);
         Ok(())
     };
@@ -431,6 +516,7 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
     }
     let mut notes: Vec<_> = citation_issues.into_iter().map(|i| i.message).collect();
     let mut paperback_document = None;
+    let mut paperback_typst = None;
     if opts.paperback {
         let submission = std::mem::replace(&mut book.front, front_pages(p, Edition::Paperback));
         let mut layout = crate::export_print::Layout::from_meta(&p.meta.paperback);
@@ -446,11 +532,34 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
         // Named like the manuscript: `Marlowe_The-Salt-Archive_Paperback`.
         let paper = manuscript.replacen("_Manuscript", "_Paperback", 1);
         let docx_path = dir.join(format!("{paper}.docx"));
-        crate::atomic::write(&docx_path, &docx_bytes)?;
+        kept.extend(crate::made::put(&p.root, &docx_path, &docx_bytes)?);
         files.push(docx_path.clone());
         let pdf_path = docx_path.with_extension("pdf");
-        if opts.paperback_pdf {
-            match crate::export_print::to_pdf(&document, &pdf_path) {
+        if crate::pdf::has_typst() {
+            let face = crate::pdf::face(&print.layout.font);
+            if !face.family.eq_ignore_ascii_case(&print.layout.font) {
+                notes.push(format!(
+                    "the paperback's PDF is set in {}: {} isn't on this computer",
+                    face.family, print.layout.font
+                ));
+            }
+            paperback_typst = Some(crate::export_print::typeset(&book, &print, &face)?);
+        }
+        if opts.paperback_pdf
+            && let Some(document) = &paperback_typst
+        {
+            match crate::pdf::print(document, &book.pictures, &pdf_path) {
+                Ok(aside) => {
+                    kept.extend(aside);
+                    files.push(pdf_path);
+                }
+                Err(e) => notes.push(format!("couldn't make the paperback's PDF: {e:#}")),
+            }
+        } else if opts.paperback_pdf {
+            if crate::pdf::find().is_some() {
+                kept.extend(crate::made::step_aside(&p.root, &pdf_path)?);
+            }
+            match crate::export_print::to_pdf(&document, &book.pictures, &pdf_path) {
                 Ok(pdf) => files.push(pdf),
                 Err(e) => notes.push(format!("{e:#}")),
             }
@@ -467,11 +576,15 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
         pages: pages(&book),
         tks: book.tks.clone(),
         empty: book.empty,
+        kept,
         pdf_error,
         notes,
-        manuscript_footnotes: manuscript_docx.as_ref().map_or(0, |(_, count)| *count),
+        manuscript_footnotes: manuscript_docx.as_ref().map_or(0, |(_, count, _)| *count),
         paperback_document,
         mla_document: None,
+        manuscript_typst: manuscript_docx.map(|(_, _, typst)| typst),
+        paperback_typst,
+        pictures: book.pictures.clone(),
     })
 }
 
@@ -485,6 +598,12 @@ fn manuscript_stem(b: &Book, some_parts: bool, scope: Scope) -> String {
     } else {
         format!("{name}_{title}_Manuscript")
     };
+    stem.push_str(&scope_suffix(b, some_parts, scope));
+    stem
+}
+
+fn scope_suffix(b: &Book, some_parts: bool, scope: Scope) -> String {
+    let mut stem = String::new();
     if some_parts {
         let kept: Vec<String> = b
             .pieces
@@ -525,6 +644,8 @@ pub(crate) struct Book<'a> {
     /// count, whatever part of it this export holds.
     pub total: usize,
     pub pieces: Vec<Piece<'a>>,
+    /// The pictures its scenes name, once an export has read them.
+    pub pictures: Pictures,
     /// Project indices retained only for this in-memory compiled selection.
     source_indices: Vec<usize>,
     /// Words, chapters and scenes in this export.
@@ -572,11 +693,58 @@ pub(crate) enum Edition {
     Ebook,
 }
 
+fn editions(opts: &ExportOptions) -> Vec<Edition> {
+    [
+        (opts.docx || opts.pdf || opts.markdown, Edition::Manuscript),
+        (opts.epub, Edition::Ebook),
+        (opts.paperback, Edition::Paperback),
+    ]
+    .into_iter()
+    .filter_map(|(wanted, edition)| wanted.then_some(edition))
+    .collect()
+}
+
+pub(crate) fn ensure_available(
+    p: &Project,
+    _parts: Option<&[usize]>,
+    editions: &[Edition],
+) -> Result<()> {
+    use crate::project::Area;
+    for n in &p.nodes {
+        if n.parked || !n.compile || (n.disk.unavailable.is_none() && !n.read_only) {
+            continue;
+        }
+        let included = match n.area {
+            // Even a selection uses the whole manuscript for counts and chapter numbers.
+            Area::Manuscript => true,
+            Area::FrontMatter | Area::BackMatter => editions.iter().any(|edition| {
+                (n.area != Area::BackMatter || *edition != Edition::Manuscript)
+                    && edition_of(p, n).is_none_or(|e| e == *edition)
+            }),
+            _ => false,
+        };
+        if included {
+            let reason = n
+                .disk
+                .unavailable
+                .as_ref()
+                .map_or("convert this scene to UTF-8 before exporting", |why| {
+                    why.why.as_str()
+                });
+            bail!(
+                "{} can't be read yet: {reason}. Nothing was written.",
+                n.path.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 fn edition_of(p: &Project, n: &Node) -> Option<Edition> {
     let fm = n.area.path(&p.root);
     let first = n.path.strip_prefix(&fm).ok()?.components().next()?;
     let folder = fm.join(first);
-    if folder == n.path {
+    if folder == n.path && n.kind == Kind::Scene {
         return None;
     }
     let name = p
@@ -599,7 +767,7 @@ pub(crate) fn front_pages(p: &Project, edition: Edition) -> Vec<Cow<'_, str>> {
         .iter()
         .filter(|n| n.kind == Kind::Scene && n.front_matter && n.compile)
         .filter(|n| edition_of(p, n).is_none_or(|e| e == edition))
-        .map(|n| prose(&n.body, hyphen))
+        .map(|n| prose(p, &n.body, hyphen))
         .filter(|body| !body.is_empty())
         .collect()
 }
@@ -614,17 +782,40 @@ pub(crate) fn back_pages(p: &Project, edition: Edition) -> Vec<Cow<'_, str>> {
             n.kind == Kind::Scene && n.area == crate::project::Area::BackMatter && n.compile
         })
         .filter(|n| edition_of(p, n).is_none_or(|e| e == edition))
-        .map(|n| prose(&n.body, hyphen))
+        .map(|n| prose(p, &n.body, hyphen))
         .filter(|body| !body.is_empty())
         .collect()
 }
 
-/// The ebook's cover: `[ebook] cover` in novel.toml, or a `cover.jpg` /
-/// `cover.png` in the book's folder or its Ebook front matter. Only a real
-/// JPEG or PNG counts — anything else would make an EPUB readers reject.
-pub(crate) fn find_cover(p: &Project) -> Option<(&'static str, Vec<u8>)> {
+/// What kind of picture a file is, by how it starts. An EPUB may hold a JPEG
+/// or a PNG as its cover; e-readers reject one with anything else in it.
+fn picture_kind(start: &[u8]) -> Option<&'static str> {
+    if start.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpeg")
+    } else if start.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("png")
+    } else {
+        None
+    }
+}
+
+/// The first bytes of a file, without reading all of a large one.
+fn start_of(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut start = Vec::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(16)
+        .read_to_end(&mut start)
+        .ok()?;
+    Some(start)
+}
+
+/// Where an ebook's cover may be: the file `named` in the settings, then a
+/// `cover.jpg` / `cover.png` in the book's folder or its Ebook front matter.
+fn cover_places(p: &Project, named: &str) -> Vec<PathBuf> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    let named = p.meta.ebook.cover.trim();
+    let named = named.trim();
     if !named.is_empty() {
         candidates.push(p.root.join(named));
     }
@@ -649,27 +840,108 @@ pub(crate) fn find_cover(p: &Project) -> Option<(&'static str, Vec<u8>)> {
             candidates.push(d.join(name));
         }
     }
-    candidates.into_iter().find_map(|path| {
-        let bytes = std::fs::read(&path).ok()?;
-        let kind = if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-            "jpeg"
-        } else if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            "png"
-        } else {
-            return None;
+    candidates
+}
+
+/// The ebook's cover. Only a real JPEG or PNG counts.
+pub(crate) fn find_cover(p: &Project) -> Option<(&'static str, Vec<u8>)> {
+    cover_places(p, &p.meta.ebook.cover)
+        .into_iter()
+        .find_map(|path| {
+            let bytes = std::fs::read(&path).ok()?;
+            Some((picture_kind(&bytes)?, bytes))
+        })
+}
+
+/// Which file would be the cover, with `named` as `[ebook] cover`.
+pub fn cover_file(p: &Project, named: &str) -> Option<PathBuf> {
+    cover_places(p, named)
+        .into_iter()
+        .find(|path| is_cover(path))
+}
+
+/// Whether a file is a picture an ebook can have as its cover.
+pub fn is_cover(path: &Path) -> bool {
+    start_of(path).is_some_and(|s| picture_kind(&s).is_some())
+}
+
+/// What `[ebook] cover` should say for the picture at `from`. One that's
+/// outside the book is copied in beside the scenes, so the book keeps its
+/// cover when it's moved, synced or backed up. Nothing is ever overwritten:
+/// with another cover there already, the new one gets a name of its own.
+pub fn bring_cover(root: &Path, from: &Path) -> Result<String> {
+    use std::io::Read;
+    if let Some(inside) = crate::pictures::relative_file(root, from) {
+        return Ok(inside);
+    }
+    let bytes = crate::atomic::read_ordinary(from)
+        .with_context(|| format!("couldn't read {}", from.display()))?;
+    let ext = match picture_kind(&bytes) {
+        Some("jpeg") => "jpg",
+        Some(kind) => kind,
+        None => anyhow::bail!(
+            "{} isn't a JPEG or a PNG",
+            from.file_name().unwrap_or_default().to_string_lossy()
+        ),
+    };
+    for n in 1.. {
+        #[cfg(test)]
+        tests::COVER_NAMES.with(|try_name| {
+            if let Some(visit) = try_name.get() {
+                visit(n);
+            }
+        });
+        let name = match n {
+            1 => format!("cover.{ext}"),
+            n => format!("cover-{n}.{ext}"),
         };
-        Some((kind, bytes))
-    })
+        let to = root.join(&name);
+        match std::fs::symlink_metadata(&to) {
+            Ok(m) if m.is_file() && m.len() == bytes.len() as u64 => {
+                if crate::atomic::open_ordinary(&to, false).is_ok_and(|file| {
+                    let mut there = Vec::new();
+                    file.take(m.len() + 1).read_to_end(&mut there).is_ok() && there == bytes
+                }) {
+                    return Ok(name);
+                }
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::NotFound
+                    && crate::pictures::put_new(&to, &bytes)? =>
+            {
+                return Ok(name);
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+            // Taken, by another picture or by a concurrent publication.
+            _ => {}
+        }
+    }
+    unreachable!("there's always a next number")
 }
 
 /// A scene's text as it goes into the book: `%% notes %%` out, TKs kept
-/// (see [`Book::tks`]), trimmed, and book typography done. Footnoted source
-/// retains its syntax until the publishing adapters typeset parsed text runs.
-pub(crate) fn prose(body: &str, hyphen: typeset::SpacedHyphen) -> Cow<'_, str> {
+/// (see [`Book::tks`]), links as the words a reader sees, trimmed, and book
+/// typography done. Footnoted source retains its syntax until the publishing
+/// adapters typeset parsed text runs.
+fn printable<'t>(p: &Project, body: &'t str) -> Cow<'t, str> {
     let noted = notes::strip_notes(body);
-    let trimmed: Cow<'_, str> = match noted {
-        Cow::Borrowed(b) => Cow::Borrowed(b.trim()),
-        Cow::Owned(o) => Cow::Owned(o.trim().to_string()),
+    match noted {
+        Cow::Borrowed(b) => match without_links(b, |target| codex::link_name(p, target)) {
+            Cow::Borrowed(b) => Cow::Borrowed(b.trim()),
+            Cow::Owned(o) => Cow::Owned(o.trim().to_string()),
+        },
+        Cow::Owned(o) => {
+            let linked = without_links(&o, |target| codex::link_name(p, target));
+            Cow::Owned(linked.trim().to_string())
+        }
+    }
+}
+
+pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphen) -> Cow<'t, str> {
+    let trimmed = printable(p, body);
+    let trimmed = match continuation_words(&trimmed) {
+        Some(words) => Cow::Owned(words),
+        None => trimmed,
     };
     // Footnote labels, link targets and table delimiters must reach the
     // Markdown parser intact. Publishing adapters typeset parsed prose runs;
@@ -683,7 +955,7 @@ pub(crate) fn prose(body: &str, hyphen: typeset::SpacedHyphen) -> Cow<'_, str> {
             return trimmed;
         }
     }
-    let typeset = match typeset::body(&trimmed, hyphen, is_break) {
+    let typeset = match book_typography(&trimmed, hyphen) {
         Cow::Owned(o) => Some(o),
         Cow::Borrowed(_) => None,
     };
@@ -691,6 +963,38 @@ pub(crate) fn prose(body: &str, hyphen: typeset::SpacedHyphen) -> Cow<'_, str> {
         Some(o) => Cow::Owned(o),
         None => trimmed,
     }
+}
+
+/// An export sets alignment once per paragraph. Read later side signs
+/// as formatting too, so they never become words in a continuation.
+fn continuation_words(body: &str) -> Option<String> {
+    if !body.contains("\\\n{.") {
+        return None;
+    }
+    let lines: Vec<_> = body.split('\n').collect();
+    let at = crate::clean::paragraphs(&lines);
+    let mut changed = false;
+    let words: Vec<_> = lines
+        .into_iter()
+        .zip(at)
+        .map(|(line, at)| {
+            if !at.source && at.scan.is_continued() {
+                let (side, words) = Side::of(line);
+                changed |= side != Side::Left;
+                words
+            } else {
+                line
+            }
+        })
+        .collect();
+    changed.then(|| words.join("\n"))
+}
+
+/// Curly quotes, dashes and ellipses in a scene's text.
+pub(crate) fn book_typography(text: &str, hyphen: typeset::SpacedHyphen) -> Cow<'_, str> {
+    // A picture's line has the name of a file in it.
+    let as_typed = |l: &str| is_scene_break(l) || (l.contains("![") && alone(l).is_some());
+    typeset::body(text, hyphen, as_typed)
 }
 
 /// Chapter folders named for what they are take no number and keep their own
@@ -777,7 +1081,7 @@ pub(crate) fn book<'a>(p: &'a Project, parts: Option<&[usize]>, scope: Scope) ->
     }
     match scope {
         Scope::Chapters { from, to } if from == 0 || to < from => {
-            bail!("chapters run from 1 — give a range like 1–3")
+            bail!("chapters are counted from 1. Give a range like 1-3")
         }
         Scope::Words(0) => bail!("give a number of words for the sample"),
         _ => {}
@@ -795,6 +1099,7 @@ pub(crate) fn book<'a>(p: &'a Project, parts: Option<&[usize]>, scope: Scope) ->
         front: front_pages(p, Edition::Manuscript),
         total: 0,
         pieces: Vec::new(),
+        pictures: Pictures::default(),
         source_indices: Vec::new(),
         words: 0,
         chapters: 0,
@@ -856,7 +1161,7 @@ fn gather<'a>(
                     }
                     continue;
                 }
-                let text = prose(&s.body, hyphen);
+                let text = prose(p, &s.body, hyphen);
                 if text.is_empty() {
                     if keep {
                         b.empty += 1;
@@ -897,7 +1202,7 @@ fn gather<'a>(
                 }
                 return;
             }
-            let text = prose(&n.body, hyphen);
+            let text = prose(p, &n.body, hyphen);
             if text.is_empty() {
                 if keep {
                     b.empty += 1;
@@ -1182,7 +1487,7 @@ fn number_len(s: &str) -> usize {
     0
 }
 
-fn to_roman(mut n: usize) -> String {
+pub(crate) fn to_roman(mut n: usize) -> String {
     const NUMERALS: [(usize, &str); 9] = [
         (100, "C"),
         (90, "XC"),
@@ -1260,171 +1565,192 @@ fn header_text(b: &Book) -> String {
 
 // ── Markdown, the text inside every format ───────────────────────────
 
-/// One styled stretch of a paragraph.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Run {
-    pub text: String,
-    pub italic: bool,
-    pub bold: bool,
-}
-
-/// Inline Markdown to runs: `*x*` and `_x_` italic, `**x**` and `__x__` bold,
-/// backslash escapes. A marker with nothing to pair with stays as typed, and
-/// an underscore inside a word is just an underscore.
-pub(crate) fn inline(s: &str) -> Vec<Run> {
-    let chars: Vec<char> = s.chars().collect();
-    let mut runs: Vec<Run> = Vec::new();
-    let mut buf = String::new();
-    let (mut italic, mut bold) = (None::<char>, None::<char>);
-
-    let flush = |buf: &mut String, runs: &mut Vec<Run>, italic: bool, bold: bool| {
-        if buf.is_empty() {
-            return;
-        }
-        match runs.last_mut() {
-            Some(r) if r.italic == italic && r.bold == bold => r.text.push_str(buf),
-            _ => runs.push(Run {
-                text: buf.clone(),
-                italic,
-                bold,
-            }),
-        }
-        buf.clear();
-    };
-
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c == '\\' && chars.get(i + 1).is_some_and(|n| n.is_ascii_punctuation()) {
-            buf.push(chars[i + 1]);
-            i += 2;
-            continue;
-        }
-        if c != '*' && c != '_' {
-            buf.push(c);
-            i += 1;
-            continue;
-        }
-
-        let end = i + chars[i..].iter().take_while(|&&d| d == c).count();
-        let before = i.checked_sub(1).map(|k| chars[k]);
-        let after = chars.get(end).copied();
-        let mut left = end - i;
-
-        if can_close(c, before, after) {
-            if left >= 2 && bold == Some(c) {
-                flush(&mut buf, &mut runs, italic.is_some(), true);
-                bold = None;
-                left -= 2;
-            }
-            if left >= 1 && italic == Some(c) {
-                flush(&mut buf, &mut runs, true, bold.is_some());
-                italic = None;
-                left -= 1;
-            }
-        }
-        if left > 0 && can_open(c, before, after) {
-            if left >= 2 && bold.is_none() && has_closer(&chars, end, c, 2) {
-                flush(&mut buf, &mut runs, italic.is_some(), false);
-                bold = Some(c);
-                left -= 2;
-            }
-            if left >= 1 && italic.is_none() && has_closer(&chars, end, c, 1) {
-                flush(&mut buf, &mut runs, false, bold.is_some());
-                italic = Some(c);
-                left -= 1;
-            }
-        }
-        for _ in 0..left {
-            buf.push(c);
-        }
-        i = end;
-    }
-    flush(&mut buf, &mut runs, italic.is_some(), bold.is_some());
-    runs
-}
-
-fn can_open(c: char, before: Option<char>, after: Option<char>) -> bool {
-    after.is_some_and(|a| !a.is_whitespace())
-        && (c == '*' || !before.is_some_and(char::is_alphanumeric))
-}
-
-fn can_close(c: char, before: Option<char>, after: Option<char>) -> bool {
-    before.is_some_and(|b| !b.is_whitespace())
-        && (c == '*' || !after.is_some_and(char::is_alphanumeric))
-}
-
-/// Is there a run of at least `need` markers later in the line that could close?
-fn has_closer(chars: &[char], from: usize, c: char, need: usize) -> bool {
-    let mut k = from;
-    while k < chars.len() {
-        if chars[k] == '\\' {
-            k += 2;
-            continue;
-        }
-        if chars[k] != c {
-            k += 1;
-            continue;
-        }
-        let end = k + chars[k..].iter().take_while(|&&d| d == c).count();
-        let before = k.checked_sub(1).map(|j| chars[j]);
-        if end - k >= need && can_close(c, before, chars.get(end).copied()) {
-            return true;
-        }
-        k = end;
-    }
-    false
-}
-
-pub(crate) fn plain(s: &str) -> String {
-    inline(s).into_iter().map(|r| r.text).collect()
-}
-
 /// A scene body, line by line. The editor keeps one paragraph to a line.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Block<'a> {
     Para(&'a str),
     Heading(&'a str),
     Break,
-    Quote(&'a str),
+    /// Lines set in from the margins, one under the other: a letter, a poem.
+    /// An empty one is the gap between two verses.
+    Quote(Vec<&'a str>),
+    /// One of a list, after its dot or its number.
+    Item(&'a str, &'a str),
+    /// In the middle of the page, or on the right. An empty one is the gap
+    /// between two verses.
+    Set(Side, &'a str),
+    /// A picture, and its line as it was typed.
+    Picture(Alone<'a>, &'a str),
+}
+
+/// The side a paragraph keeps to, its place in a list, and its words.
+fn signs(text: &str, kind: (crate::clean::Block, usize)) -> (Side, Option<&str>, &str) {
+    use crate::clean::Block as Sign;
+    let (side, text) = Side::of(text);
+    match kind {
+        (Sign::Bullet | Sign::Number(_), n)
+            if text.get(n..).is_some_and(|words| !words.trim().is_empty()) =>
+        {
+            (side, Some(text[..n].trim_end()), &text[n..])
+        }
+        (Sign::Quote | Sign::Heading(_), n) if side != Side::Left => (side, None, &text[n..]),
+        _ => (side, None, text),
+    }
+}
+
+/// Is a line the sign of a side, and no words? It says nothing.
+fn side_alone(line: &str) -> bool {
+    [Side::Centre, Side::Right]
+        .iter()
+        .any(|side| line == side.sign().trim_end())
+}
+
+/// The sign was read before trimming, so `# ` is still a heading rather
+/// than a scene break. An aligned quotation can also end with just its sign.
+fn empty_sign(line: &str, (kind, sign): (crate::clean::Block, usize)) -> bool {
+    use crate::clean::Block as Sign;
+    let (side, words) = Side::of(line);
+    (matches!(kind, Sign::Heading(_)) || (kind == Sign::Quote && side != Side::Left))
+        && words.get(sign..).is_none_or(|s| s.trim().is_empty())
+}
+
+/// The first paragraph of `text`, and what comes after it. That is a line,
+/// and the next one too where a backslash ends it.
+fn paragraph(text: &str) -> (&str, &str) {
+    let line = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
+    let (mut start, mut end) = (0, line(0));
+    while crate::clean::goes_on(text[start..end].trim(), start > 0) {
+        let next = line((end + 1).min(text.len()));
+        if end == text.len() || text[end + 1..next].trim().is_empty() {
+            // Nothing comes after it, so it says nothing.
+            let words = text[..end].trim();
+            return (words[..words.len() - 1].trim_end(), &text[end..]);
+        }
+        (start, end) = (end + 1, next);
+    }
+    (text[..end].trim(), &text[end..])
 }
 
 pub(crate) fn blocks(body: &str) -> Vec<Block<'_>> {
-    body.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .filter_map(|l| {
-            if is_break(l) {
-                return Some(Block::Break);
-            }
-            let hashes = l.bytes().take_while(|&b| b == b'#').count();
-            if (1..=6).contains(&hashes) && l[hashes..].starts_with(' ') {
-                let text = l[hashes..].trim().trim_end_matches('#').trim_end();
-                return (!text.is_empty()).then_some(Block::Heading(text));
-            }
-            if let Some(q) = l.strip_prefix('>') {
-                let q = q.trim_start();
-                return (!q.is_empty()).then_some(Block::Quote(q));
-            }
-            Some(Block::Para(l))
-        })
-        .collect()
+    blocks_in(body, &mut crate::clean::Scan::default())
 }
 
-/// `#` alone (Shunn's scene break), or a Markdown rule: `***`, `* * *`, `---`.
-fn is_break(line: &str) -> bool {
-    if line == "#" || line == "\\#" {
-        return true;
+fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>> {
+    let lines: Vec<_> = body.split('\n').collect();
+    let source = crate::clean::source_lines(&lines);
+    let mut y = 0;
+    let mut out: Vec<Block> = Vec::new();
+    // Whether an empty line stands above this one.
+    let mut gap = false;
+    let mut rest = body;
+    let mut code = ["```", "~~~"]
+        .iter()
+        .any(|fence| body.contains(fence))
+        .then(|| footnote_source::in_code(body, false));
+    // Whether this line is in a box of code, and not in one that is quoted.
+    let mut boxed = false;
+    while !rest.is_empty() {
+        let offset = body.len() - rest.trim_start_matches([' ', '\t']).len();
+        let coded = code.as_mut().is_some_and(|inside| inside(offset));
+        boxed = coded && (boxed || ["```", "~~~"].iter().any(|f| body[offset..].starts_with(f)));
+        let (l, after) = if boxed {
+            let end = rest.find('\n').unwrap_or(rest.len());
+            (rest[..end].trim(), &rest[end..])
+        } else {
+            paragraph(rest)
+        };
+        let at = crate::clean::At {
+            scan: *scan,
+            source: source[y],
+            ..Default::default()
+        };
+        let kind = at.kind(lines[y]);
+        let count = rest[..rest.len() - after.len()]
+            .bytes()
+            .filter(|&b| b == b'\n')
+            .count()
+            + 1;
+        for (line, &source) in lines[y..y + count].iter().zip(&source[y..]) {
+            *scan = crate::clean::At {
+                scan: *scan,
+                source,
+                ..Default::default()
+            }
+            .after(line);
+        }
+        y += count;
+        rest = after.strip_prefix('\n').unwrap_or(after);
+        if l.is_empty() || !boxed && (side_alone(l) || empty_sign(l, kind)) {
+            gap = true;
+            continue;
+        }
+        if boxed {
+            gap = false;
+            out.push(Block::Para(l));
+            continue;
+        }
+        let (side, mark, words) = signs(l, kind);
+        let block = if let Some(found) = alone(words) {
+            if coded {
+                Block::Para(l)
+            } else {
+                Block::Picture(found, l)
+            }
+        } else if side != Side::Left {
+            let verse = l[side.sign().len()..].starts_with('>');
+            if words.trim().is_empty() {
+                gap = true;
+                continue;
+            }
+            if is_scene_break(words) {
+                Block::Break
+            } else if let Some((_, text)) = heading(&l[side.sign().len()..]) {
+                Block::Heading(text)
+            } else {
+                if verse && gap && matches!(out.last(), Some(Block::Set(s, _)) if *s == side) {
+                    out.push(Block::Set(side, ""));
+                }
+                Block::Set(
+                    side,
+                    l[l.len() - words.len() - mark.map_or(0, |m| m.len() + 1)..].trim(),
+                )
+            }
+        } else if let Some(mark) = mark {
+            Block::Item(mark, words.trim())
+        } else if is_scene_break(l) {
+            Block::Break
+        } else if let Some((_, text)) = heading(l) {
+            if text.is_empty() {
+                continue;
+            }
+            Block::Heading(text)
+        } else if l.starts_with('>') {
+            let said = l.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
+            let said = heading(said).map_or(said, |(_, text)| text);
+            match out.last_mut() {
+                _ if said.is_empty() => {
+                    gap = true;
+                    continue;
+                }
+                Some(Block::Quote(lines)) => {
+                    if gap {
+                        lines.push("");
+                    }
+                    lines.push(said);
+                    gap = false;
+                    continue;
+                }
+                _ => Block::Quote(vec![said]),
+            }
+        } else {
+            Block::Para(l)
+        };
+        gap = false;
+        out.push(block);
     }
-    let marks: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
-    marks.len() >= 3
-        && ['*', '-', '_']
-            .iter()
-            .any(|&m| marks.iter().all(|&c| c == m))
+    out
 }
 
-/// Escape text for XML. Also drops the control characters XML 1.0 forbids
-/// outright, so one stray byte in a scene can't make a file unreadable.
 pub(crate) fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -1434,8 +1760,44 @@ pub(crate) fn xml_escape(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\t' | '\n' | '\r' => out.push(c),
+            // Old text files have these between words, for a new line or page.
+            '\u{b}' | '\u{c}' => out.push(' '),
             c if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' => {}
             c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Protect a decimal prefix in prose from a Markdown parser. Markdown
+/// accepts both dotted and parenthesized numbers, even in a quotation.
+fn md_number_escape(text: &str) -> Option<usize> {
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = text.get(digits..)?.strip_prefix(['.', ')'])?;
+    (digits > 0 && (rest.is_empty() || rest.starts_with([' ', '\t']))).then_some(digits)
+}
+
+/// Is there a number, like that of an item, between the last line's start and here?
+fn behind_a_number(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    md_number_escape(line.trim_start_matches(['>', ' ', '\t'])).is_some()
+}
+
+fn md_literal_starts(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let words = line.trim_start();
+        let fence = crate::clean::fence(words) > 0 || words.starts_with("~~~");
+        if let Some(at) = md_number_escape(words).or_else(|| fence.then_some(0)) {
+            let at = line.len() - words.len() + at;
+            out.push_str(&line[..at]);
+            out.push('\\');
+            out.push_str(&line[at..]);
+        } else {
+            out.push_str(line);
         }
     }
     out
@@ -1445,41 +1807,157 @@ pub(crate) fn xml_escape(s: &str) -> String {
 
 /// A scene's text with a blank line between its paragraphs. In a scene one
 /// line is one paragraph; Markdown needs a blank line to see that, and joins
-/// lines without one. Blank lines already there count as that one.
-fn md_paragraphs(s: &str) -> String {
-    use pulldown_cmark::{Event, Options, Parser, Tag};
+/// lines without one. The lines of a poem stay together: two spaces at the
+/// end of one say that the next is a line of its own. A scene break inside it
+/// is the same `#` as the one between two scenes, and a heading stands below
+/// the one of its chapter.
+///
+/// Items of one list stand line under line. Markdown has no way of its own to
+/// put words in the middle, so HTML does.
+fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-    // A newline inside a Markdown block is part of that block's source.
-    let blocks = Parser::new_ext(s, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES)
+    let source = footnote_source::literal_unclosed_fences(s);
+    let s = source.as_ref();
+    let quoted = |lines: Vec<&str>| {
+        let mut out = String::new();
+        for (i, line) in lines.iter().enumerate() {
+            out.push_str(if line.is_empty() { ">" } else { "> " });
+            out.push_str(&md_literal_starts(line));
+            out.push_str(match lines.get(i + 1) {
+                None => "",
+                Some(next) if line.is_empty() || next.is_empty() => "\n",
+                Some(_) => "  \n",
+            });
+        }
+        out
+    };
+    let written = |text, scan: &mut crate::clean::Scan| {
+        let mut out: Vec<String> = Vec::new();
+        let blocks = blocks_in(text, scan);
+        let mut above: Option<&Block> = None;
+        let mut alternate = false;
+        for (i, block) in blocks.iter().enumerate() {
+            let said = match block {
+                Block::Break => "\\#".into(),
+                Block::Heading(text) => format!("### {text}"),
+                Block::Para(text) => md_literal_starts(text),
+                // The Markdown file is in a folder of its own.
+                Block::Picture(found, _) if pictures.find(found.file).is_some() => {
+                    let up = format!("../{}", found.file);
+                    crate::pictures::line(&pictures.words(found.words), &up)
+                }
+                Block::Picture(_, typed) => typed.to_string(),
+                Block::Quote(lines) => quoted(lines.clone()),
+                Block::Item(mark, text) => {
+                    if *mark == "•" {
+                        format!("- {}", md_literal_starts(text))
+                    } else {
+                        if !matches!(above, Some(Block::Item(last, _)) if last.ends_with('.')) {
+                            alternate = false;
+                        } else if *mark == "1." {
+                            alternate = !alternate;
+                        }
+                        let digits = mark.trim_end_matches('.');
+                        let stop = if alternate { ')' } else { '.' };
+                        format!("{digits}{stop} {}", md_literal_starts(text))
+                    }
+                }
+                Block::Set(side, text) => {
+                    let more = |b: Option<&Block>| matches!(b, Some(Block::Set(s, _)) if s == side);
+                    let mut said = String::new();
+                    if !more(above) {
+                        let side = if *side == Side::Right {
+                            "right"
+                        } else {
+                            "center"
+                        };
+                        let _ = write!(said, "<div align=\"{side}\">\n\n");
+                    }
+                    if text.is_empty() {
+                        said.push_str("&nbsp;");
+                    } else {
+                        said.push_str(&md_literal_starts(text));
+                    }
+                    if !more(blocks.get(i + 1)) {
+                        said.push_str("\n\n</div>");
+                    }
+                    said
+                }
+            };
+            match (above, block, out.last_mut()) {
+                (Some(Block::Item(a, _)), Block::Item(b, _), Some(list))
+                    if *b != "1." && (*a == "•") == (*b == "•") =>
+                {
+                    let _ = write!(list, "\n{said}");
+                }
+                _ => out.push(said),
+            }
+            above = Some(block);
+        }
+        out
+    };
+
+    // A newline inside one of these is part of its source. A quotation isn't one of them: each of its
+    // lines is a line of the writer's. A line that only starts with spaces is no code either.
+    let mut in_quote = 0;
+    let mut quote = 0..0;
+    let kept = Parser::new_ext(s, Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES)
         .into_offset_iter()
-        .filter_map(|(event, range)| {
-            matches!(
-                event,
-                Event::Start(
-                    Tag::CodeBlock(_)
-                        | Tag::BlockQuote(_)
-                        | Tag::HtmlBlock
-                        | Tag::FootnoteDefinition(_)
-                        | Tag::List(_)
-                        | Tag::Table(_)
-                )
-            )
-            .then_some(range)
+        .filter_map(move |(event, range)| match event {
+            Event::Start(Tag::BlockQuote(_)) => {
+                if in_quote == 0 {
+                    quote = range;
+                }
+                in_quote += 1;
+                None
+            }
+            Event::End(TagEnd::BlockQuote(_)) => {
+                in_quote -= 1;
+                None
+            }
+            // Behind a number the star is only a word, like the number.
+            Event::Start(Tag::List(None)) if in_quote > 0 && behind_a_number(&s[..range.start]) => {
+                None
+            }
+            Event::Start(
+                Tag::List(None) | Tag::Table(_) | Tag::HtmlBlock | Tag::FootnoteDefinition(_),
+            ) if in_quote > 0 => Some(quote.clone()),
+            // Its lines are paragraphs, like all others. Where one is set in
+            // from the margin, the writer means Markdown.
+            Event::Start(Tag::List(None))
+                if !s[range.clone()].lines().any(|l| l.starts_with([' ', '\t'])) =>
+            {
+                None
+            }
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_))) if in_quote > 0 => {
+                let start = s[..range.start].rfind('\n').map_or(0, |n| n + 1);
+                Some(start..range.end)
+            }
+            Event::Start(
+                Tag::CodeBlock(CodeBlockKind::Fenced(_))
+                | Tag::HtmlBlock
+                | Tag::FootnoteDefinition(_)
+                | Tag::List(None)
+                | Tag::Table(_),
+            ) if in_quote == 0 => Some(range),
+            _ => None,
         });
     let mut paragraphs = Vec::new();
     let mut end = 0;
-    for block in blocks.chain(std::iter::once(s.len()..s.len())) {
+    let mut scan = crate::clean::Scan::default();
+    for block in kept.chain(std::iter::once(s.len()..s.len())) {
         if block.start < end {
             continue;
         }
-        paragraphs.extend(
-            s[end..block.start]
-                .lines()
-                .map(str::trim_end)
-                .filter(|line| !line.trim().is_empty()),
-        );
+        paragraphs.extend(written(&s[end..block.start], &mut scan));
         if !block.is_empty() {
-            paragraphs.push(s[block.start..block.end].trim_end_matches(['\r', '\n']));
+            let _ = blocks_in(&s[block.clone()], &mut scan);
+            paragraphs.push(
+                s[block.start..block.end]
+                    .trim_end_matches(['\r', '\n'])
+                    .to_string(),
+            );
         }
         end = block.end;
     }
@@ -1502,7 +1980,7 @@ pub(crate) fn markdown(b: &Book) -> String {
     } else {
         // Front matter owns the title page.
         for f in &b.front {
-            let _ = writeln!(out, "{f}\n");
+            let _ = writeln!(out, "{}\n", footnote_source::markdown_beside_pictures(f));
         }
         let _ = writeln!(out, "\nabout {count} words\n");
     }
@@ -1530,7 +2008,7 @@ pub(crate) fn markdown(b: &Book) -> String {
                     if i > 0 {
                         let _ = writeln!(out, "\n\\#\n");
                     }
-                    let _ = writeln!(out, "{}", md_paragraphs(s));
+                    let _ = writeln!(out, "{}", md_paragraphs(s, &b.pictures));
                 }
             }
             Piece::Scene(s) => {
@@ -1539,7 +2017,7 @@ pub(crate) fn markdown(b: &Book) -> String {
                 if matches!(last, Some(Piece::Scene(_))) {
                     let _ = writeln!(out, "\n\\#\n");
                 }
-                let _ = writeln!(out, "{}", md_paragraphs(s));
+                let _ = writeln!(out, "{}", md_paragraphs(s, &b.pictures));
             }
         }
         last = Some(piece);
@@ -1669,6 +2147,11 @@ impl Look {
         )
     }
 
+    /// From line to line: Word counts in 240ths of the font's own height.
+    fn leading(&self) -> u32 {
+        self.line * 276 / 240
+    }
+
     /// Text as this manuscript sets it: typewriter marks for the classic.
     fn text<'t>(&self, s: &'t str) -> Cow<'t, str> {
         if self.classic {
@@ -1733,10 +2216,42 @@ fn docx_text(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
-    format!(
-        "<w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>",
-        xml_escape(text)
-    )
+    format!("<w:r>{}</w:r>", docx_words(text))
+}
+
+/// Words inside a run. Word wants its tabs and new lines as signs of its own.
+pub(crate) fn docx_words(text: &str) -> String {
+    let mut out = String::new();
+    for piece in text.split_inclusive(['\n', '\t']) {
+        let words = piece.trim_end_matches(['\n', '\t']);
+        if !words.is_empty() || piece.is_empty() {
+            let _ = write!(
+                out,
+                "<w:t xml:space=\"preserve\">{}</w:t>",
+                xml_escape(words)
+            );
+        }
+        if piece.ends_with('\n') {
+            out.push_str("<w:br/>");
+        } else if piece.ends_with('\t') {
+            out.push_str("<w:tab/>");
+        }
+    }
+    out
+}
+
+/// The dot or number before an item. The words after it line up.
+fn docx_item(mark: &str, look: &Look) -> String {
+    docx_text(&format!("{}\t", look.text(mark)))
+}
+
+/// The style of a paragraph that is set to a side.
+fn docx_side(side: Side) -> &'static str {
+    match side {
+        Side::Left => "Unindented",
+        Side::Centre => "Centered",
+        Side::Right => "RightAligned",
+    }
 }
 
 fn docx_runs(text: &str, look: &Look) -> String {
@@ -1759,11 +2274,8 @@ fn docx_runs(text: &str, look: &Look) -> String {
             }
             out.push_str("</w:rPr>");
         }
-        let _ = write!(
-            out,
-            "<w:t xml:space=\"preserve\">{}</w:t></w:r>",
-            xml_escape(&r.text)
-        );
+        out.push_str(&docx_words(&r.text));
+        out.push_str("</w:r>");
     }
     out
 }
@@ -1801,9 +2313,26 @@ fn docx_blocks(
                 *first = true;
                 Para::new("SceneBreak", docx_text("#"))
             }
-            Block::Quote(t) => {
+            Block::Quote(lines) => {
                 *first = true;
-                Para::new("Quote", docx_runs(t, look))
+                out.extend(lines.iter().map(|t| Para::new("Quote", docx_runs(t, look))));
+                continue;
+            }
+            Block::Item(mark, t) => {
+                *first = true;
+                Para::new("ListItem", docx_item(mark, look) + &docx_runs(t, look))
+            }
+            Block::Set(side, t) => {
+                *first = true;
+                Para::new(docx_side(side), docx_runs(t, look))
+            }
+            Block::Picture(found, typed) => {
+                match drawn::word_paras(&mut footnotes.drawings, &footnotes.pictures, found, look) {
+                    Some(paras) => out.extend(paras),
+                    None => out.push(Para::new("Centered", docx_text(typed))),
+                }
+                *first = true;
+                continue;
             }
         };
         out.push(para);
@@ -1821,9 +2350,10 @@ fn title_line(b: &Book, look: &Look) -> String {
     }
 }
 
-fn docx(b: &Book) -> Result<(Vec<u8>, usize)> {
+/// The Word file, how many footnotes it has, and the same pages as Typst.
+fn docx(b: &Book) -> Result<(Vec<u8>, usize, String)> {
     let look = Look::of(b.look);
-    let mut footnotes = docx_footnotes::Footnotes::default();
+    let mut footnotes = docx_footnotes::Footnotes::with(&b.pictures);
     // Section one: the title page, or the author's own front matter. No
     // running header here.
     let count = format!("about {} words", commas(rounded_words(b.total)));
@@ -1984,7 +2514,9 @@ fn docx(b: &Book) -> Result<(Vec<u8>, usize)> {
     );
 
     let header = page_header(&header_text(b));
-    docx_package(&b.title, b.author, doc, header, &look, footnotes, false)
+    let typst = pages::document(b, &look, &opening, &body, &footnotes)?;
+    let (bytes, notes) = docx_package(&b.title, b.author, doc, header, &look, footnotes, false)?;
+    Ok((bytes, notes, typst))
 }
 
 fn page_header(text: &str) -> String {
@@ -2056,7 +2588,8 @@ fn docx_package(
         }
         entries.push(("word/footnotes.xml".into(), footnotes.xml()));
     }
-    Ok((pack(&entries)?, footnotes.len()))
+    let parts = footnotes.pictures.word_parts(entries);
+    Ok((pack(&parts)?, footnotes.len()))
 }
 
 const DOCX_CONTENT_TYPES: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>
@@ -2120,7 +2653,7 @@ fn docx_styles(look: &Look) -> String {
         "<w:tabs><w:tab w:val=\"right\" w:pos=\"{right}\"/></w:tabs>{single}<w:ind w:firstLine=\"0\"/><w:jc w:val=\"right\"/>"
     );
     // (id, name, pPr contents)
-    let styles: [(&str, &str, String); 11] = [
+    let styles: [(&str, &str, String); 15] = [
         (
             "Heading1",
             "heading 1",
@@ -2167,6 +2700,28 @@ fn docx_styles(look: &Look) -> String {
             "Quote",
             "Quote",
             "<w:ind w:left=\"720\" w:right=\"720\" w:firstLine=\"0\"/>".into(),
+        ),
+        (
+            "RightAligned",
+            "Right Aligned",
+            "<w:ind w:firstLine=\"0\"/><w:jc w:val=\"right\"/>".into(),
+        ),
+        // A line as high as the picture in it, whatever the others are.
+        (
+            "Picture",
+            "Picture",
+            "<w:keepNext/><w:spacing w:before=\"240\" w:after=\"120\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/>".into(),
+        ),
+        (
+            "Caption",
+            "caption",
+            "<w:spacing w:after=\"240\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:firstLine=\"0\"/><w:jc w:val=\"center\"/>".into(),
+        ),
+        // The dot or number stands left of the words.
+        (
+            "ListItem",
+            "List Item",
+            "<w:ind w:left=\"1080\" w:hanging=\"360\"/>".into(),
         ),
         // Contact block top left, word count top right, single-spaced.
         ("TitlePageLine", "Title Page Line", title_page),
@@ -2256,7 +2811,7 @@ fn ncx_points(list: &[Toc], order: &mut usize, out: &mut String) {
 fn html_inline(text: &str) -> String {
     let mut out = String::new();
     for r in inline(text) {
-        let t = xml_escape(&r.text);
+        let t = xml_escape(&r.text).replace('\n', "<br/>\n");
         match (r.bold, r.italic) {
             (true, true) => {
                 let _ = write!(out, "<strong><em>{t}</em></strong>");
@@ -2274,7 +2829,7 @@ fn html_inline(text: &str) -> String {
 }
 
 /// Paragraphs in book style: the first after a heading or break isn't indented.
-fn html_blocks(body: &str) -> String {
+fn html_blocks(body: &str, pictures: &Pictures) -> String {
     let mut out = String::new();
     let mut first = true;
     for block in blocks(body) {
@@ -2292,13 +2847,50 @@ fn html_blocks(body: &str) -> String {
                 out.push_str("<p class=\"break\">* * *</p>\n");
                 first = true;
             }
-            Block::Quote(t) => {
-                let _ = writeln!(out, "<blockquote><p>{}</p></blockquote>", html_inline(t));
+            Block::Quote(lines) => {
+                out.push_str("<blockquote>\n");
+                let mut gap = false;
+                for t in lines {
+                    if t.is_empty() {
+                        gap = true;
+                        continue;
+                    }
+                    let class = if gap { " class=\"gap\"" } else { "" };
+                    let _ = writeln!(out, "<p{class}>{}</p>", html_inline(t));
+                    gap = false;
+                }
+                out.push_str("</blockquote>\n");
+                first = true;
+            }
+            Block::Item(mark, t) => {
+                let _ = writeln!(out, "<p class=\"item\">{mark} {}</p>", html_inline(t));
+                first = true;
+            }
+            Block::Set(side, t) => {
+                let words = if t.is_empty() {
+                    "\u{a0}".to_string()
+                } else {
+                    html_inline(t)
+                };
+                let _ = writeln!(out, "<p class=\"{}\">{words}</p>", html_side(side));
+                first = true;
+            }
+            Block::Picture(found, typed) => {
+                let said = pictures.html(found).unwrap_or_else(|| xml_escape(typed));
+                let _ = writeln!(out, "<p class=\"center\">{said}</p>");
                 first = true;
             }
         }
     }
     out
+}
+
+fn html_side(side: Side) -> &'static str {
+    match side {
+        Side::Left => "first",
+        Side::Centre => "center",
+        Side::Right => "right",
+    }
 }
 
 fn xhtml_lang(title: &str, body: &str, lang: &str) -> String {
@@ -2349,12 +2941,20 @@ p.first { text-indent: 0; }
 p.break { margin: 1.2em 0; text-align: center; text-indent: 0; letter-spacing: 0.3em; }
 blockquote { margin: 1em 2em; }
 blockquote p { text-indent: 0; }
+blockquote p.gap { margin-top: 1.4em; }
+p.center { text-align: center; text-indent: 0; }
+p.right { text-align: right; text-indent: 0; }
+p.item { margin-left: 3em; text-indent: -1.5em; }
+img.picture { display: block; margin: 1em auto 0.5em; max-width: 100%; max-height: 90vh; }
+span.caption { display: block; margin-bottom: 1em; text-align: center; text-indent: 0; font-size: 0.9em; }
 .cover { margin: 0; padding: 0; text-align: center; }
 .cover img { max-width: 100%; max-height: 100%; height: 100%; }
 .titlepage { text-align: center; }
 .titlepage h1 { margin: 6em 0 1em; font-size: 2em; }
 .titlepage p.byline { font-size: 1.2em; text-indent: 0; }
 .front p, .back p { text-indent: 0; margin-bottom: 0.6em; }
+.front p.item, .back p.item { text-indent: -1.5em; }
+.front blockquote p, .back blockquote p { margin-bottom: 0; }
 .front h3, .back h3 { font-size: 1.5em; margin: 2em 0 1em; }
 .contents h1 { margin: 2em 0 1em; font-size: 1.5em; }
 .contents ol { list-style: none; padding: 0; margin: 0 auto; }
@@ -2380,18 +2980,52 @@ pub(crate) struct Extras<'a> {
 /// The first heading of a page, for its contents entry ("About the Author").
 fn page_label(body: &str) -> Option<String> {
     blocks(body).into_iter().find_map(|b| match b {
-        Block::Heading(h) => Some(plain(h)),
+        Block::Heading(h) => Some(plain(h).replace('\n', " ")),
         _ => None,
     })
 }
 
+/// An ISBN's digits (and a final X), without the hyphens.
+fn isbn_digits(isbn: &str) -> String {
+    isbn.chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, 'X' | 'x'))
+        .collect::<String>()
+        .to_uppercase()
+}
+
 /// An ISBN as a URN: digits (and a final X) only.
 fn isbn_urn(isbn: &str) -> Option<String> {
-    let digits: String = isbn
+    let digits = isbn_digits(isbn);
+    matches!(digits.len(), 10 | 13).then(|| format!("urn:isbn:{digits}"))
+}
+
+/// What's wrong with an ISBN, if something is: too few digits, or a slip
+/// that its last digit, which is worked out from the others, gives away.
+pub fn isbn_trouble(isbn: &str) -> Option<String> {
+    if isbn.trim().is_empty() {
+        return None;
+    }
+    let digits = isbn_digits(isbn);
+    let n = digits.len();
+    if !matches!(n, 10 | 13) {
+        return Some(format!(
+            "An ISBN has 13 digits, or 10 in an old one. This has {n}."
+        ));
+    }
+    let worth = |c: char| c.to_digit(10).unwrap_or(10);
+    let sum: u32 = digits
         .chars()
-        .filter(|c| c.is_ascii_digit() || *c == 'X' || *c == 'x')
-        .collect();
-    matches!(digits.len(), 10 | 13).then(|| format!("urn:isbn:{}", digits.to_uppercase()))
+        .enumerate()
+        .map(|(i, c)| match n {
+            10 => (10 - i as u32) * worth(c),
+            _ => [1, 3][i % 2] * worth(c),
+        })
+        .sum();
+    // An X is worth ten, and only ever comes last in a short one.
+    let x = digits.find('X').is_some_and(|i| n == 13 || i < 9);
+    let of = if n == 10 { 11 } else { 10 };
+    (x || !sum.is_multiple_of(of))
+        .then(|| "Those digits don't add up. One of them is probably a slip.".into())
 }
 
 #[cfg(test)]
@@ -2421,7 +3055,7 @@ fn unique_id<T, U>(docs: &[(String, String, T, U)], id: String) -> String {
 }
 
 fn epub_with(b: &Book, x: &Extras) -> Result<Vec<u8>> {
-    let mut footnotes = epub_footnotes::Footnotes::default();
+    let mut footnotes = epub_footnotes::Footnotes::with(&b.pictures);
     let lang = xml_escape(x.meta.language());
     let page = |title: &str, body: &str| xhtml_lang(title, body, &lang);
     // (file, id, xhtml, properties)
@@ -2715,6 +3349,16 @@ fn epub_with(b: &Book, x: &Extras) -> Result<Vec<u8>> {
             "<item id=\"cover-image\" href=\"{href}\" media-type=\"image/{kind}\" properties=\"cover-image\"/>"
         );
     }
+    let shown = b
+        .pictures
+        .in_pages(docs.iter().map(|(_, _, text, _)| text.as_str()));
+    for (n, (href, media, _)) in shown.iter().enumerate() {
+        let _ = writeln!(
+            opf,
+            "<item id=\"picture-{}\" href=\"{href}\" media-type=\"{media}\"/>",
+            n + 1
+        );
+    }
     for (file, id, _, props) in &docs {
         let props = if props.is_empty() {
             String::new()
@@ -2808,6 +3452,9 @@ fn epub_with(b: &Book, x: &Extras) -> Result<Vec<u8>> {
     if let Some((href, _, bytes)) = &cover {
         entries.push((format!("OEBPS/{href}"), bytes.to_vec()));
     }
+    for (href, _, bytes) in shown {
+        entries.push((format!("OEBPS/{href}"), bytes.to_vec()));
+    }
     entries.extend(
         docs.into_iter()
             .map(|(file, _, text, _)| (format!("OEBPS/{file}"), text.into_bytes())),
@@ -2817,15 +3464,108 @@ fn epub_with(b: &Book, x: &Extras) -> Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    mod pictures;
+
     use super::*;
+    use crate::dice::{Dice, many};
     use std::fs;
     use std::io::Read as _;
     use std::path::Path;
+
+    thread_local! {
+        pub(super) static COVER_NAMES: std::cell::Cell<Option<fn(usize)>> = const { std::cell::Cell::new(None) };
+    }
+
+    #[test]
+    fn r5_text_cover_reports_a_failed_name_lookup() {
+        let d = tempfile::tempdir().unwrap();
+        let image = d.path().join("lake.png");
+        let root = d.path().join("project");
+        fs::write(&root, "This is a file now.").unwrap();
+        fs::write(&image, crate::pictures::samples::png(2, 2)).unwrap();
+        COVER_NAMES.set(Some(|n| assert_eq!(n, 1, "retried a failed lookup")));
+        let failure = bring_cover(&root, &image).unwrap_err();
+        COVER_NAMES.set(None);
+        assert_eq!(fs::read_to_string(root).unwrap(), "This is a file now.");
+        assert!(failure.downcast_ref::<std::io::Error>().is_some());
+    }
+
+    #[test]
+    fn r5_text_a_paperback_accepts_language_tags_with_a_script() {
+        let d = tempfile::tempdir().unwrap();
+        put(
+            d.path(),
+            "project.toml",
+            "title = 'Water and Ink'\n[ebook]\nlanguage = 'zh-Hant-TW'",
+        );
+        put(
+            d.path(),
+            "manuscript/01-Shore/01-Lamp.md",
+            "Ink on the shore.",
+        );
+        let p = Project::load(d.path()).unwrap();
+        let b = book(&p, None, Scope::Whole).unwrap();
+        let pr = crate::export_print::Print {
+            layout: crate::export_print::Layout::from_meta(&p.meta.paperback),
+            meta: &p.meta.ebook,
+            back: Vec::new(),
+        };
+        let face = crate::export_print::Face {
+            family: "Libertinus Serif".into(),
+            small_caps: true,
+        };
+        let pages = crate::export_print::typeset(&b, &pr, &face).unwrap();
+        let exports = d.path().join("exports");
+        fs::create_dir(&exports).unwrap();
+        let pdf = exports.join("water.pdf");
+        if crate::pdf::has_typst() {
+            crate::pdf::print(&pages, &b.pictures, &pdf).unwrap();
+            assert!(pdf.is_file());
+            assert!(d.path().join(".grimoire/made.txt").is_file());
+        }
+        assert!(pages.contains("lang: \"zh\", region: \"TW\""), "{pages}");
+        let (_, fodt) = crate::export_print::paperback(&b, &pr).unwrap();
+        assert!(fodt.contains("fo:language=\"zh\" fo:country=\"TW\""));
+    }
 
     fn put(root: &Path, rel: &str, text: &str) {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4_text_cover_copies_a_target_outside_the_project() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let image = other.path().join("lake.png");
+        let bytes = crate::pictures::samples::png(2, 2);
+        fs::write(&image, &bytes).unwrap();
+        let link = project.path().join("lake.png");
+        std::os::unix::fs::symlink(&image, &link).unwrap();
+        let cover = bring_cover(project.path(), &link).unwrap();
+        fs::remove_file(&image).unwrap();
+        assert_eq!(fs::read(project.path().join(cover)).unwrap(), bytes);
+    }
+
+    #[test]
+    fn r4_text_cover_keeps_a_file_that_arrives_before_publication() {
+        let project = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let image = other.path().join("lake.png");
+        let bytes = crate::pictures::samples::png(2, 2);
+        fs::write(&image, &bytes).unwrap();
+        crate::atomic::drive::STAGING.set(Some(|path| {
+            assert_eq!(path.file_name().unwrap(), "cover.png");
+            fs::write(path, b"New words here.").unwrap();
+        }));
+        let cover = bring_cover(project.path(), &image).unwrap();
+        assert_eq!(
+            fs::read(project.path().join("cover.png")).unwrap(),
+            b"New words here."
+        );
+        assert_eq!(fs::read(project.path().join(cover)).unwrap(), bytes);
     }
 
     /// Two acts. Act One: Chapter One (two scenes, prose with italics, smart
@@ -2877,7 +3617,7 @@ mod tests {
                 let mut f = z.by_index(i).unwrap();
                 let mut text = String::new();
                 f.read_to_string(&mut text).unwrap();
-                (f.name().to_string(), f.compression(), text)
+                (f.name().unwrap().to_string(), f.compression(), text)
             })
             .collect()
     }
@@ -2916,8 +3656,11 @@ mod tests {
                     .to_string();
                 let text = p
                     .descendants()
-                    .filter(|n| n.has_tag_name((W, "t")))
-                    .filter_map(|n| n.text())
+                    .filter_map(|n| match n.tag_name().name() {
+                        "t" => n.text(),
+                        "tab" if n.parent().is_some_and(|r| r.has_tag_name((W, "r"))) => Some("\t"),
+                        _ => None,
+                    })
                     .collect();
                 (style, text)
             })
@@ -2935,6 +3678,78 @@ mod tests {
             trim: None,
             parts: None,
             scope: Scope::Whole,
+        }
+    }
+
+    fn exports_with_empty_paragraphs(
+        marks: &str,
+        notes: bool,
+    ) -> (String, Vec<(String, String)>, String) {
+        let footnote = if notes {
+            "\nThe tide came in[^a].\n\n[^a]: The dock was quiet.\n"
+        } else {
+            ""
+        };
+        let dir = tempfile::tempdir().unwrap();
+        put(dir.path(), "novel.toml", "title = \"The Lantern\"\n");
+        put(
+            dir.path(),
+            "manuscript/01-Chapter/01-Scene.md",
+            &format!("The lamp was lit.\n{marks}\n#\nThere was a knock.\n{footnote}"),
+        );
+        let project = Project::load(dir.path()).unwrap();
+        let files = export(&project, &all_options()).unwrap().files;
+        let read = |suffix| {
+            let path = files
+                .iter()
+                .find(|path| path.extension().is_some_and(|ext| ext == suffix))
+                .unwrap();
+            fs::read(path).unwrap()
+        };
+        let markdown = String::from_utf8(read("md")).unwrap();
+        let word = docx_paragraphs(text_of(&unzip_bytes(&read("docx")), "word/document.xml"));
+        let ebook = unzip_bytes(&read("epub"))
+            .into_iter()
+            .filter_map(|(_, bytes)| String::from_utf8(bytes).ok())
+            .find(|text| text.contains("The lamp was lit."))
+            .unwrap();
+        (markdown, word, ebook)
+    }
+
+    fn assert_one_scene_break(notes: bool) {
+        let (markdown, word, ebook) = exports_with_empty_paragraphs("# ", notes);
+        let md = markdown.lines().filter(|line| *line == "\\#").count();
+        let docx = word
+            .iter()
+            .filter(|(style, _)| style == "SceneBreak")
+            .count();
+        let epub = ebook.matches("class=\"break\"").count();
+        assert_eq!([md, docx, epub], [1; 3], "Markdown, Word and EPUB");
+    }
+
+    #[test]
+    fn empty_headings_do_not_print_as_scene_breaks() {
+        assert_one_scene_break(false);
+    }
+
+    #[test]
+    fn empty_headings_do_not_print_as_scene_breaks_with_footnotes() {
+        assert_one_scene_break(true);
+    }
+
+    #[test]
+    fn empty_aligned_paragraphs_do_not_stop_exporting() {
+        let (markdown, word, ebook) =
+            exports_with_empty_paragraphs("{.center} ## \n{.right} > \n{.right} > \\\n", false);
+        let word = word
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for text in [markdown, word, ebook] {
+            let lamp = text.find("The lamp was lit.").unwrap();
+            let knock = text.find("There was a knock.").unwrap();
+            assert!(lamp < knock, "{text}");
         }
     }
 
@@ -3196,7 +4011,36 @@ mod tests {
                       [^note]: first\n    continued\n";
         let expected = "First line.\n\nSecond line.[^note]\n\n```text\nalpha\nbeta\n```\n\n\
                         [^note]: first\n    continued";
-        assert_eq!(md_paragraphs(source), expected);
+        assert_eq!(md_paragraphs(source, &Pictures::default()), expected);
+    }
+
+    #[test]
+    fn the_hyphen_of_an_item_stands_before_a_note_or_a_link_in_word() {
+        let source = "- [^a] came first.\n- [](https://example.invalid/mill) came next.\n\n\
+                      [^a]: A note.\n";
+        let d = flat_book("hyphen-first", &[("Chapter-One", source)]);
+        let (_, xml, ..) = docx_of(&d, &word_options());
+        let doc = xml_doc(&xml).unwrap();
+        let said: Vec<String> = doc
+            .descendants()
+            .filter(|n| n.has_tag_name((W, "p")))
+            .map(|p| {
+                p.descendants()
+                    .filter_map(|n| match n.tag_name().name() {
+                        "t" => n.text(),
+                        "footnoteReference" => Some("*"),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .collect();
+        for want in [
+            "- * came first.",
+            "-  (https://example.invalid/mill) came next.",
+        ] {
+            assert!(said.iter().any(|p| p == want), "{want}: {said:?}");
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -3375,7 +4219,7 @@ mod tests {
             ("uncited", "Original.\n\n[^a]: Uncited."),
             ("nested", "Claim[^a].\n\n[^a]: See[^b].\n\n[^b]: Nested."),
             ("empty", "Claim[^a].\n\n[^a]: %% private %%"),
-            ("list", "Claim[^a].\n\n[^a]: Note.\n\n- A list"),
+            ("list", "Claim[^a].\n\n[^a]: Note.\n\n    - A list"),
             ("html", "Claim[^a]. <span>raw</span>\n\n[^a]: Note."),
             ("image", "Claim[^a]. ![alt](missing.png)\n\n[^a]: Note."),
             (
@@ -3413,7 +4257,7 @@ mod tests {
         let ordinary = "Ordinary *prose*.\nAnother paragraph.";
         assert_eq!(
             renderer.scene(ordinary, hyphen).unwrap(),
-            html_blocks(ordinary)
+            html_blocks(ordinary, &Pictures::default())
         );
         for source in [
             format!("Claim[^a].\n\n[^a]: {}", "x".repeat(64 * 1024 + 1)),
@@ -3595,7 +4439,7 @@ mod tests {
 
     #[test]
     fn inline_markdown_becomes_runs() {
-        let run = |text: &str, italic, bold| Run {
+        let run = |text: &str, italic, bold| crate::prose::Run {
             text: text.into(),
             italic,
             bold,
@@ -3659,11 +4503,464 @@ mod tests {
                 Block::Heading("A Heading"),
                 Block::Break,
                 Block::Break,
-                Block::Quote("quoted"),
+                Block::Quote(vec!["quoted"]),
                 Block::Para("Last."),
             ]
         );
         assert_eq!(blocks("#hashtag"), vec![Block::Para("#hashtag")]);
+    }
+
+    /// Two verses and what is around them, as a writer types them.
+    const POEM: &str = "She read it aloud.\n\n> The lamp is *low*,\n> the tide is high,\n\n\
+        > and no one comes\n> to ask me why.\n\nThen she folded it.\n> Burn this.\nShe did.\n";
+    const VERSES: [&str; 5] = [
+        "The lamp is low,",
+        "the tide is high,",
+        "",
+        "and no one comes",
+        "to ask me why.",
+    ];
+
+    #[test]
+    fn quoted_lines_that_stand_together_are_one_block() {
+        assert_eq!(
+            blocks(POEM),
+            vec![
+                Block::Para("She read it aloud."),
+                Block::Quote(vec![
+                    "The lamp is *low*,",
+                    "the tide is high,",
+                    "",
+                    "and no one comes",
+                    "to ask me why.",
+                ]),
+                Block::Para("Then she folded it."),
+                Block::Quote(vec!["Burn this."]),
+                Block::Para("She did."),
+            ]
+        );
+        // The sign alone is an empty line too, and there is no gap before the
+        // first line or after the last.
+        for text in [
+            "> a\n>\n> b",
+            "\n>\n> a\n \n>  \n\n>b\n>\n",
+            ">a\n\n\n> > b",
+        ] {
+            assert_eq!(
+                blocks(text),
+                vec![Block::Quote(vec!["a", "", "b"])],
+                "{text:?}"
+            );
+        }
+        assert_eq!(blocks(">\n\n>"), vec![]);
+        assert_eq!(
+            blocks("> a\n***\n> b\n# C\n> d"),
+            vec![
+                Block::Quote(vec!["a"]),
+                Block::Break,
+                Block::Quote(vec!["b"]),
+                Block::Heading("C"),
+                Block::Quote(vec!["d"]),
+            ],
+            "what stands between them parts them"
+        );
+        assert_eq!(
+            blocks("> ## Lost at Sea\n> The *Mary Gray*"),
+            vec![Block::Quote(vec!["Lost at Sea", "The *Mary Gray*"])],
+            "a heading in a cutting has no signs in print"
+        );
+    }
+
+    /// A poem in a scene keeps its lines and its verses in every format.
+    #[test]
+    fn a_poem_keeps_its_lines_and_its_verses() {
+        let d = flat_book("poem", &[("Chapter-One", POEM)]);
+        put(
+            &d,
+            "front-matter/01-Epigraph.md",
+            "---\ncompile: true\n---\n\n> Low lamp,\n> high tide.\n>\n> *Old song*\n",
+        );
+        let p = Project::load(&d).unwrap();
+        let b = book(&p, None, Scope::Whole).unwrap();
+
+        let md = markdown(&b);
+        assert!(
+            md.contains(
+                "She read it aloud.\n\n\
+                 > The lamp is *low*,  \n> the tide is high,\n>\n\
+                 > and no one comes  \n> to ask me why.\n\n\
+                 Then she folded it.\n\n> Burn this.\n\nShe did.\n"
+            ),
+            "{md}"
+        );
+
+        // The manuscript: the same lines in the same style, and an empty one
+        // between the verses.
+        let quoted = |paragraphs: Vec<(String, String)>, style: &str| -> Vec<Vec<String>> {
+            paragraphs
+                .split(|(s, _)| s != style)
+                .filter(|run| !run.is_empty())
+                .map(|run| run.iter().map(|(_, text)| text.clone()).collect())
+                .collect()
+        };
+        let (paragraphs, ..) = docx_of(&d, &all_options());
+        let song = ["Low lamp,", "high tide.", "", "Old song"];
+        let all = quoted(paragraphs, "Quote");
+        assert!(all.contains(&VERSES.map(String::from).to_vec()), "{all:?}");
+        assert!(all.contains(&vec!["Burn this.".to_string()]), "{all:?}");
+
+        // The paperback: no space between lines of one block.
+        let (files, fodt) = paperback_files(&p, None);
+        let part = |name: &str| {
+            let (_, bytes) = files.iter().find(|(n, _)| n == name).unwrap();
+            String::from_utf8(bytes.clone()).unwrap()
+        };
+        let all = quoted(docx_paragraphs(&part("word/document.xml")), "BookQuote");
+        assert!(all.contains(&VERSES.map(String::from).to_vec()), "{all:?}");
+        assert!(all.contains(&song.map(String::from).to_vec()), "{all:?}");
+        let styles = part("word/styles.xml");
+        let quote = styles.split("w:styleId=\"BookQuote\"").nth(1).unwrap();
+        let quote = quote.split("</w:style>").next().unwrap();
+        assert!(quote.contains("<w:contextualSpacing/>"), "{quote}");
+        let quote = fodt.split("style:name=\"BookQuote\"").nth(1).unwrap();
+        let quote = quote.split("</style:style>").next().unwrap();
+        assert!(
+            quote.contains("style:contextual-spacing=\"true\""),
+            "{quote}"
+        );
+        assert_eq!(
+            fodt.matches("\"BookQuote\"></text:p>").count(),
+            2,
+            "one line for each gap"
+        );
+
+        // The ebook: one block, one paragraph for each line.
+        let files = unzip_bytes(&epub(&b).unwrap());
+        let chapter: String = (files.iter())
+            .map(|(_, bytes)| String::from_utf8_lossy(bytes).to_string())
+            .find(|text| text.contains("She read it aloud."))
+            .unwrap();
+        let flat: String = chapter.lines().map(str::trim).collect();
+        assert!(
+            flat.contains(
+                "<blockquote><p>The lamp is <em>low</em>,</p><p>the tide is high,</p>\
+                 <p class=\"gap\">and no one comes</p><p>to ask me why.</p></blockquote>"
+            ),
+            "{flat}"
+        );
+        assert!(flat.contains("<blockquote><p>Burn this.</p></blockquote>"));
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// What comes out as a poem comes in as one: the manuscript, the
+    /// paperback and the Markdown.
+    const SIGNS: &str = "Bring:\n• A *lamp*\n• The key\nThen:\n1. Knock\n2. Wait\n\
+                         {.center} THE END?\n{.right} 4 May\n- Hello, she said.\n\
+                         Low \\\ntide.\n1984. That was the year.\nA stray one.\\";
+
+    #[test]
+    fn numbered_lists_in_exports_keep_dates_as_prose() {
+        use pulldown_cmark::{Event, Parser, Tag};
+
+        for noted in [false, true] {
+            let source = format!(
+                "24. December\n\n1. First\n\nA pause\n\n3. Oktober 1990\n\n2. Second\n\n1984. That was the year{}",
+                if noted { "[^a]\n\n[^a]: A note." } else { "." },
+            );
+            let d = flat_book(&format!("numbered-lists-{noted}"), &[("First", &source)]);
+            let p = Project::load(&d).unwrap();
+            let b = book(&p, None, Scope::Whole).unwrap();
+            let md = markdown(&b);
+            let lists: Vec<_> = Parser::new(&md)
+                .filter_map(|event| match event {
+                    Event::Start(Tag::List(Some(n))) => Some(n),
+                    _ => None,
+                })
+                .collect();
+            let (word, ..) = docx_of(&d, &all_options());
+            let (pages, _) = paperback_files(&p, None);
+            let printed = docx_paragraphs(text_of(&pages, "word/document.xml"));
+            let epub = unzip_bytes(&epub(&b).unwrap());
+            let chapter = epub
+                .iter()
+                .filter_map(|(_, b)| std::str::from_utf8(b).ok())
+                .find(|s| s.contains("December"))
+                .unwrap();
+            fs::remove_dir_all(d).unwrap();
+
+            assert_eq!(lists, [1, 2], "{md}");
+            for paragraphs in [&word, &printed] {
+                for date in ["24. December", "3. Oktober 1990"] {
+                    assert!(
+                        paragraphs
+                            .iter()
+                            .any(|(style, s)| style != "ListItem" && s == date),
+                        "{paragraphs:?}"
+                    );
+                }
+                assert!(
+                    paragraphs
+                        .iter()
+                        .any(|(style, s)| style == "ListItem" && s == "2.\tSecond"),
+                    "{paragraphs:?}"
+                );
+            }
+            assert!(chapter.contains(">24. December</p>"), "{chapter}");
+            assert!(chapter.contains(">3. Oktober 1990</p>"), "{chapter}");
+            assert!(
+                chapter.contains("<p class=\"item\">2. Second</p>"),
+                "{chapter}"
+            );
+        }
+    }
+
+    #[test]
+    fn lists_sides_and_lines_are_read_from_a_scene() {
+        assert_eq!(
+            blocks(SIGNS),
+            vec![
+                Block::Para("Bring:"),
+                Block::Item("•", "A *lamp*"),
+                Block::Item("•", "The key"),
+                Block::Para("Then:"),
+                Block::Item("1.", "Knock"),
+                Block::Item("2.", "Wait"),
+                Block::Set(Side::Centre, "THE END?"),
+                Block::Set(Side::Right, "4 May"),
+                Block::Para("- Hello, she said."),
+                Block::Para("Low \\\ntide."),
+                Block::Para("1984. That was the year."),
+                Block::Para("A stray one."),
+            ]
+        );
+        // A poem in the middle of the page keeps the gap between its verses.
+        assert_eq!(
+            blocks("{.center} > a\n{.center} >\n{.center} > b\n{.center} # C\n{.center} ***"),
+            vec![
+                Block::Set(Side::Centre, "a"),
+                Block::Set(Side::Centre, ""),
+                Block::Set(Side::Centre, "b"),
+                Block::Heading("C"),
+                Block::Break,
+            ]
+        );
+        assert_eq!(blocks("{.center} \nx"), vec![Block::Para("x")]);
+        assert_eq!(blocks("a\\\n\nb"), vec![Block::Para("a"), Block::Para("b")]);
+        assert_eq!(
+            blocks("a\\\\\nb"),
+            vec![Block::Para("a\\\\"), Block::Para("b")]
+        );
+        assert_eq!(blocks("a\\\nb\\\nc"), vec![Block::Para("a\\\nb\\\nc")]);
+        assert_eq!(crate::notes::count_words("• a b\n{.center} c"), 3);
+    }
+
+    /// The same words and the same signs in a scene with a footnote and in one
+    /// without, in every format.
+    #[test]
+    fn lists_sides_and_lines_reach_every_format() {
+        let noted = format!("{SIGNS}\n\nNoted[^a].\n\n[^a]: A note.\n");
+        for (tag, source) in [("signs", SIGNS), ("signs-noted", noted.as_str())] {
+            let d = flat_book(tag, &[("Chapter-One", source)]);
+            let p = Project::load(&d).unwrap();
+            let b = book(&p, None, Scope::Whole).unwrap();
+            let all = |words: &str| -> Vec<(String, String)> {
+                [
+                    ("Normal", "Bring:"),
+                    ("ListItem", "•\tA lamp"),
+                    ("ListItem", "•\tThe key"),
+                    ("Normal", "Then:"),
+                    ("ListItem", "1.\tKnock"),
+                    ("ListItem", "2.\tWait"),
+                    ("Centered", "THE END?"),
+                    ("RightAligned", "4 May"),
+                    ("Normal", "- Hello, she said."),
+                    ("Normal", "Low tide."),
+                    ("Normal", "1984. That was the year."),
+                ]
+                .map(|(style, text)| (style.replace("Normal", words), text.to_string()))
+                .to_vec()
+            };
+
+            let (paragraphs, xml, ..) = docx_of(&d, &all_options());
+            let at = paragraphs.iter().position(|p| p.1 == "Bring:").unwrap();
+            assert_eq!(paragraphs[at..at + 11], all("Normal"), "{tag}");
+            assert!(xml.contains("<w:br/>") && xml.contains("<w:tab/>"), "{tag}");
+
+            let (files, fodt) = paperback_files(&p, None);
+            let (_, bytes) = files
+                .iter()
+                .find(|(n, _)| n == "word/document.xml")
+                .unwrap();
+            let paragraphs = docx_paragraphs(std::str::from_utf8(bytes).unwrap());
+            let at = paragraphs.iter().position(|p| p.1 == "Bring:").unwrap();
+            let printed: Vec<_> = paragraphs[at + 1..at + 11]
+                .iter()
+                .map(|(style, text)| {
+                    let style = style.replace("BodyFirst", "Body");
+                    (style.replace("Centred", "Centered"), text.clone())
+                })
+                .collect();
+            assert_eq!(printed, all("Body")[1..], "{tag}");
+            assert!(fodt.contains("•<text:tab/>") && fodt.contains("Low <text:line-break/>"));
+
+            let files = unzip_bytes(&epub(&b).unwrap());
+            let chapter: String = (files.iter())
+                .map(|(_, bytes)| String::from_utf8_lossy(bytes).to_string())
+                .find(|text| text.contains("Bring:"))
+                .unwrap();
+            xml_doc(&chapter).unwrap();
+            let flat = chapter.replace(['\n', '\r'], "").replace("<br />", "<br/>");
+            assert!(
+                flat.contains(
+                    "<p class=\"first\">Bring:</p><p class=\"item\">• A <em>lamp</em></p>\
+                     <p class=\"item\">• The key</p><p class=\"first\">Then:</p>\
+                     <p class=\"item\">1. Knock</p><p class=\"item\">2. Wait</p>\
+                     <p class=\"center\">THE END?</p><p class=\"right\">4 May</p>\
+                     <p class=\"first\">- Hello, she said.</p><p>Low <br/>tide.</p>\
+                     <p>1984. That was the year.</p><p>A stray one.</p>"
+                ),
+                "{tag}: {flat}"
+            );
+
+            let md = markdown(&b);
+            assert!(
+                md.contains(
+                    "Bring:\n\n- A *lamp*\n- The key\n\nThen:\n\n1. Knock\n2. Wait\n\n\
+                     <div align=\"center\">\n\nTHE END?\n\n</div>\n\n\
+                     <div align=\"right\">\n\n4 May\n\n</div>\n\n- Hello, she said.\n\n\
+                     Low \\\ntide.\n\n1984\\. That was the year.\n\n"
+                ),
+                "{tag}: {md}"
+            );
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    /// The words of the printed pages, in order, without their spaces. The
+    /// notes stand where they are called.
+    fn typst_words(pages: &str) -> String {
+        let mut out = String::new();
+        for line in pages.lines().filter(|l| {
+            let sets = ["#let ", "#set ", "#show ", "  ", "})", "}", "//"];
+            !sets.iter().any(|s| l.starts_with(s))
+        }) {
+            let mut rest = line;
+            while let Some(from) = rest.find('"') {
+                let mut end = from + 1;
+                while !rest[end..].starts_with('"') {
+                    end += if rest[end..].starts_with('\\') { 2 } else { 1 };
+                    while !rest.is_char_boundary(end) {
+                        end += 1;
+                    }
+                }
+                let named = rest[..from].trim_end().ends_with([':']);
+                if !named && !rest[..from].ends_with("to: ") {
+                    out.push_str(
+                        &rest[from + 1..end]
+                            .replace("\\\"", "\"")
+                            .replace("\\\\", "\\"),
+                    );
+                }
+                rest = &rest[end + 1..];
+            }
+        }
+        out.replace(char::is_whitespace, "")
+    }
+
+    #[test]
+    fn the_pages_typst_prints_say_what_the_word_files_say() {
+        const LONG: &str = "\u{201c}*Never*,\u{201d} said Ida[^a], who had \u{201c}rowed\u{201d} \
+            across twice that week and had no wish to do it a third time, not for him, not for \
+            the harbour master and not for all the salt in the archive.";
+        let source = format!(
+            "{LONG}\n\n## A letter\n\n> Dear *Ida*,\n>\n> Come \"home\".\n\n{SIGNS}\n\n* * *\n\n\
+             A path: C:\\\\salt and #hash $5 [x] @her \\<tag>.\n\n\
+             [^a]: Not *the* Ida.\n\n    Another one.\n"
+        );
+        let d = flat_book(
+            "typst-pages",
+            &[("Chapter-One", &source), ("Chapter-Two", "Late.")],
+        );
+        for (classic, drop_cap) in [(false, false), (true, true)] {
+            let mut p = Project::load(&d).unwrap();
+            if classic {
+                p.meta.manuscript.format = Format::Classic;
+            }
+            p.meta.paperback.drop_cap = drop_cap;
+            let mut b = book(&p, None, Scope::Whole).unwrap();
+            let word_says = |bytes: &[u8]| -> (String, String) {
+                let files = unzip_bytes(bytes);
+                let of = |name: &str| -> String {
+                    let xml = text_of(&files, name);
+                    let doc = xml_doc(xml).unwrap();
+                    let words = doc.descendants().filter(|n| n.tag_name().name() == "t");
+                    words
+                        .filter_map(|n| n.text())
+                        .collect::<String>()
+                        .replace(char::is_whitespace, "")
+                };
+                (of("word/document.xml"), of("word/footnotes.xml"))
+            };
+            let check = |pages: &str, bytes: &[u8], what: &str| {
+                let (words, note) = word_says(bytes);
+                assert_eq!(note, "Not theIda.Anotherone.".replace(' ', ""), "{what}");
+                let printed = typst_words(pages);
+                assert!(printed.contains(&note), "{what}: {printed}");
+                assert_eq!(printed.replacen(&note, "", 1), words, "{what}");
+                if crate::pdf::has_typst() {
+                    // It fails if Typst warns of anything. That the words are in the
+                    // PDF too is for os/tests/test_printed_words.py to say.
+                    // Where a project's exports go: the project is the folder above.
+                    fs::create_dir_all(d.join("exports")).unwrap();
+                    let pdf = d.join("exports").join(format!("{what}.pdf"));
+                    crate::pdf::print(pages, &Pictures::default(), &pdf).unwrap();
+                    assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+                }
+            };
+            let (bytes, notes, pages) = docx(&b).unwrap();
+            assert_eq!(notes, 1);
+            check(&pages, &bytes, "manuscript");
+
+            b.front = front_pages(&p, Edition::Paperback);
+            let print = crate::export_print::Print {
+                layout: crate::export_print::Layout::from_meta(&p.meta.paperback),
+                back: back_pages(&p, Edition::Paperback),
+                meta: &p.meta.ebook,
+            };
+            let (bytes, _) = crate::export_print::paperback(&b, &print).unwrap();
+            for small_caps in [true, false] {
+                let face = crate::export_print::Face {
+                    family: "Libertinus Serif".into(),
+                    small_caps,
+                };
+                let pages = crate::export_print::typeset(&b, &print, &face).unwrap();
+                check(&pages, &bytes, "paperback");
+            }
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_line_that_starts_with_spaces_is_no_box_of_code_in_markdown() {
+        let body = "\tShe ran.\n    She fell.\n\u{2003}She slept.\n    > Come home.";
+        assert_eq!(
+            md_paragraphs(body, &Pictures::default()),
+            "She ran.\n\nShe fell.\n\nShe slept.\n\n> Come home."
+        );
+    }
+
+    #[test]
+    fn a_poem_comes_in_again_as_it_was() {
+        let d = flat_book("poem-again", &[("Chapter-One", POEM)]);
+        as_read(&d);
+        let same = blocks(POEM);
+        for (file, text) in brought_in_again(&d) {
+            let body = &text[text.find("She read").expect(&file)..];
+            let mut got = blocks(body);
+            got.truncate(same.len());
+            assert_eq!(got, same, "{file}:\n{text}");
+        }
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -3674,8 +4971,8 @@ mod tests {
         );
         assert_eq!(
             xml_escape("bell\u{7} form\u{c}feed"),
-            "bell formfeed",
-            "XML 1.0 forbids these"
+            "bell form feed",
+            "XML 1.0 forbids these, and the words stay apart"
         );
         let look = Look::of(&Manuscript::default());
         assert!(docx_runs("<w:p> & *it*", &look).contains("&lt;w:p&gt; &amp; </w:t>"));
@@ -4014,6 +5311,92 @@ mod tests {
     }
 
     #[test]
+    fn review_export_requires_every_chapter() {
+        let d = book_dir("unreadable-chapter");
+        let mut p = Project::load(&d).unwrap();
+        let ch = p
+            .nodes
+            .iter_mut()
+            .find(|n| n.title == "Chapter One")
+            .unwrap();
+        ch.disk.unavailable = Some(crate::project::Unavailable::from_io(
+            &std::io::ErrorKind::PermissionDenied.into(),
+        ));
+        assert!(export(&p, &all_options()).is_err());
+    }
+
+    #[test]
+    fn review_export_refuses_lossy_prose() {
+        let d = book_dir("lossy-prose");
+        fs::write(
+            d.join("manuscript/01-Act-One/01-Chapter-One/01-Scene-One.md"),
+            b"caf\xe9",
+        )
+        .unwrap();
+        let p = Project::load(&d).unwrap();
+        assert!(export(&p, &all_options()).is_err());
+    }
+
+    #[test]
+    fn review_scoped_files_leave_the_full_export_alone() {
+        let d = book_dir("scoped-files");
+        let p = Project::load(&d).unwrap();
+        let whole = export(&p, &all_options()).unwrap();
+        let sample = export(
+            &p,
+            &ExportOptions {
+                scope: Scope::Words(4),
+                ..all_options()
+            },
+        )
+        .unwrap();
+        assert!(whole.files.iter().all(|file| !sample.files.contains(file)));
+    }
+
+    #[test]
+    fn r2_text_numbers_need_earlier_chapters() {
+        let d = book_dir("r2-numbers");
+        let mut p = Project::load(&d).unwrap();
+        let ch = p
+            .nodes
+            .iter_mut()
+            .find(|n| n.title == "Chapter One")
+            .unwrap();
+        ch.children.clear();
+        ch.disk.unavailable = Some(crate::project::Unavailable::from_io(
+            &std::io::ErrorKind::PermissionDenied.into(),
+        ));
+        let out = export(
+            &p,
+            &ExportOptions {
+                parts: Some(vec![parts(&p)[1].0]),
+                ..all_options()
+            },
+        );
+        fs::remove_dir_all(&d).unwrap();
+        assert!(out.is_err());
+    }
+    #[test]
+    fn a_quotation_that_begins_with_a_number_and_a_star_stays_words_in_markdown() {
+        let s = "> 24.  * the rest";
+        assert_eq!(
+            md_paragraphs(s, &Pictures::default()),
+            "> 24\\.  * the rest"
+        );
+    }
+
+    #[test]
+    fn r3_text_quoted_list() {
+        let s = "> - Outer\n>   - Inner";
+        assert_eq!(md_paragraphs(s, &Pictures::default()), s);
+    }
+
+    #[test]
+    fn r2_text_quoted_code_stays_literal() {
+        let s = "> ```text\n> # literal\n> ```";
+        assert_eq!(md_paragraphs(s, &Pictures::default()), s);
+    }
+    #[test]
     fn choosing_parts_keeps_the_books_own_chapter_numbers() {
         let d = book_dir("parts");
         let p = Project::load(&d).unwrap();
@@ -4031,7 +5414,7 @@ mod tests {
         assert_eq!(out.chapters, 1);
         assert_eq!(out.words, 6);
 
-        let md = fs::read_to_string(d.join("exports/the-archive.md")).unwrap();
+        let md = fs::read_to_string(d.join("exports/the-archive_Act-Two.md")).unwrap();
         assert!(md.contains("# ACT TWO\n\n\n## Chapter Three\n"), "{md}");
         assert!(!md.contains("ACT ONE") && !md.contains("Chapter One") && !md.contains("Gravel"));
         // The title page always gives the whole book's count.
@@ -4051,7 +5434,7 @@ mod tests {
             .collect();
         assert_eq!(headings, ["Act Two", "Chapter Three"]);
 
-        let files = unzip(&fs::read(d.join("exports/the-archive.epub")).unwrap());
+        let files = unzip(&fs::read(d.join("exports/the-archive_Act-Two.epub")).unwrap());
         assert!(files.iter().any(|(n, _, _)| n == "OEBPS/chapter-03.xhtml"));
         assert!(!files.iter().any(|(n, _, _)| n == "OEBPS/chapter-01.xhtml"));
 
@@ -4103,7 +5486,7 @@ mod tests {
             !paras.iter().any(|(s, _)| s == "Title"),
             "no generated title"
         );
-        assert_eq!(paras[0].1, "about 100 words");
+        assert_eq!(paras[0].1, "\tabout 100 words");
         assert!(
             paras
                 .iter()
@@ -4185,6 +5568,85 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// What an editor wrote in the exported file is somebody's work.
+    #[test]
+    fn a_file_somebody_worked_in_steps_aside() {
+        let d = book_dir("worked-in");
+        let p = Project::load(&d).unwrap();
+        let opts = ExportOptions {
+            markdown: true,
+            ..Default::default()
+        };
+        let everything = || -> Vec<(String, Vec<u8>)> {
+            let mut all: Vec<_> = fs::read_dir(d.join("exports"))
+                .unwrap()
+                .chain(fs::read_dir(&d).unwrap())
+                .map(|e| e.unwrap().path())
+                .filter(|f| f.is_file())
+                .map(|f| {
+                    let name = f.file_name().unwrap().to_string_lossy().to_string();
+                    (name, fs::read(&f).unwrap())
+                })
+                .collect();
+            all.sort();
+            all
+        };
+        let made = export(&p, &opts).unwrap().files;
+        let map = crate::manuscript::compile(&p).unwrap().path;
+        for (n, file) in made.iter().chain([&map]).enumerate() {
+            fs::write(file, format!("Comment {n}: cut the lamp.")).unwrap();
+        }
+        let kept = export(&p, &opts).unwrap().kept;
+        assert_eq!(kept.len(), made.len());
+        let day = chrono::Local::now().format("%Y-%m-%d");
+        let aside = |file: &Path| {
+            let (stem, ext) = (file.file_stem().unwrap(), file.extension().unwrap());
+            let (stem, ext) = (stem.to_string_lossy(), ext.to_string_lossy());
+            file.with_file_name(format!("{stem} (changed {day}).{ext}"))
+        };
+        assert_eq!(kept, made.iter().map(|f| aside(f)).collect::<Vec<_>>());
+        let c = crate::manuscript::compile(&p).unwrap();
+        assert_eq!((&c.path, c.kept), (&map, Some(aside(&map))));
+        for n in 0..=made.len() {
+            let words = format!("Comment {n}: cut the lamp.");
+            assert!(
+                everything().iter().any(|(_, b)| b == words.as_bytes()),
+                "gone: {words}"
+            );
+        }
+        // As Grimoire left them now, so they're made new in their place.
+        let all = everything();
+        let rewritten = |words: &str| {
+            let scene = "manuscript/01-Act-One/01-Chapter-One/01-Scene-One.md";
+            fs::write(d.join(scene), words).unwrap();
+            Project::load(&d).unwrap()
+        };
+        let p = rewritten("Other words now.\n");
+        assert_eq!(export(&p, &opts).unwrap().kept, Vec::<PathBuf>::new());
+        assert_eq!(crate::manuscript::compile(&p).unwrap().kept, None);
+        let now = everything();
+        let names = |all: &[(String, Vec<u8>)]| all.iter().map(|f| f.0.clone()).collect::<Vec<_>>();
+        assert_eq!(names(&now), names(&all), "nothing more in the folder");
+        assert_ne!(now, all);
+        // Changed twice on one day; and a list that is gone keeps them all.
+        fs::write(&map, "Once more.").unwrap();
+        let again = crate::manuscript::compile(&p).unwrap().kept.unwrap();
+        assert!(
+            again
+                .to_string_lossy()
+                .ends_with(&format!("(changed {day}, 2).md"))
+        );
+        assert_eq!(fs::read_to_string(again).unwrap(), "Once more.");
+        fs::remove_file(d.join(".grimoire/made.txt")).unwrap();
+        // (Word files and ebooks have the time in them, this one hasn't.)
+        let same = crate::manuscript::compile(&p).unwrap();
+        assert_eq!(same.kept, None, "nothing new in it");
+        fs::remove_file(d.join(".grimoire/made.txt")).unwrap();
+        let p = rewritten("And other words again.\n");
+        assert_eq!(export(&p, &opts).unwrap().kept.len(), made.len());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
     // ── the submission manuscript (Shunn's modern format) ──
 
     fn set_look(d: &Path, extra: &str) {
@@ -4229,7 +5691,7 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "Adaline Quillabout 100 words",
+                "Adaline Quill\tabout 100 words",
                 "12 Harbour Road",
                 "Seaport",
                 "555-0100",
@@ -4442,7 +5904,7 @@ mod tests {
                 let mut f = z.by_index(i).unwrap();
                 let mut b = Vec::new();
                 f.read_to_end(&mut b).unwrap();
-                (f.name().to_string(), b)
+                (f.name().unwrap().to_string(), b)
             })
             .collect()
     }
@@ -4571,6 +6033,63 @@ mod tests {
     }
 
     #[test]
+    fn a_cover_from_outside_the_book_is_copied_in_and_nothing_is_overwritten() {
+        let dir = std::env::temp_dir().join(format!("grimoire-cover-in-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (root, elsewhere) = (dir.join("book"), dir.join("Pictures"));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let jpeg = |n: u8| vec![0xFF, 0xD8, 0xFF, 0xE0, n];
+        let from = elsewhere.join("Front v3.JPG");
+        std::fs::write(&from, jpeg(1)).unwrap();
+        assert_eq!(bring_cover(&root, &from).unwrap(), "cover.jpg");
+        assert_eq!(std::fs::read(root.join("cover.jpg")).unwrap(), jpeg(1));
+        // The same picture again is the one that's there.
+        assert_eq!(bring_cover(&root, &from).unwrap(), "cover.jpg");
+        // Another one leaves the first alone.
+        std::fs::write(&from, jpeg(2)).unwrap();
+        assert_eq!(bring_cover(&root, &from).unwrap(), "cover-2.jpg");
+        assert_eq!(std::fs::read(root.join("cover.jpg")).unwrap(), jpeg(1));
+        assert_eq!(std::fs::read(root.join("cover-2.jpg")).unwrap(), jpeg(2));
+        // One that's in the book already stays where it is.
+        std::fs::create_dir_all(root.join("art")).unwrap();
+        std::fs::write(root.join("art/front.png"), b"\x89PNG\r\n\x1a\nx").unwrap();
+        assert_eq!(
+            bring_cover(&root, &root.join("art").join("front.png")).unwrap(),
+            "art/front.png"
+        );
+        // A way round through the book's folder is still outside it.
+        let round = root.join("..").join("Pictures").join("Front v3.JPG");
+        assert_eq!(bring_cover(&root, &round).unwrap(), "cover-2.jpg");
+        // And what an e-reader can't show isn't brought in at all.
+        let gif = elsewhere.join("front.gif");
+        std::fs::write(&gif, b"GIF89a").unwrap();
+        let why = bring_cover(&root, &gif).unwrap_err().to_string();
+        assert_eq!(why, "front.gif isn't a JPEG or a PNG");
+        assert!(bring_cover(&root, &elsewhere.join("gone.jpg")).is_err());
+        assert!(!is_cover(&gif) && is_cover(&from) && !is_cover(&elsewhere));
+    }
+
+    #[test]
+    fn a_slip_in_an_isbn_is_noticed() {
+        for good in [
+            "",
+            "978-0-306-40615-7",
+            "9780306406157",
+            "0-306-40615-2",
+            "0-8044-2957-X",
+        ] {
+            assert_eq!(isbn_trouble(good), None, "{good}");
+        }
+        let few = isbn_trouble("978-0-306").unwrap();
+        assert!(few.ends_with("This has 7."), "{few}");
+        for slip in ["978-0-306-40651-7", "0-306-40615-3", "0-8044-X957-2"] {
+            let why = isbn_trouble(slip).unwrap_or_else(|| panic!("{slip} passed"));
+            assert!(why.contains("don't add up"), "{why}");
+        }
+    }
+
+    #[test]
     fn a_cover_that_isnt_an_image_is_left_out() {
         let d = reader_book("reader-fake-cover");
         fs::write(d.join("cover.jpg"), "just text").unwrap();
@@ -4626,7 +6145,7 @@ mod tests {
         put(
             &d,
             "manuscript/01-Act-One/02-Chapter-Two/01-Scene-One.md",
-            "Later[^c] in the book.\n\n[^c]: Third & last.\n",
+            "\"Later\"[^c] was in the whole book -- he didn't say...\n\n[^c]: Third & \"last\".\n",
         );
         let p = Project::load(&d).unwrap();
         let (files, fodt) = paperback_files(&p, None);
@@ -4644,7 +6163,18 @@ mod tests {
         }
         assert!(notes.contains("First note, with "), "{notes}");
         assert!(notes.contains("It has two paragraphs."), "{notes}");
-        assert!(notes.contains("Third &amp; last."), "{notes}");
+        assert!(
+            notes.contains("Third &amp; \u{201c}last\u{201d}."),
+            "{notes}"
+        );
+        // The quotes, the dash and the dots of a book, in a scene with a note too.
+        for text in [document, fodt.as_str()] {
+            assert!(text.contains("\u{201c}Later\u{201d}"), "{text}");
+            assert!(
+                text.contains(" whole book\u{2014}he didn\u{2019}t say\u{2026}"),
+                "{text}"
+            );
+        }
         assert!(text_of(&files, "[Content_Types].xml").contains("wordprocessingml.footnotes+xml"));
         assert!(text_of(&files, "word/_rels/document.xml.rels").contains("footnotes.xml"));
         assert!(text_of(&files, "word/styles.xml").contains("FootnoteText"));
@@ -4865,6 +6395,334 @@ mod tests {
         assert!(fodt.contains("\u{201c}archive\u{201d}"));
         assert!(pdf.to_string_lossy().ends_with("_Paperback.pdf"));
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// What a reader sees in each file an export makes: the name of the file
+    /// and its text, a paragraph to a line.
+    fn as_read(d: &Path) -> Vec<(String, String)> {
+        let p = Project::load(d).unwrap();
+        let _ = fs::remove_dir_all(d.join("exports"));
+        let made = export(
+            &p,
+            &ExportOptions {
+                paperback: true,
+                paperback_pdf: false,
+                ..all_options()
+            },
+        )
+        .unwrap();
+        let mut out = vec![(
+            "compile".to_string(),
+            markdown(&book(&p, None, Scope::Whole).unwrap()),
+        )];
+        // The paperback, as it goes to the program that makes its PDF.
+        let (print, _) = made.paperback_document.as_ref().unwrap();
+        out.push((
+            "paperback".to_string(),
+            xml_doc(print)
+                .unwrap()
+                .descendants()
+                .filter(|x| matches!(x.tag_name().name(), "p" | "h"))
+                .map(|x| {
+                    x.descendants()
+                        .filter_map(|x| match x.tag_name().name() {
+                            "tab" => Some("\t"),
+                            _ => x.text().filter(|_| x.is_text()),
+                        })
+                        .collect::<String>()
+                        + "\n"
+                })
+                .collect(),
+        ));
+        for file in &made.files {
+            let name = file.file_name().unwrap().to_string_lossy().into_owned();
+            let bytes = fs::read(file).unwrap();
+            let text = if name.ends_with(".docx") {
+                let doc = unzip(&bytes);
+                docx_paragraphs(entry(&doc, "word/document.xml"))
+                    .into_iter()
+                    .map(|(_, t)| t + "\n")
+                    .collect()
+            } else if name.ends_with(".epub") {
+                unzip(&bytes)
+                    .iter()
+                    .filter(|(n, _, _)| {
+                        n.ends_with(".xhtml")
+                            && !["nav", "title", "contents"].iter().any(|x| n.contains(x))
+                    })
+                    .map(|(n, _, t)| {
+                        let doc = xml_doc(t).unwrap_or_else(|e| panic!("{n}: {e}"));
+                        doc.descendants()
+                            .filter(|x| matches!(x.tag_name().name(), "p" | "h1" | "h2" | "h3"))
+                            .map(|x| {
+                                x.descendants()
+                                    .filter(roxmltree::Node::is_text)
+                                    .filter_map(|x| x.text())
+                                    .collect::<String>()
+                                    + "\n"
+                            })
+                            .collect::<String>()
+                    })
+                    .collect()
+            } else {
+                String::from_utf8_lossy(&bytes).into_owned()
+            };
+            out.push((name, text));
+        }
+        out
+    }
+
+    /// A link to a note is there for the writer. In the book it's only the
+    /// words that stand in it.
+    #[test]
+    fn a_link_in_a_scene_is_only_its_words_in_the_book() {
+        let d = flat_book(
+            "links",
+            &[(
+                "Chapter One",
+                "[[characters/01-Finch|Vess]] waited for [[Kaelen]].\n\n\
+                 *[[characters/02-Mr-Ash]]* did not. Nor did [[Kaelen#Early years]].\n\n\
+                 \"[[characters/03-Gone-Away.md]],\" he said, and left [[ open.\n",
+            )],
+        );
+        put(
+            &d,
+            "characters/01-Finch.md",
+            "---\ntitle: \"Finch\"\n---\n\n",
+        );
+        put(
+            &d,
+            "characters/02-Mr-Ash.md",
+            "---\ntitle: \"Mr. Ash\"\n---\n\n",
+        );
+        for (file, text) in as_read(&d) {
+            for want in [
+                "Vess waited for Kaelen.",
+                "Mr. Ash",
+                "did not. Nor did Kaelen.",
+                "“Gone Away,” he said, and left [[ open.",
+            ] {
+                assert!(text.contains(want), "{file} has no {want:?}:\n{text}");
+            }
+            assert!(!text.contains("]]"), "{file}:\n{text}");
+            assert!(!text.contains("characters/"), "{file}:\n{text}");
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The stars in a word that a writer doesn't spell out are the word's own,
+    /// and however they mark the end of a scene inside a file, it's a break.
+    #[test]
+    fn stars_in_a_word_and_scene_breaks_are_what_the_writer_meant() {
+        let d = flat_book(
+            "stars",
+            &[(
+                "Chapter One",
+                "\"What the f**k,\" they said.\n\n# # #\n\n*You f**king idiot.*\n\n###\n\n\
+                 It was un*real*.\n\n§\n\nThe end.\n",
+            )],
+        );
+        for (file, text) in as_read(&d) {
+            for want in ["“What the f**k,” they said.", "You f**king idiot."] {
+                assert!(text.contains(want), "{file} has no {want:?}: {text}");
+            }
+            let unreal = if file == "compile" || file.ends_with(".md") {
+                "It was un*real*."
+            } else {
+                "It was unreal."
+            };
+            assert!(text.contains(unreal), "{file}: {text}");
+            for mark in ["# # #", "###", "§"] {
+                assert!(!text.contains(mark), "{file} still has {mark}: {text}");
+            }
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_heading_in_a_scene_stays_in_its_chapter() {
+        let d = flat_book(
+            "inner",
+            &[
+                ("Chapter One", "It was dark.\n\n# A Song in C#\n\nLa, la.\n"),
+                ("Chapter Two", "## The Letter ##\n\nDear Wren.\n"),
+            ],
+        );
+        for (file, text) in as_read(&d) {
+            assert!(text.contains("A Song in C#"), "{file}: {text}");
+            assert!(text.contains("The Letter"), "{file}: {text}");
+            assert!(!text.contains("The Letter #"), "{file}: {text}");
+        }
+        let md = fs::read_to_string(d.join("exports/the-lantern.md")).unwrap();
+        assert!(md.contains("\n\n### A Song in C#\n\n"), "{md}");
+        assert!(md.contains("\n\n### The Letter\n\n"), "{md}");
+        let draft = crate::import::read(&d.join("exports/the-lantern.md")).unwrap();
+        assert_eq!(draft.chapters(), 2, "{md}");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The Word and Markdown files in `d`'s exports as they come in again,
+    /// when an editor sends one back.
+    fn brought_in_again(d: &Path) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        for file in fs::read_dir(d.join("exports")).unwrap() {
+            let file = file.unwrap().path();
+            if !matches!(file.extension(), Some(x) if x == "docx" || x == "md") {
+                continue;
+            }
+            let draft = crate::import::read(&file).unwrap();
+            let mut text = vec![draft.title, draft.before];
+            for part in draft.shape.parts {
+                text.extend(part.title);
+                for chapter in part.chapters {
+                    text.push(chapter.title);
+                    text.extend(chapter.scenes.into_iter().flat_map(|s| [s.title, s.body]));
+                }
+            }
+            out.push((format!("{} again", file.display()), text.join("\n")));
+        }
+        assert_eq!(
+            out.len(),
+            3,
+            "the manuscript, the paperback and the Markdown"
+        );
+        out
+    }
+
+    /// Every word a writer wrote for the reader is in every file an export
+    /// makes, once and in order, whatever stands around it; and no word that
+    /// was only for them. A file that comes in again has them all, too.
+    #[test]
+    fn any_words_come_out_as_they_went_in() {
+        const SOUNDS: [&str; 16] = [
+            "ba", "de", "fi", "go", "hu", "ka", "le", "mi", "no", "pu", "ra", "se", "ti", "vo",
+            "wu", "za",
+        ];
+        // Each word is there once: "zz" and its number.
+        fn word(n: &mut usize) -> String {
+            *n += 1;
+            let mut w = String::from("zz");
+            let mut left = *n;
+            while left > 0 {
+                w.push_str(SOUNDS[left % 16]);
+                left /= 16;
+            }
+            w
+        }
+        fn words(text: &str) -> Vec<&str> {
+            text.split(|c: char| !c.is_ascii_lowercase())
+                .filter(|w| w.starts_with("zz"))
+                .collect()
+        }
+        fn paragraph(d: &mut Dice, n: &mut usize, want: &mut Vec<String>) -> String {
+            let mut out = String::new();
+            for _ in 0..1 + d.below(12) {
+                let mut kept = |n: &mut usize| {
+                    let w = word(n);
+                    want.push(w.clone());
+                    w
+                };
+                let piece = match d.below(40) {
+                    0 => format!("*{}*", kept(n)),
+                    1 => format!("**{} {}**,", kept(n), kept(n)),
+                    2 => format!("_{}_.", kept(n)),
+                    3 => format!("\"{}\"", kept(n)),
+                    4 => format!("\"*{}*,\"", kept(n)),
+                    5 => format!("'{}'", kept(n)),
+                    6 => format!("{}--{}", kept(n), kept(n)),
+                    7 => format!("{} - {}", kept(n), kept(n)),
+                    8 => format!("{}...", kept(n)),
+                    9 => format!("%% {} %%", word(n)),
+                    10 => format!("{}%% {}%% ", kept(n), word(n)),
+                    11 => format!("[[{}]]", kept(n)),
+                    12 => format!("[[{}|{}]]", word(n), kept(n)),
+                    13 => format!("[[{}#{}]]", kept(n), word(n)),
+                    14 => format!("[[{}\n{}", kept(n), kept(n)),
+                    15 => format!("*{}", kept(n)),
+                    16 => format!("{}*", kept(n)),
+                    17 => format!("**{}*", kept(n)),
+                    18 => format!("<{}> & {}", kept(n), kept(n)),
+                    19 => format!("]]>{}<!--{}-->", kept(n), kept(n)),
+                    20 => format!("\\*{}\\* \\{}", kept(n), kept(n)),
+                    21 => format!("{}\u{a0}{}\t{}", kept(n), kept(n), kept(n)),
+                    22 => format!("é{}ß 他{}", kept(n), kept(n)),
+                    23 => format!("\u{0}{}\u{b}{}\u{1b}", kept(n), kept(n)),
+                    24 => format!("`{}`", kept(n)),
+                    25 => format!("[{}](http://x.org/a_b_c)", kept(n)),
+                    26 => format!("***{}***", kept(n)),
+                    27 => format!("*{} **{}** {}*", kept(n), kept(n), kept(n)),
+                    28 => format!("“*{}*” ‘{}’", kept(n), kept(n)),
+                    29 => format!("{} TK {}", kept(n), kept(n)),
+                    30 => format!("~~{}~~ =={}==", kept(n), kept(n)),
+                    31 => format!("&amp;{};", kept(n)),
+                    _ => kept(n),
+                };
+                out.push_str(&piece);
+                out.push_str(d.pick(&[" ", " ", " ", "  ", "\u{2009}"]));
+            }
+            out
+        }
+        many(300, |seed, d| {
+            let root = flat_book(&format!("any-{seed}"), &[]);
+            let (mut n, mut want) = (0, Vec::new());
+            for part in 1..=1 + d.below(3) {
+                for chapter in 1..=1 + d.below(3) {
+                    let folder = match (part, d.below(6)) {
+                        (1, 0) => format!("manuscript/{chapter:02}-Prologue"),
+                        (1, _) => format!("manuscript/{chapter:02}-Chapter"),
+                        (_, _) => format!("manuscript/{:02}-Act/{chapter:02}-Chapter", part + 3),
+                    };
+                    for scene in 1..=d.below(4) {
+                        let out_of_book = d.often(10);
+                        let mut own = Vec::new();
+                        let mut text = String::new();
+                        if out_of_book || d.often(2) {
+                            text.push_str("---\ntitle: \"A scene\"\n");
+                            if out_of_book {
+                                text.push_str("compile: false\n");
+                            }
+                            text.push_str("---\n");
+                        }
+                        for _ in 0..d.below(7) {
+                            text.push_str(d.pick(&["\n", "\n", "\r\n", "", " \n"]));
+                            match d.below(12) {
+                                0 => text.push_str(d.pick(&["#", "***", "# # #", "~", "---", "§"])),
+                                1 => {
+                                    text.push_str(d.pick(&["> ", "# ", "### ", "#", "- ", "1. "]));
+                                    text.push_str(&paragraph(d, &mut n, &mut own));
+                                }
+                                2 => {
+                                    let note = word(&mut n);
+                                    text.push_str(&format!("%% {note}\n{note} %%"));
+                                }
+                                _ => text.push_str(&paragraph(d, &mut n, &mut own)),
+                            }
+                            text.push('\n');
+                        }
+                        put(&root, &format!("{folder}/{scene:02}-Scene.md"), &text);
+                        if !out_of_book {
+                            want.extend(own);
+                        }
+                    }
+                }
+            }
+            if !want.is_empty() {
+                let files = as_read(&root);
+                for (file, text) in files.into_iter().chain(brought_in_again(&root)) {
+                    let got = words(&text);
+                    let at = (0..got.len().max(want.len()))
+                        .find(|&i| got.get(i).copied() != want.get(i).map(String::as_str));
+                    assert!(
+                        at.is_none(),
+                        "{file} in {}: word {at:?} is {:?} and not {:?}",
+                        root.display(),
+                        at.and_then(|i| got.get(i)),
+                        at.and_then(|i| want.get(i)),
+                    );
+                }
+            }
+            fs::remove_dir_all(&root).unwrap();
+        });
     }
 
     /// A small flat book, no parts: each (folder, scene text) is one chapter.

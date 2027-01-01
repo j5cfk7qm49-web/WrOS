@@ -325,7 +325,7 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Remember the arrangement independently for each project"):
         find_action("New project")
-        wait_ocr(r"What.s it called")  # the New project box's prompt; its title is in the border
+        wait_ocr("Give it a name and pick a shape")  # what the New project box says at its top
         reader.send_chars("Tidal Field Notes")
         reader.send_key("ret")
         reader.wait_until_succeeds("test -f '/home/writer/Documents/Tidal Field Notes/.grimoire/novel.toml' || test -d '/home/writer/Documents/Tidal Field Notes/manuscript'")

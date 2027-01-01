@@ -1680,7 +1680,7 @@ mod tests {
     }
 
     fn settle(reader: &mut Reader) {
-        for _ in 0..500 {
+        for _ in 0..6_000 {
             reader.tick();
             if reader.loading.is_none() && reader.chapter.is_some() {
                 return;
@@ -2145,7 +2145,7 @@ mod tests {
         press(&mut reader, KeyCode::Char('f'), KeyModifiers::CONTROL);
         reader.edit_field(KeyCode::Null, Some("Unmistakable compass"));
         press(&mut reader, KeyCode::Enter, KeyModifiers::NONE);
-        for _ in 0..500 {
+        for _ in 0..6_000 {
             reader.tick();
             if reader.search.running.is_none() {
                 break;

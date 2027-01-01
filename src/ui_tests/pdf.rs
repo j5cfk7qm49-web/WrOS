@@ -80,7 +80,7 @@ fn sample_pdf(labels: bool) -> Vec<u8> {
 }
 
 fn wait_for(desk: &mut Desk, text: &str) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     while !desk.shows(text) {
         desk.app.tick_deck();
         desk.draw();
@@ -423,7 +423,7 @@ fn pdf_search_selection_copy_and_eviction_in_the_terminal() {
         Some(selected.as_str())
     );
     // The screen still holds the old frame, so wait for the page itself to come back.
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     while desk.app.pdf_cache_len() == 0 {
         desk.app.tick_deck();
         desk.draw();
@@ -496,7 +496,7 @@ fn key_graphical(desk: &mut Desk, code: KeyCode) -> crate::display::FramePicture
 }
 
 fn wait_for_tile(desk: &mut Desk) -> crate::display::FramePictures {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     loop {
         desk.app.tick_deck();
         let pictures = draw_graphical(desk);

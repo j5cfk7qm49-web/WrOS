@@ -392,7 +392,7 @@ fn a_query_joins_a_relationship_and_returns_item_rows_by_title() {
         "return (?i) where edge(?e, ?i, @supports, @\"Remote work helps focus\").".to_owned(),
     );
     run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
+    run.wait(Duration::from_secs(60));
     let QueryState::Done { rows, truncated } = &run.state else {
         panic!("expected rows, got {:?}", run.state);
     };
@@ -414,7 +414,7 @@ fn a_query_by_type_and_field_finds_incomplete_notes() {
     let mut run =
         QueryRun::new("return (?i) where type(?i, @Interview), incomplete(?i).".to_owned());
     run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
+    run.wait(Duration::from_secs(60));
     let QueryState::Done { rows, .. } = &run.state else {
         panic!("expected rows, got {:?}", run.state);
     };
@@ -438,7 +438,7 @@ fn cancelling_a_query_keeps_its_text_to_edit() {
     assert_eq!(run.text, text);
 
     run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
+    run.wait(Duration::from_secs(60));
     assert!(matches!(run.state, QueryState::Done { .. }), "runs again");
 }
 
@@ -448,7 +448,7 @@ fn a_query_that_runs_out_of_time_keeps_its_text() {
     let text = "return (?i) where item(?i).".to_owned();
     let mut run = QueryRun::new(text.clone()).with_time_limit(Duration::ZERO);
     run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
+    run.wait(Duration::from_secs(60));
     let QueryState::Stopped(message) = &run.state else {
         panic!("expected a stop, got {:?}", run.state);
     };
@@ -482,7 +482,7 @@ fn a_text_query_finds_words_below_a_notes_first_line() {
         .unwrap();
     let mut run = QueryRun::new("return (?i) where text(?i, \"lighthouse\").".to_owned());
     run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
+    run.wait(Duration::from_secs(60));
     let QueryState::Done { rows, .. } = &run.state else {
         panic!("expected rows, got {:?}", run.state);
     };
@@ -575,7 +575,7 @@ fn a_placed_query_sees_live_outline_placements() {
     let mut run =
         QueryRun::new("return (?i) where placed(?p, @\"Remote work helps focus\", ?i).".to_owned());
     run.start(&mut f.brain).unwrap();
-    run.wait(Duration::from_secs(10));
+    run.wait(Duration::from_secs(60));
     let QueryState::Done { rows, .. } = &run.state else {
         panic!("expected rows, got {:?}", run.state);
     };

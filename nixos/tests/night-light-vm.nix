@@ -34,10 +34,15 @@
           )
       else:
           local = script
+      # The session sends the helper's output to the journal; the trace goes to a file.
+      traced = "/run/wros-test-night-light-traced"
+      machine.succeed(
+          f"printf '#!/bin/sh\nexec {local} 2>>/run/user/1000/test-night-light.log\n' >{traced} && chmod 755 {traced}"
+      )
       machine.succeed(
           f"sed -e '1i swaybg_command ${pkgs.swaybg}/bin/swaybg' "
           f"-e '\\|/libexec/wros-night-light\"$|{{s|^exec \"|exec \"WAYLAND_DEBUG=1 |;"
-          f"s|{script}\"$|{local} 2>>/run/user/1000/test-night-light.log\"|;}}' "
+          f"s|{script}\"$|{traced}\"|;}}' "
           f"{config} >/run/wros-test-writing.conf && mount --bind /run/wros-test-writing.conf {config}"
       )
 
