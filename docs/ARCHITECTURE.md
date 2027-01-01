@@ -14,7 +14,7 @@ Preserve upstream Markdown/YAML, atomic saves, conflict checks, history, resume 
 ```text
 UEFI / GRUB -> NixOS kernel + systemd initrd -> LUKS unlock -> systemd
   -> systemd-vconsole-setup -> wros-keyboard -> greetd / wros-greeter / PAM
-  -> non-root wros-session -> grimoire (native DRM by default)
+  -> non-root wros-session -> grimoire (under sway by default, or on the text console)
        |
        + Ratatui + App (existing editor/autosave/history/conflicts)
        + Deck (home, dual-editor workspaces, tutorial, cached settings)
@@ -24,6 +24,10 @@ UEFI / GRUB -> NixOS kernel + systemd initrd -> LUKS unlock -> systemd
        |       + Linux: fixed nmcli/brightnessctl/systemctl/pkexec arguments
        |       + Simulated: explicit label, no hardware/network writes
        + grimoire-core (ordinary files and new portable domain services)
+       + grimoire-book (a project's one book file: its history, its plain Typst copies, and
+       |   which side wins when both changed; it knows nothing of the screen)
+       + grimoire-copy (a complete copy of a project or of Brain in a place that keeps files;
+       |   the place is behind one small trait, so nothing else in it knows of Google Drive)
        + grimoire-app (existing portable mobile/front-end service API)
 
 privileged keyboard helper: fixed layouts only, root-owned files only

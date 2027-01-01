@@ -393,8 +393,18 @@ mod tests {
             .unwrap();
         let name = merge_copy_name("Scene One", "Google Drive", when);
         assert_eq!(name, "Scene One (from Google Drive, 2026-11-17 09-30)");
-        let copy = crate::sync::copy_of(&name, &|s| s == "Scene One", None).unwrap();
+        let dir = scratch("copy-name");
+        for stem in ["Scene One", &name] {
+            fs::write(
+                dir.join(format!("{stem}.md")),
+                "The rain came sideways.
+",
+            )
+            .unwrap();
+        }
+        let copy = crate::sync::copy_of_path(&dir.join(format!("{name}.md"))).unwrap();
         assert_eq!(copy.original, "Scene One");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

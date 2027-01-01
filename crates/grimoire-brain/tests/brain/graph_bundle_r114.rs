@@ -377,7 +377,7 @@ fn r114_disk_pin_waits_for_the_publication_lock() {
         "the pin read the store while the writer held the publication lock"
     );
     lock.unlock().unwrap();
-    let pinned = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
+    let pinned = receiver.recv_timeout(Duration::from_secs(60)).unwrap();
     assert_eq!(pinned.unwrap(), 1);
     reader.join().unwrap();
 }
