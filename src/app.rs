@@ -2849,7 +2849,8 @@ impl App {
         let was = (self.editor.text(), self.editor.look());
         if self.editor.toggle_wrap(mark) {
             if was == (self.editor.text(), self.editor.look()) {
-                self.msg = "that would start or stop in half a word; select whole words".into();
+                let name = if mark == "*" { "italics" } else { "bold" };
+                self.msg = format!("{name} can't start or stop here; select whole words");
             } else if self.editor.selection().is_none() {
                 // Nothing on the page shows it yet.
                 let (look, name) = match mark {
@@ -4288,7 +4289,7 @@ impl App {
             let Some(i) = self.project.nodes.iter().position(|n| &n.path == path) else {
                 continue;
             };
-            if &self.project.nodes[i].body != from {
+            if !same_words(&self.project.nodes[i].body, from) {
                 continue;
             }
             let counts = metrics
@@ -6063,7 +6064,9 @@ impl App {
                 let there = |(path, before, after): &&(PathBuf, String, String)| {
                     let to = if back { before } else { after };
                     let nodes = &self.project.nodes;
-                    nodes.iter().any(|n| &n.path == path && &n.body == to)
+                    nodes
+                        .iter()
+                        .any(|n| &n.path == path && same_words(&n.body, to))
                 };
                 let skipped = scenes.len() - scenes.iter().filter(there).count();
                 let label = if skipped > 0 {
@@ -7760,6 +7763,11 @@ pub enum Ignore {
     Now,
     Book,
     Everywhere,
+}
+
+/// A scene that was read from its file ends with a line of its own.
+fn same_words(a: &str, b: &str) -> bool {
+    a.trim_end_matches('\n') == b.trim_end_matches('\n')
 }
 
 /// The same renames, back again.

@@ -31,7 +31,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 - In a note or a link, the look changes for the selected words. A link still opens the same place.
 - Both are on the *Edit* menu too, and in `Ctrl-K` (*Italic*, *Bold*). Some terminals send `Ctrl-I` as `Tab`; the menu always works.
 
-With nothing selected and no word at the cursor, they're for what you type next. At the end of words in italics, what you type goes on in italics until you press `Ctrl-I`.
+With nothing selected and no word at the cursor, they're for what you type next. (In a note or a link, type the words first and then select them.) At the end of words in italics, what you type goes on in italics until you press `Ctrl-I`.
 
 You can type the signs instead: `*stars*` turn into italics at the second star, and `**double stars**` into bold. That's how the file keeps them, the way Markdown writes them, and every export turns them into real italics and bold. Stars inside a word (`d**n`) stay as you typed them.
 

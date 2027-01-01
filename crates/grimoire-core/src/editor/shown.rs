@@ -1117,6 +1117,10 @@ impl Editor {
                 let (before, after) = (k > 0 && word(k - 1), word(k));
                 let mut look = self.look();
                 if !(before && after) && (look[which] || !(before || after)) {
+                    if line.wrap_at(self.cx).is_some() {
+                        // What's typed there is as the rest of the note is.
+                        return true;
+                    }
                     look[which] = !look[which];
                     self.look = Some(look);
                     return true;

@@ -725,7 +725,7 @@ impl Line {
         self.place(crate::letters::start_of(&self.letters(), self.slot(x)))
     }
 
-    fn wrap_at(&self, x: usize) -> Option<usize> {
+    pub(crate) fn wrap_at(&self, x: usize) -> Option<usize> {
         self.wraps.iter().position(|w| w.open <= x && x <= w.close)
     }
 
