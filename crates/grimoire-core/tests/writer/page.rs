@@ -3,8 +3,8 @@
 
 use super::hunt::{Dice, Round};
 use super::model::{
-    Edit, Fault, Para, Place, Text, Touch, agree, fault, half, read_afresh, say, seen, signs_alone,
-    starless, unclear,
+    Edit, Fault, Letter, Para, Place, Text, Touch, agree, fault, half, read_afresh, say, seen,
+    signs_alone, starless, unclear,
 };
 use grimoire_core::clean::{Block, Kind, Side};
 use grimoire_core::editor::Editor;
@@ -91,6 +91,19 @@ impl Scene {
         want.go_on_again();
         let page = seen(e);
         let raw = e.text();
+        // In a comment nothing is read, and a dash stays one.
+        for (y, line) in raw.split('\n').enumerate() {
+            let Some(p) = want.text.get_mut(y) else { break };
+            if want.touch[y] == Touch::No || !line.starts_with("%%") {
+                continue;
+            }
+            want.touch[y] = Touch::Kept;
+            if p.block == Block::Bullet && line.starts_with("%%- ") {
+                p.block = Block::Text;
+                p.letters.splice(0..0, "- ".chars().map(Letter::new));
+                want.caret.1 += if want.caret.0 == y { 2 } else { 0 };
+            }
+        }
         agree(&page, &want.text, &want.touch, &self.now)
             .map_err(|f| with(f, &format!("The text:\n{raw}\n")))?;
         // What's typed next goes in where the cursor is. The model only follows
