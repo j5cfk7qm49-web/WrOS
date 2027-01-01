@@ -7549,10 +7549,12 @@ impl App {
             let (top, room) = (self.editor.scroll, 3.min(h / 4));
             self.editor.keep_room_below(rows, h, room);
             // The cursor went above what was in view, or what was below it is
-            // gone: the page would show its row and nothing else.
+            // gone: the page would show its row and nothing else. And what
+            // fits on the page is shown from its first row.
             let now = self.editor.scroll;
             let at_top = self.editor.cursor_vis(rows).0 == now;
-            if now < top || changed && at_top {
+            let fits = rows.len() + room <= h;
+            if now < top || changed && (at_top || fits) {
                 self.editor.fill_from_above(rows, h, room);
             }
         }
