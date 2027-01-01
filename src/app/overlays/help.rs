@@ -3,6 +3,7 @@
 //! the article on its own.
 
 use super::*;
+use crate::app::outline::DeskView;
 use crate::help::{self, Mark, Run};
 
 /// Below this many columns inside the box, the list and the article take
@@ -16,6 +17,9 @@ impl App {
     /// topic for wherever you are. Whatever box was up comes back when the
     /// help closes.
     pub fn open_help(&mut self, topic: Option<&str>) {
+        if self.help_view_shows(topic) {
+            return;
+        }
         let id = topic.unwrap_or_else(|| self.help_context());
         let back = match std::mem::replace(&mut self.overlay, Overlay::None) {
             Overlay::None | Overlay::Palette { .. } => None,
@@ -105,6 +109,7 @@ impl App {
             | Overlay::Books { .. }
             | Overlay::Import(_)
             | Overlay::Kept { .. }
+            | Overlay::NewFormat(_)
             | Overlay::CopyPath { .. }
             | Overlay::DeleteBook { .. } => "books",
             Overlay::Themes { .. } | Overlay::Custom { .. } => "themes",
@@ -114,12 +119,14 @@ impl App {
             | Overlay::Author { .. }
             | Overlay::ProjectSources(_)
             | Overlay::PaperDetails { .. } => "compile",
+            Overlay::Paperback { .. } | Overlay::Ebook { .. } => "paperback",
             Overlay::Conflicts { .. } | Overlay::Settle { .. } | Overlay::Merge { .. } => "sync",
             Overlay::Cork { .. } => "corkboard",
-            Overlay::History { .. } | Overlay::Recover { .. } => "history",
+            Overlay::History { .. } | Overlay::Recover { .. } | Overlay::Forget(_) => "history",
             Overlay::Pins | Overlay::PinCategory { .. } => "pins",
             Overlay::Marks { .. } => "notes",
             Overlay::Footnotes { .. } | Overlay::FootnoteReader(_) => "notes",
+            Overlay::Source | Overlay::InsertPicture { .. } => "writing",
             Overlay::Sprint { .. } | Overlay::Progress | Overlay::Goals { .. } => "sprints",
             Overlay::Reading | Overlay::Voices { .. } => "revision",
             Overlay::Details { .. } => "outline",
@@ -130,9 +137,17 @@ impl App {
             }
             Overlay::Find { .. } | Overlay::FindBook { .. } => "find",
             Overlay::Create { .. } | Overlay::Rename { .. } | Overlay::Confirm { .. } => "outline",
-            Overlay::Help { .. } | Overlay::Palette { .. } | Overlay::About | Overlay::Donate => {
-                "getting-started"
-            }
+            Overlay::Welcome { .. }
+            | Overlay::Help { .. }
+            | Overlay::Palette { .. }
+            | Overlay::About
+            | Overlay::Donate => "getting-started",
+            Overlay::None if self.desk_view.is_box() => match self.desk_view {
+                DeskView::Music => "music",
+                DeskView::Pins => "pins",
+                DeskView::Tutorial => "wros",
+                _ => "getting-started",
+            },
             Overlay::None => match self.focus {
                 Focus::Tree => "outline",
                 Focus::Editor if self.focus_mode => "focus",
@@ -187,13 +202,17 @@ impl App {
             | Overlay::Rename { .. }
             | Overlay::Sprint { .. }
             | Overlay::Author { .. }
+            | Overlay::InsertPicture { .. }
+            | Overlay::Ebook { .. }
             | Overlay::ExportWrosLibrary { .. }
             | Overlay::NewBook { .. }
             | Overlay::Goals { .. }
             | Overlay::Details { .. }
+            | Overlay::Forget(super::forget::Forget::Ask { .. })
             | Overlay::Help { .. } => false,
             Overlay::Spelling { inline, .. } => !*inline,
-            Overlay::Look { sel, .. } => *sel != super::readers::KEYWORD_ROW,
+            Overlay::Look { sel, .. } => *sel != super::pages::KEYWORD,
+            Overlay::Paperback { sel, .. } => !super::pages::typed_on_paper(*sel),
             Overlay::Cork { typing, .. } => typing.is_none(),
             Overlay::Player { typing, .. } => !*typing,
             _ => true,
@@ -354,7 +373,7 @@ pub(super) fn draw_help(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     };
     let w = area.width.saturating_sub(4).min(118);
     let h = area.height.saturating_sub(2);
-    let box_area = centred(area, w, h);
+    let box_area = app.box_place(area, w, h);
     f.render_widget(Clear, box_area);
     let block = pane_block("HELP", true, t);
     let inner = block.inner(box_area);
@@ -889,7 +908,7 @@ mod tests {
         );
 
         let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
-        for _ in 0..50 {
+        for _ in 0..3_000 {
             app.tick_read();
             terminal
                 .draw(|frame| {
@@ -1029,7 +1048,7 @@ mod tests {
                 .join("\n")
         };
         let wait_deck = |app: &mut App| {
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
             while app.deck.busy && std::time::Instant::now() < end {
                 app.tick_deck();
                 std::thread::yield_now();

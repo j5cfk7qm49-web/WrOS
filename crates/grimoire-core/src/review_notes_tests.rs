@@ -17,6 +17,221 @@ fn add(store: &mut Store<ReviewNotes>, path: &str, text: &str) -> u64 {
         })
         .unwrap()
 }
+
+#[test]
+fn r5_a_rejected_move_leaves_revision_notes_connected() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    let a = root.join("a.md");
+    let b = root.join("b.md");
+    fs::write(&a, "First scene").unwrap();
+    add(&mut ReviewNotes::load(root).unwrap(), "a.md", "First scene");
+    AFTER_MOVE_PREPARE.set(Some(|to| fs::write(to, "Outside words").unwrap()));
+    assert!(tracked_rename(&a, &b).is_err());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "First scene");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "Outside words");
+    fs::remove_file(&b).unwrap();
+    tracked_rename(&a, &b).unwrap();
+    let store = ReviewNotes::load(root).unwrap();
+    assert_eq!(store.value.document(1).unwrap().path, "b.md");
+    assert!(!store.value.document(1).unwrap().needs_reconnect);
+}
+
+#[test]
+fn r5_a_rejected_outline_move_can_be_retried() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    let a = root.join("a.md");
+    let b = root.join("b.md");
+    fs::write(&a, "First scene").unwrap();
+    add(&mut ReviewNotes::load(root).unwrap(), "a.md", "First scene");
+    AFTER_MOVE_PREPARE.set(Some(|to| fs::write(to, "Outside words").unwrap()));
+    let moves = [(a.clone(), b.clone())];
+    assert!(crate::project::apply_moves(root, &moves, false).is_err());
+    assert_eq!(fs::read_to_string(&a).unwrap(), "First scene");
+    assert_eq!(fs::read_to_string(&b).unwrap(), "Outside words");
+    fs::remove_file(&b).unwrap();
+    crate::project::apply_moves(root, &moves, false).unwrap();
+    assert_eq!(fs::read_to_string(&b).unwrap(), "First scene");
+}
+
+#[test]
+fn r5_a_rejected_trash_move_can_be_retried() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    let scene = root.join("a.md");
+    fs::write(&scene, "First scene").unwrap();
+    add(&mut ReviewNotes::load(root).unwrap(), "a.md", "First scene");
+    AFTER_MOVE_PREPARE.set(Some(|to| fs::write(to, "Outside words").unwrap()));
+    assert!(crate::project::trash(root, &scene).is_err());
+    let to = crate::project::trash(root, &scene).unwrap();
+    assert_eq!(fs::read_to_string(&to).unwrap(), "First scene");
+    assert!(!scene.exists());
+}
+
+#[test]
+fn r7c_keep_both_reports_both_failures() {
+    use crate::{project, sync};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    fs::create_dir(root.join("manuscript")).unwrap();
+    let scene = root.join("manuscript/Leaf.md");
+    fs::write(&scene, "First scene").unwrap();
+    let copy = sync::write_conflict_copy(&scene, "---\ntitle: Leaf\n---\nOther words").unwrap();
+    add(
+        &mut ReviewNotes::load(root).unwrap(),
+        copy.strip_prefix(root).unwrap().to_str().unwrap(),
+        "Other words",
+    );
+    FAIL_MOVE_FINISH.set(true);
+    fn race(p: &Path) {
+        if p.extension().is_some_and(|ext| ext == "md") {
+            fs::write(p, "Outside").unwrap();
+        } else {
+            crate::sync::BEFORE_PUBLISH.set(Some(race));
+        }
+    }
+    sync::BEFORE_PUBLISH.set(Some(race));
+    let out = project::settle(root, &copy, project::Settle::KeepBoth, None).unwrap();
+    let warning = out.warning.unwrap();
+    assert!(warning.contains("title"), "{warning}");
+    assert!(warning.contains("revision notes"), "{warning}");
+}
+
+#[test]
+fn r7c_keep_both_follows_its_own_link() {
+    use crate::{project, sync};
+    for name in ["Leaf", "01-Leaf"] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        fs::create_dir(root.join("manuscript")).unwrap();
+        let scene = root.join(format!("manuscript/{name}.md"));
+        fs::write(&scene, "First scene").unwrap();
+        let copy = sync::write_conflict_copy(&scene, "Other words").unwrap();
+        let rel = copy.strip_prefix(root).unwrap().to_string_lossy();
+        let text = format!("---\ntitle: Leaf\n---\n[[{rel}]]");
+        fs::write(&copy, &text).unwrap();
+        let out = project::settle(root, &copy, project::Settle::KeepBoth, None).unwrap();
+        let kept = out.kept.unwrap();
+        let saved = fs::read_to_string(&kept).unwrap();
+        let (_, link) = saved.split_once("[[").unwrap();
+        let (target, rest) = link.split_once("]]").unwrap();
+        assert!(!rest.contains("[["), "{saved}");
+        let file = target.strip_suffix(".md").unwrap_or(target);
+        assert_eq!(root.join(format!("{file}.md")), kept, "{saved}");
+    }
+}
+
+#[test]
+fn r5_restoring_from_trash_reports_the_completed_move() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    fs::create_dir(root.join("manuscript")).unwrap();
+    let scene = root.join("manuscript/01-Gravel.md");
+    fs::write(&scene, "First scene").unwrap();
+    add(
+        &mut ReviewNotes::load(root).unwrap(),
+        "manuscript/01-Gravel.md",
+        "First scene",
+    );
+    let gone = crate::project::trash(root, &scene).unwrap();
+    FAIL_MOVE_FINISH.set(true);
+    let (back, note) = crate::project::restore_with_note(root, &gone).unwrap();
+    assert_eq!(back, scene);
+    assert!(note.unwrap().contains("revision notes"));
+    assert_eq!(fs::read_to_string(back).unwrap(), "First scene");
+}
+
+#[cfg(unix)]
+#[test]
+fn r5_linked_trash_does_not_receive_or_list_scene_files() {
+    use crate::{project, sync};
+    let temp = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let trash = outside.path().join("trash");
+    fs::create_dir(&trash).unwrap();
+    fs::write(trash.join("1234567890-paper.md"), "Someone else's words.").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.join(".grimoire")).unwrap();
+    fs::create_dir(root.join("manuscript")).unwrap();
+    let scene = root.join("manuscript/01-Gravel.md");
+    fs::write(&scene, "First scene").unwrap();
+    let p = project::Project::load(root).unwrap();
+    assert!(!p.nodes.iter().any(|n| n.area == project::Area::Trash));
+    assert!(project::trash(root, &scene).is_err());
+    assert!(sync::park_in_trash(root, &scene, "Words to keep").is_err());
+    assert_eq!(fs::read_to_string(scene).unwrap(), "First scene");
+    assert_eq!(fs::read_dir(trash).unwrap().count(), 1);
+}
+
+#[test]
+fn r5_a_completed_conflict_trash_move_can_be_undone() {
+    use crate::{project, sync};
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    fs::create_dir(root.join("manuscript")).unwrap();
+    let scene = root.join("manuscript/01-Gravel.md");
+    fs::write(&scene, "First scene").unwrap();
+    let copy = sync::write_conflict_copy(&scene, "Other words").unwrap();
+    let rel = copy
+        .strip_prefix(root)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .replace('\\', "/");
+    add(&mut ReviewNotes::load(root).unwrap(), &rel, "Other words");
+    FAIL_MOVE_FINISH.set(true);
+    let result = project::settle(
+        root,
+        &copy,
+        project::Settle::TakeCopy,
+        Some(sync::Fingerprint::of("First scene")),
+    )
+    .unwrap();
+    assert_eq!(result.moves.len(), 1, "{:?}", result.warning);
+    let (from, to) = &result.moves[0];
+    assert_eq!(from, &copy);
+    assert_eq!(fs::read_to_string(to).unwrap(), "Other words");
+    assert!(result.warning.unwrap().contains("Trash"));
+    project::apply_moves(root, &[(to.clone(), from.clone())], false).unwrap();
+    assert_eq!(fs::read_to_string(copy).unwrap(), "Other words");
+}
+
+#[test]
+fn r5_a_completed_rename_still_updates_links_when_note_storage_fails() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'\n").unwrap();
+    fs::create_dir(root.join("manuscript")).unwrap();
+    let scene = root.join("manuscript/01-Gravel.md");
+    let other = root.join("manuscript/02-Water.md");
+    fs::write(&scene, "First scene").unwrap();
+    fs::write(&other, "See [[01-Gravel]].").unwrap();
+    add(
+        &mut ReviewNotes::load(root).unwrap(),
+        "manuscript/01-Gravel.md",
+        "First scene",
+    );
+    FAIL_MOVE_FINISH.set(true);
+    let renamed = crate::project::rename_with_dictionary(&scene, "Sand", &|_| false).unwrap();
+    assert!(renamed.to.exists());
+    assert!(!scene.exists());
+    assert_eq!(fs::read_to_string(other).unwrap(), "See [[01-Sand]].");
+    assert!(
+        ReviewNotes::load(root)
+            .unwrap()
+            .value
+            .document(1)
+            .unwrap()
+            .needs_reconnect
+    );
+}
 #[test]
 fn exact_unicode_context_movement_and_ambiguity_use_original_byte_ranges() {
     let text = "İ café 🦊 e\u{301} — the silver key rests here.";

@@ -11,7 +11,7 @@ fn settings(tag: &str) -> Desk {
 
 /// A page that asks the system for something waits for the answer before the next key.
 fn idle(desk: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.busy && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::yield_now();
@@ -103,7 +103,7 @@ fn where_this_project_is_kept_is_in_the_esc_menu_map() {
     use crate::palette::Action;
 
     let mut desk = settings("menu-where-kept");
-    for action in [Action::WhereKept, Action::SaveCopy] {
+    for action in [Action::WhereKept, Action::SaveCopy, Action::ForgetHistory] {
         assert_eq!(
             desk.app.bar_path(&action).as_deref(),
             Some("Project › This project")

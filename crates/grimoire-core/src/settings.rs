@@ -15,6 +15,12 @@ pub struct Settings {
     /// In focus mode, the line being written stays near the middle of the
     /// screen. On unless turned off.
     pub typewriter: bool,
+    /// Italics are italic while you type. Off, the page shows their signs.
+    pub formatting: bool,
+    /// How a heading looks while you type.
+    pub headings: Headings,
+    /// The outline stays beside the page. Off, the chapter has the screen.
+    pub outline_beside: bool,
     /// Play a chime at the end of each Pomodoro phase. On unless turned off.
     pub pomodoro_chime: bool,
     /// The voice *Read aloud* uses: a Piper voice's file, `say`, `spd-say`,
@@ -35,6 +41,43 @@ pub const VOICE_SPEEDS: (f32, f32) = (0.5, 2.0);
 /// A comfortable measure for prose: about twelve words a line.
 pub const LINE_WIDTH: usize = 72;
 
+/// How a heading looks in the text while you type.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Headings {
+    #[default]
+    Bold,
+    /// The screen's own letters, twice as large.
+    Big,
+    /// The book's letters.
+    Book,
+}
+
+impl Headings {
+    pub fn name(self) -> &'static str {
+        match self {
+            Headings::Bold => "bold",
+            Headings::Big => "big",
+            Headings::Book => "book",
+        }
+    }
+
+    fn named(name: &str) -> Headings {
+        match name {
+            "big" => Headings::Big,
+            "book" => Headings::Book,
+            _ => Headings::Bold,
+        }
+    }
+
+    pub fn next(self) -> Headings {
+        match self {
+            Headings::Bold => Headings::Big,
+            Headings::Big => Headings::Book,
+            Headings::Book => Headings::Bold,
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Settings {
@@ -42,6 +85,9 @@ impl Default for Settings {
             icons: false,
             line_width: LINE_WIDTH,
             typewriter: true,
+            formatting: true,
+            headings: Headings::Bold,
+            outline_beside: true,
             pomodoro_chime: true,
             voice: String::new(),
             spelling: "en_US".into(),
@@ -58,6 +104,19 @@ fn path() -> PathBuf {
         .join("settings.toml")
 }
 
+/// What a line sets: without its quotes, and without the remark after it. A
+/// `#` in quotes or in the middle of a word is the value's own.
+fn value(text: &str) -> &str {
+    let text = text.trim();
+    if let Some((quoted, _)) = text.strip_prefix('"').and_then(|t| t.split_once('"')) {
+        return quoted;
+    }
+    let remark = text
+        .match_indices('#')
+        .find(|(i, _)| *i == 0 || text[..*i].ends_with(char::is_whitespace));
+    remark.map_or(text, |(i, _)| text[..i].trim_end())
+}
+
 impl Settings {
     pub fn load() -> Settings {
         std::fs::read_to_string(path())
@@ -71,6 +130,7 @@ impl Settings {
             let Some((k, v)) = line.split_once('=') else {
                 continue;
             };
+            let v = value(v);
             match k.trim() {
                 "spellcheck" => out.spellcheck = v.trim() != "false",
                 "icons" => out.icons = v.trim() == "true",
@@ -80,6 +140,9 @@ impl Settings {
                     }
                 }
                 "typewriter" => out.typewriter = v.trim() != "false",
+                "formatting" => out.formatting = v.trim() != "false",
+                "headings" => out.headings = Headings::named(v.trim().trim_matches('"')),
+                "outline_beside" => out.outline_beside = v.trim() != "false",
                 "pomodoro_chime" => out.pomodoro_chime = v.trim() != "false",
                 "voice" => out.voice = v.trim().trim_matches('"').to_string(),
                 "spelling" => out.spelling = v.trim().trim_matches('"').to_string(),
@@ -110,6 +173,12 @@ impl Settings {
             "spellcheck = {}\nicons = {}\n\
              # Widest a line of prose runs, in columns; 0 fills the pane.\n\
              line_width = {}\ntypewriter = {}\npomodoro_chime = {}\n\
+             # Formatting shows while you type; false shows its signs.\n\
+             formatting = {}\n\
+             # Headings while you type: bold, big or book.\n\
+             headings = \"{}\"\n\
+             # The outline stays beside the page; false gives the chapter the screen.\n\
+             outline_beside = {}\n\
              # The voice for Read aloud; empty picks the most natural one.\n\
              voice = \"{}\"\n\
              # Which English spellcheck knows: en_US, en_GB, en_CA or en_AU.\n\
@@ -122,6 +191,9 @@ impl Settings {
             self.line_width,
             self.typewriter,
             self.pomodoro_chime,
+            self.formatting,
+            self.headings.name(),
+            self.outline_beside,
             self.voice.replace('"', ""),
             self.spelling,
             self.catalogue_search,
@@ -193,12 +265,35 @@ mod tests {
     }
 
     #[test]
+    fn a_remark_after_a_value_is_no_part_of_it() {
+        let text = "spellcheck = false # mine\n\
+             icons = true # yes\n\
+             line_width = 60 # narrow\n\
+             formatting = false # show the signs\n\
+             headings = \"book\" # as printed\n\
+             outline_beside = false\t# more room\n\
+             voice = \"/voices/#1 low.onnx\" # the \"low\" one\n\
+             spelling = en_GB # not en_US\n\
+             voice_speed = 1.5 # quick\n";
+        let s = Settings::parse(text);
+        assert!(!s.spellcheck && s.icons && !s.formatting && !s.outline_beside);
+        assert_eq!((s.line_width, s.headings), (60, Headings::Book));
+        assert_eq!(s.voice, "/voices/#1 low.onnx");
+        assert_eq!((s.spelling.as_str(), s.voice_speed), ("en_GB", 1.5));
+        // Without quotes, a sign inside a name is the name's.
+        assert_eq!(Settings::parse("voice = low#1\n").voice, "low#1");
+    }
+
+    #[test]
     fn every_setting_survives_a_save() {
         let s = Settings {
             spellcheck: false,
             icons: true,
             line_width: 60,
             typewriter: false,
+            formatting: false,
+            headings: Headings::Book,
+            outline_beside: false,
             pomodoro_chime: false,
             voice: "/home/me/voices/en_US-lessac-high.onnx".into(),
             spelling: "en_GB".into(),

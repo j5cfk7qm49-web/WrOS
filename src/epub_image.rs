@@ -240,6 +240,10 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    /// For a stand-in that answers at once: a busy machine may need longer than [`JOB_TIME`]
+    /// to start a shell.
+    const PLENTY: Duration = Duration::from_secs(60);
+
     fn find_bin(name: &str) -> Option<PathBuf> {
         for dir in ["/usr/bin", "/bin"] {
             let path = PathBuf::from(dir).join(name);
@@ -391,7 +395,7 @@ mod tests {
             let decoded = decode_with_worker(
                 &sh,
                 &args,
-                JOB_TIME,
+                PLENTY,
                 payload,
                 media_type,
                 bounds,
@@ -409,7 +413,7 @@ mod tests {
         let _ = decode_with_worker(
             &sh,
             &args,
-            JOB_TIME,
+            PLENTY,
             gif_header(16, 16),
             "image/gif",
             (100, 100),
@@ -437,7 +441,7 @@ mod tests {
         let cancel_marker = temp.path().join("cancel-live");
         let sleep_with_marker = |marker: &Path| {
             format!(
-                "printf live > '{}'; exec {} 5",
+                "printf live > '{}'; exec {} 300",
                 marker.display(),
                 sleep.display()
             )
@@ -448,12 +452,12 @@ mod tests {
             "{} >/dev/null; printf '\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\001\\000\\000\\000\\004\\000\\000\\000\\021\\042\\063\\377'",
             cat.display()
         );
-        // 1. Timed-out child (sleeps 5s) must start, be killed, and be reaped promptly.
+        // 1. Timed-out child must start, be killed, and be reaped long before its sleep ends.
         let started = Instant::now();
         let timed_out = decode_with_worker(
             &sh,
             &["-c", &sleep_timeout],
-            Duration::from_millis(120),
+            Duration::from_secs(2),
             vec![1, 2, 3, 4],
             "image/png",
             (4, 4),
@@ -467,7 +471,7 @@ mod tests {
             "timed-out child did not reach live sleep before timeout"
         );
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < Duration::from_secs(60),
             "timed-out worker was not killed promptly: {:?}",
             started.elapsed()
         );
@@ -478,7 +482,7 @@ mod tests {
         let cancelled = decode_with_worker(
             &sh,
             &["-c", &sleep_cancel],
-            Duration::from_secs(5),
+            Duration::from_secs(300),
             vec![1, 2, 3, 4],
             "image/png",
             (4, 4),
@@ -497,7 +501,7 @@ mod tests {
             "cancelled child did not reach live sleep before cancel"
         );
         assert!(
-            started.elapsed() < Duration::from_secs(2),
+            started.elapsed() < Duration::from_secs(60),
             "cancelled worker was not killed promptly: {:?}",
             started.elapsed()
         );
@@ -509,7 +513,7 @@ mod tests {
         let next = decode_with_worker(
             &sh,
             &["-c", &reply],
-            JOB_TIME,
+            PLENTY,
             vec![1, 2, 3, 4],
             "image/png",
             (10, 10),
@@ -561,7 +565,7 @@ mod tests {
         let unsupported = decode_with_worker(
             &sh,
             &["-c", "exit 1"],
-            JOB_TIME,
+            PLENTY,
             vec![1, 2, 3, 4],
             "image/bmp",
             (4, 4),

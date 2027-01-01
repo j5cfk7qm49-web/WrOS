@@ -10,12 +10,12 @@
 //! scene: manuscript/02-Act-Two/14-Chapter-Fourteen/02-The-Crossing.md
 //! line: 41
 //! column: 17
-//! machine: bazzite
+//! machine: laptop
 //! when: 2026-09-16T21:41:07-04:00
 //! ---
 //!
 //! You were writing The Crossing (Act Two › Chapter Fourteen), paragraph 42,
-//! on bazzite — Wednesday 16 September, 9:41 pm.
+//! on laptop, Wednesday 16 September, 9:41 pm.
 //! ```
 
 use anyhow::Result;
@@ -88,15 +88,14 @@ pub fn read(root: &Path) -> Option<Resume> {
 /// Write where you are. `title` and `place` make the sentence under the
 /// frontmatter: "The Crossing", "Act Two › Chapter Fourteen".
 pub fn write(root: &Path, r: &Resume, title: &str, place: &str) -> Result<()> {
-    let dir = root.join(".grimoire");
-    std::fs::create_dir_all(&dir)?;
+    crate::project::own_dir(root, "")?;
     let where_ = if place.is_empty() {
         title.to_string()
     } else {
         format!("{title} ({place})")
     };
     let text = format!(
-        "---\nscene: {}\nline: {}\ncolumn: {}\nmachine: {}\nwhen: {}\n---\n\nYou were writing {where_}, paragraph {}, on {} — {}.\n",
+        "---\nscene: {}\nline: {}\ncolumn: {}\nmachine: {}\nwhen: {}\n---\n\nYou were writing {where_}, paragraph {}, on {}, {}.\n",
         r.scene,
         r.line,
         r.column,
@@ -127,19 +126,19 @@ mod tests {
     fn where_you_were_reads_back_exactly() {
         let d = std::env::temp_dir().join(format!("grimoire-resume-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
+        std::fs::create_dir_all(d.join("manuscript")).unwrap();
         let when = Local.with_ymd_and_hms(2026, 9, 16, 21, 41, 7).unwrap();
         let r = Resume {
             scene: "manuscript/02-Act-Two/14-Chapter-Fourteen/02-The-Crossing.md".into(),
             line: 41,
             column: 17,
-            machine: "bazzite".into(),
+            machine: "laptop".into(),
             when,
         };
         write(&d, &r, "The Crossing", "Act Two › Chapter Fourteen").unwrap();
         assert_eq!(read(&d), Some(r));
         let text = std::fs::read_to_string(path(&d)).unwrap();
-        assert!(text.contains("You were writing The Crossing (Act Two › Chapter Fourteen), paragraph 42, on bazzite — Wednesday 16 September, 9:41 pm."));
+        assert!(text.contains("You were writing The Crossing (Act Two › Chapter Fourteen), paragraph 42, on laptop, Wednesday 16 September, 9:41 pm."));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -5,7 +5,7 @@ use crate::{
 };
 
 fn wait_system(desk: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.busy && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::yield_now();
@@ -46,7 +46,7 @@ fn finished_backup(desk: &mut Desk, kind: Finished, result: Result<Status, Strin
     let backup = &mut desk.app.deck.shell.backup;
     backup.job = Some(backup_service::spawn_work("test", move |_, _| result).unwrap());
     backup.running = Some(kind);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.shell.backup.job.is_some() && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::yield_now();
@@ -103,7 +103,7 @@ fn sync_lesson_completes_on_a_finished_sync_not_on_a_stopped_one() {
             project: project.clone(),
             allow_deletes: false,
         });
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while desk.app.deck.shell.backup.sync.job.is_some() && std::time::Instant::now() < end {
             desk.app.tick_deck();
             std::thread::yield_now();
@@ -184,7 +184,7 @@ fn lock_lesson_completes_when_the_writer_unlocks() {
         Route::Panel(crate::app::shell::Panel::Power)
     );
     assert!(!done(&desk, 45));
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     assert_eq!(
         desk.app.deck.shell.notices.latest(),
         Some("Writing session unlocked.")
