@@ -527,6 +527,33 @@ pub(crate) fn title_entry(raw: &str) -> Option<&str> {
     entry(front, "title").map(|e| &front[e.at])
 }
 
+/// What a whole file says at its top besides its title, for the writer to read. A key with nothing
+/// after it says nothing, and neither does the status every new scene has.
+pub(crate) fn besides_title(raw: &str) -> Option<String> {
+    let front = split(raw).0?;
+    let rest = match entry(front, "title") {
+        Some(title) => [
+            &front[..title.at.start],
+            &title.comments(),
+            &front[title.at.end..],
+        ]
+        .concat(),
+        None => front.to_string(),
+    };
+    let mut lines = rest.lines().peekable();
+    let mut said = String::new();
+    while let Some(line) = lines.next() {
+        let bare = key_of(line).is_some_and(|(_, value)| value.trim().is_empty());
+        if bare && !lines.peek().is_some_and(|next| hangs(next)) || line.trim() == "status: draft" {
+            continue;
+        }
+        said.push_str(line);
+        said.push('\n');
+    }
+    let said = said.trim_end().trim_start_matches('\n');
+    (!said.trim().is_empty()).then(|| said.to_string())
+}
+
 /// `raw` with its `title:` entry back as [`title_entry`] gave it.
 pub(crate) fn with_title_entry(raw: &str, was: &str) -> Option<String> {
     in_file(raw, |front| {

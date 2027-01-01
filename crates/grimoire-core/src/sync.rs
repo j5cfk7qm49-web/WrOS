@@ -1077,7 +1077,14 @@ pub(crate) fn own_copy_stem(stem: &str) -> Option<&str> {
     let tail = tail
         .trim_end_matches(|c: char| c.is_ascii_digit())
         .trim_end();
-    (!base.is_empty() && tail.ends_with(')') && tail.contains(", ")).then_some(base)
+    // Without the day it's the writer's own name: "Letter (from Ada, June 1944)".
+    let when = tail.strip_suffix(')')?.rsplit_once(", ")?.1;
+    let day = when.get(..10)?;
+    let dated = (day.bytes().enumerate()).all(|(i, b)| match i {
+        4 | 7 => b == b'-',
+        _ => b.is_ascii_digit(),
+    }) && (when[10..].bytes()).all(|b| b.is_ascii_digit() || matches!(b, b' ' | b'-'));
+    (!base.is_empty() && dated).then_some(base)
 }
 
 /// One layer of copy-naming taken off the end of `stem`, if there is one.

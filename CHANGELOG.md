@@ -6,10 +6,11 @@
 - With formatting shown, paste `# A heading`, `- an item` or `> a quotation` on an empty line to give it that form. It works for one line as well as several.
 - Replacing a name keeps a raised apostrophe like ʼ.
 - Signing in again right after you sign out no longer gets stuck while the sound shuts down.
-- A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted.
+- A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted. If a name there differs only in capitals or accents, the note gets a number.
 - Empty headings no longer add scene breaks to an export.
 - Cut the end of a long scene and you see the text above it, not an empty page.
-- A file you name like *Letter (from Dad)* now goes to Google Drive and into your project's history too.
+- A file you name like *Letter (from Dad)* now goes to Google Drive and into your project's history too. *Letter (from Ada, June 1944)* isn't taken for a second version of *Letter* any more.
+- A new scene or a moved outline section never writes over what another program saved at the same moment.
 - If the power goes while a scratchpad note becomes a scene, or while a Story Spark is saved, you can do it again.
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
@@ -28,7 +29,8 @@
 - Project settings can start with a Unicode byte order mark. You can still save your byline,
   paper details and outline tag.
 - Importing a Word draft keeps its symbols and list numbers, including in headings.
-- Importing a Markdown draft keeps the lines in a block of code together.
+- Importing a Markdown draft keeps the lines in a block of code together. Its footnotes go with the
+  scenes that have their marks. A synopsis at the top of the draft goes to Notes.
 - If a reload finds a scene file WrOS can't read, it keeps your unsaved words for recovery.
 - If your project folder goes away, try the rename, move or delete again once it returns.
 - The installed license page tells you where to find the notices and which

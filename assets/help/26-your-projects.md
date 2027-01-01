@@ -112,7 +112,8 @@ Here's how it's split up:
 - **Suggested edits** in Word come in as if you'd said yes to all of them. Footnotes and endnotes come in as footnotes. Text that only looks like a footnote mark stays text. Pictures stay behind in the draft.
 - Word bullets come across as bullets, including items in nested lists. WrOS shows them at one level.
 - A block of code in a Markdown draft keeps its lines and backslashes. A heading inside it stays with the code. Outside code, a backslash at the end of a paragraph stays in the text.
-- Anything before the first chapter, like a title page or a list of the chapters, is kept in **Notes**, so it doesn't turn into a chapter.
+- Anything before the first chapter, like a title page or a list of the chapters, is kept in **Notes**, so it doesn't turn into a chapter. So is what a Markdown draft says at its very top besides its title, like a synopsis.
+- Footnotes in a Markdown draft go with the scene that has their mark, even if the draft keeps them all at its end. A note two scenes share is in both. One without a mark stays where it is.
 - An *END* on its own at the very end is left off, since WrOS's export adds its own.
 - A draft with more than 64 MB of text, or more than 10,000 parts, chapters or scenes, is left alone. So is a text file larger than 64 MB, or a Word file with a part that large inside. Split it and bring the parts in one at a time. A Word file can also be too tangled inside: far too many pieces, or pieces nested more than 128 deep. Then copy its text into a new document and bring that in. Either way WrOS says so and makes nothing.
 

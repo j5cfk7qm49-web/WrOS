@@ -4100,11 +4100,11 @@ impl App {
                     .unwrap_or_default()
                     .to_string_lossy()
                     .into_owned();
-                if fs::read_to_string(p).ok().as_deref() == Some(*wrote) {
-                    if project::write_atomic(p, old).is_err() {
-                        unrestored.push(name);
-                    }
-                } else {
+                let seen = Some(grimoire_core::sync::Fingerprint::of(wrote));
+                if !matches!(
+                    grimoire_core::sync::save_guarded(p, old, seen),
+                    Ok(grimoire_core::sync::SaveOutcome::Written)
+                ) {
                     unrestored.push(name);
                 }
             }

@@ -1,7 +1,7 @@
 //! Markdown contextual footnote parser and validator.
 //! Detects `[^label]` inline references and `[^label]: ...` definitions.
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -138,12 +138,11 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
             analysis.missing_definitions.push(key);
         }
     }
+    let used: HashSet<String> = (analysis.references.iter())
+        .map(|r| normalize(&r.label))
+        .collect();
     for label in analysis.definitions.keys() {
-        if !analysis
-            .references
-            .iter()
-            .any(|r| normalize(&r.label) == *label)
-        {
+        if !used.contains(label) {
             analysis.unused_definitions.push(label.clone());
         }
     }

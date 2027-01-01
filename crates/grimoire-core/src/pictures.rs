@@ -507,7 +507,9 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
         let to = folder.join(&name);
         let free = match std::fs::symlink_metadata(&to) {
             Ok(_) => false,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                crate::names::clash(&folder, &name, None).is_none()
+            }
             Err(e) => {
                 return Err(e).with_context(|| format!("couldn't look in the {FOLDER} folder"));
             }

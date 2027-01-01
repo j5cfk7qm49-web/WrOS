@@ -2692,7 +2692,8 @@ fn write_new(path: &Path, body: &str) -> Result<()> {
     if path.exists() {
         return Ok(());
     }
-    write_atomic(path, body)
+    // One that came just now stays too.
+    sync::save_guarded(path, body, None).map(|_| ())
 }
 
 /// Make a new scene (`.md`) or folder at the end of `dir`, numbered after
@@ -2744,17 +2745,18 @@ pub fn create_with(
         }
         return Ok(path);
     }
+    let taken = || anyhow::anyhow!("{} already exists", path.display());
     if path.exists() {
-        anyhow::bail!("{} already exists", path.display());
+        return Err(taken());
     }
     before(&path)?;
     // The title is kept exactly as typed; only the filename is tidied.
     let title = front::quoted(name);
-    write_atomic(
-        &path,
-        &format!("---\ntitle: {title}\npov:\nstatus: draft\nsynopsis:\n---\n\n"),
-    )?;
-    Ok(path)
+    let text = format!("---\ntitle: {title}\npov:\nstatus: draft\nsynopsis:\n---\n\n");
+    match sync::save_guarded(&path, &text, None)? {
+        SaveOutcome::Written => Ok(path),
+        SaveOutcome::Conflict { .. } => Err(taken()),
+    }
 }
 
 pub use crate::rename::{Renamed, rename_back, rename_with_dictionary};
@@ -3437,7 +3439,11 @@ pub fn restore_with_moves(root: &Path, trashed: &Path) -> Result<Restored> {
     fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
     let mut target = wanted.clone();
     let mut n = 2;
-    while target.symlink_metadata().is_ok() {
+    let taken = |target: &Path| {
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        target.symlink_metadata().is_ok() || crate::names::clash(&dir, &name, None).is_some()
+    };
+    while taken(&target) {
         let stem = wanted
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -3925,7 +3931,7 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     if !toml_tables_equal_with_nan(&old_without, &new_table) {
         anyhow::bail!("updating section order would alter unrelated settings in {fname}");
     }
-    write_atomic(&path, &out)
+    crate::novel_toml::save_read_settings(&path, &old, &out)
 }
 
 pub(crate) fn toml_tables_equal_with_nan(a: &toml::Table, b: &toml::Table) -> bool {

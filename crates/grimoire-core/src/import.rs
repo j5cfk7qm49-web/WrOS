@@ -3,6 +3,7 @@
 //! headings and scene breaks. Nothing is dropped: every word of the draft
 //! lands in a scene, and the scene files are ordinary Markdown.
 
+mod footnotes;
 mod word;
 
 use crate::export::to_roman;
@@ -168,6 +169,8 @@ pub fn read(path: &Path) -> Result<Draft> {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_lowercase();
+    // What a Markdown draft says at its very top, besides its title.
+    let mut top = None;
     let (blocks, front_title, notes) = match ext.as_str() {
         "docx" => {
             let (blocks, notes) = word::blocks(path)?;
@@ -185,6 +188,7 @@ pub fn read(path: &Path) -> Result<Draft> {
                 .replace(['\r', '\u{2028}'], "\n")
                 .replace('\u{2029}', "\n\n");
             let (front, body) = split_frontmatter(&text);
+            top = crate::front::besides_title(&text);
             (text_blocks(body, ext.starts_with('m')), front, Notes::new())
         }
         _ => {
@@ -217,9 +221,15 @@ pub fn read(path: &Path) -> Result<Draft> {
             }
         })
         .unwrap_or_else(|| "Untitled".into());
-    let draft = build(blocks, front_title, fallback, &notes)?;
+    let mut draft = build(blocks, front_title, fallback, &notes)?;
+    if ext.starts_with('m') {
+        footnotes::go_with_their_scenes(&mut draft)?;
+    }
     if draft.words() == 0 {
         bail!("there are no words in {} to bring in", path.display());
+    }
+    if let Some(top) = top {
+        draft.before = format!("{top}\n\n{}", draft.before);
     }
     ensure!(
         draft.shape.parts.len() <= MAX_SCENES,
@@ -444,7 +454,13 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     let mut code = Vec::new();
     let mut hard_breaks = HashMap::new();
     let mut alignment = HashMap::new();
+    let mut notes = HashSet::new();
+    let mut note_starts = HashSet::new();
     if markdown {
+        for (label, at) in crate::footnotes::analyze_footnotes(text).definition_ranges {
+            notes.insert(label);
+            note_starts.insert(at.start);
+        }
         let mut opening = None;
         for (event, range) in Parser::new(text).into_offset_iter() {
             match event {
@@ -557,7 +573,9 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             if heading.is_some() {
                 out.pop();
             }
-            out.push(Block::Heading(level, said(title)));
+            let (title, marks) = footnotes::off_the_heading(title, &notes);
+            out.push(Block::Heading(level, said(&title)));
+            out.extend(marks);
             continue;
         }
         if is_break(t) {
@@ -575,8 +593,13 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         }
         if let Some((level, text)) = heading_line(t).filter(|_| markdown) {
             flush(&mut para, &mut out);
-            out.push(Block::Heading(level, said(text)));
+            let (title, marks) = footnotes::off_the_heading(text, &notes);
+            out.push(Block::Heading(level, said(&title)));
+            out.extend(marks);
             continue;
+        }
+        if wrapped && note_starts.contains(&offset) {
+            flush(&mut para, &mut out);
         }
         // CommonMark also uses a closing parenthesis after a number. Bring
         // that mark into the scene's syntax without changing the digits.
