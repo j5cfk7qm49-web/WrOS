@@ -2018,6 +2018,60 @@ pub(crate) mod tests {
         cleanup(&[&d, &repo]);
     }
 
+    /// Each scene takes the name that the one before it just gave up.
+    #[test]
+    fn scenes_that_each_moved_up_one_name_are_found() {
+        let Some(d) = book("names-in-a-row") else {
+            return;
+        };
+        let at = |name: &str| format!("manuscript/{name}.md");
+        for (name, text) in [("a", "Red."), ("b", "Blue."), ("c", "Green.")] {
+            write(&d, &at(name), text);
+        }
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        for (from, to) in [("c", "d"), ("b", "c"), ("a", "b")] {
+            let path = |name| d.join(native_path(&at(name)));
+            fs::rename(path(from), path(to)).unwrap();
+        }
+        for committed in [false, true] {
+            if committed {
+                commit_session(&d, Local::now()).unwrap().unwrap();
+            }
+            for (from, to) in [("a", "b"), ("b", "c"), ("c", "d")] {
+                assert_eq!(
+                    where_now(&d, &then, &native_path(&at(from))).unwrap(),
+                    Some(native_path(&at(to))),
+                    "{from}, {committed}"
+                );
+            }
+        }
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    /// One was copied and then written anew, and another was deleted. Neither moved.
+    #[test]
+    fn a_scene_that_was_copied_and_written_anew_is_where_it_was() {
+        let Some(d) = book("copied-in-a-row") else {
+            return;
+        };
+        let at = |name: &str| format!("manuscript/{name}.md");
+        write(&d, &at("a"), "Red.");
+        write(&d, &at("b"), "Blue.");
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        write(&d, &at("c"), "Blue.");
+        write(&d, &at("b"), "Yellow.");
+        fs::remove_file(d.join(native_path(&at("a")))).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let now = |name| where_now(&d, &then, &native_path(&at(name))).unwrap();
+        assert_eq!(now("a"), None);
+        assert_eq!(now("b"), Some(native_path(&at("b"))));
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
     #[test]
     fn r4_follow_the_selected_parent_through_a_merge() {
         let Some(d) = book("merge-path") else { return };

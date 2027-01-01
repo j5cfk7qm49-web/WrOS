@@ -4102,6 +4102,12 @@ fn check_compared(path: &Path, seen: Option<Fingerprint>) -> Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Another program writes right after the two were found unchanged.
+    static AFTER_COMPARED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 pub fn settle_compared(
     root: &Path,
     copy: &Path,
@@ -4121,6 +4127,10 @@ pub fn settle_compared(
         check_compared(copy, copy_seen)
     };
     check_both()?;
+    #[cfg(test)]
+    if let Some(other) = AFTER_COMPARED.take() {
+        other(copy);
+    }
     let mut out = Settled::default();
     match how {
         Settle::KeepOriginal => {
@@ -6037,6 +6047,25 @@ mod tests {
         }
     }
 
+    /// The scene is gone, and the copy changes in the instant before it takes
+    /// its place. Nobody has read those words yet.
+    #[test]
+    fn a_copy_that_changes_after_it_was_compared_stays_where_it_is() {
+        for how in [Settle::TakeCopy, Settle::KeepOriginal, Settle::KeepBoth] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().canonicalize().unwrap();
+            let scene = root.join("Scene.md");
+            let copy = root.join("Scene (conflicted copy).md");
+            fs::write(&copy, "The lamp.").unwrap();
+            let shown = Fingerprint::read(&copy);
+            AFTER_COMPARED.set(Some(|copy| fs::write(copy, "The candle.").unwrap()));
+            let done = settle_compared(&root, &copy, how, None, shown);
+            assert!(done.is_err(), "{how:?}");
+            assert_eq!(fs::read_to_string(&copy).unwrap(), "The candle.", "{how:?}");
+            assert!(!scene.exists(), "{how:?}");
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn r8_a_scene_deleted_while_a_folder_moves_keeps_its_home() {
@@ -6174,6 +6203,44 @@ mod tests {
             let mut next = Project::load(&root).unwrap();
             old.hand_over(&mut next);
             assert_eq!(!history::versions(&root, &file).is_empty(), kept, "{now}");
+        }
+    }
+
+    /// The same for a scene that was emptied: its words go into the history as
+    /// soon as they fit, though nothing changed in its file since.
+    #[test]
+    fn words_of_an_emptied_scene_are_kept_once_there_is_room() {
+        crate::sessions::tests::own_data();
+        for reload in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().canonicalize().unwrap();
+            let file = root.join("manuscript/01.md");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "One two three.\n").unwrap();
+            let mut p = Project::load(&root).unwrap();
+            let i = scene_idx(&p, &file);
+            fs::write(&file, "").unwrap();
+            let full = atomic::drive::that_cant(atomic::drive::Cant {
+                room: true,
+                ..Default::default()
+            });
+            let empty = DiskChange::Unavailable(Unavailable::empty());
+            assert_eq!(p.check_disk(i, true).unwrap(), empty);
+            assert!(history::versions(&root, &file).is_empty(), "{reload}");
+            drop(full);
+            if reload {
+                let mut next = Project::load(&root).unwrap();
+                p.hand_over(&mut next);
+                p = next;
+            } else {
+                assert_eq!(p.check_disk(i, false).unwrap(), DiskChange::Same);
+            }
+            // Looking again keeps nothing twice.
+            assert_eq!(p.check_disk(i, false).unwrap(), DiskChange::Same);
+            let kept: Vec<_> = (history::versions(&root, &file).into_iter())
+                .map(|v| v.text)
+                .collect();
+            assert_eq!(kept, ["One two three.\n"], "{reload}");
         }
     }
 

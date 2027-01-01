@@ -286,6 +286,41 @@ fn box_pdf_reply_belongs_to_the_waiting_export() {
     assert!(!lines.iter().any(|l| l.contains("earlier.pdf")));
 }
 
+/// The PDF is ready while the writer reads the help.
+#[test]
+fn box_pdf_is_in_the_list_after_the_help() {
+    if !shelf_home("boxes::box_pdf_is_in_the_list_after_the_help") {
+        return;
+    }
+    let mut d = box_desk();
+    let send = d.app.pending_test_pdf();
+    d.app.open_export();
+    let Overlay::Export { done, .. } = &mut d.app.overlay else {
+        panic!()
+    };
+    *done = Some(vec!["… the PDF is being made by Typst".into()]);
+    d.key(KeyCode::F(1));
+    let made = grimoire_core::pdf::Made {
+        file: d.root.join("the-lamp.pdf"),
+        kept: None,
+    };
+    send.send(("PDF", Ok(made))).unwrap();
+    d.app.tick_pdf();
+    assert!(matches!(d.app.overlay, Overlay::Help { .. }));
+    d.key(KeyCode::Esc);
+    let Overlay::Export {
+        done: Some(lines), ..
+    } = &d.app.overlay
+    else {
+        panic!()
+    };
+    assert!(
+        lines.iter().any(|l| l.contains("the-lamp.pdf")),
+        "{lines:?}"
+    );
+    assert!(!lines.iter().any(|l| l.contains("being made")), "{lines:?}");
+}
+
 /// Somebody writes on the last PDF while the new one is being laid out. Theirs is
 /// kept, and the box says where.
 #[cfg(target_os = "linux")]

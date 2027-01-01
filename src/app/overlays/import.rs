@@ -19,6 +19,12 @@ mod media;
 const HISTORY_PROGRESS: &str = "Bringing in the project's history…";
 const SYNC_PROGRESS: &str = "Linking the project with Google Drive…";
 
+/// Says when the book file is made, and waits for the test.
+#[cfg(test)]
+type Given = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+#[cfg(test)]
+pub(crate) static GIVEN: std::sync::Mutex<Option<Given>> = std::sync::Mutex::new(None);
+
 #[derive(Default)]
 pub(crate) struct ImportMedia {
     #[cfg(target_os = "linux")]
@@ -977,6 +983,11 @@ impl App {
                             && !grimoire_book::store::is_there(source)
                         {
                             without_book = crate::book_file::give(source).err();
+                            #[cfg(test)]
+                            if let Some((given, go_on)) = GIVEN.lock().unwrap().take() {
+                                given.send(()).unwrap();
+                                let _ = go_on.recv();
+                            }
                         }
                     }
                     // Drive's history is brought in only for a book that is new on this laptop:

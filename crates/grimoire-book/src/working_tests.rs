@@ -113,6 +113,24 @@ fn a_book_gives_back_every_file_letter_for_letter() {
     assert_eq!(all, before.len());
 }
 
+/// The name a chapter was given is in the book file, and not only the tidied
+/// one of its folder.
+#[test]
+fn a_chapter_keeps_its_name_as_it_was_typed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let typed = "the lower-case tide";
+    let parts = root.join("manuscript");
+    let made = project::create_with(&parts, typed, true, &|_| Ok(())).unwrap();
+    assert_ne!(made.file_name().unwrap(), typed);
+    let book = Book::read(&taken(&root).bytes().unwrap()).unwrap();
+    let at = made.join(FOLDER_TITLE_FILE);
+    let name = at.strip_prefix(&root).unwrap().to_str().unwrap();
+    let there = book.working().files;
+    assert_eq!(there[name], fs::read_to_string(&at).unwrap());
+    assert!(there[name].contains(typed));
+}
+
 #[test]
 fn a_chapter_is_ordinary_typst_with_its_scenes_named() {
     let dir = tempfile::tempdir().unwrap();

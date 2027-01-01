@@ -6848,6 +6848,48 @@ fn a_drive_project_that_had_a_book_file_gets_a_new_one() {
     }
 }
 
+/// The writer stops it while the new project gets its book file.
+#[test]
+fn a_drive_import_stopped_at_its_last_step_leaves_nothing() {
+    if !shelf_home("a_drive_import_stopped_at_its_last_step_leaves_nothing") {
+        return;
+    }
+    let source = import_fixture("Remote/Clip says Hello World.", "Drive words.\n");
+    let marker = serde_json::json!({
+        "version": 1, "project_id": "12345678-1234-4234-8234-123456789abc", "book_file": true
+    });
+    fs::write(source.join(".wros-sync.json"), marker.to_string()).unwrap();
+    let first = import_fixture("Documents/Open", "Local words.\n");
+    let mut d = Desk::open(first.clone(), 80, 24);
+    drive_import_stub(&mut d, &source, true);
+    let (given, is_given) = std::sync::mpsc::channel();
+    let (go, go_on) = std::sync::mpsc::channel();
+    *crate::app::overlays::import::GIVEN.lock().unwrap() = Some((given, go_on));
+    drive_import(&mut d);
+    wait_drive_listing(&mut d);
+    d.choose("Clip says Hello World.");
+    is_given
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .unwrap();
+    d.key(KeyCode::Esc);
+    assert!(d.shows_wrapped("Stop copying? Nothing will be kept."));
+    d.key(KeyCode::Right);
+    d.key(KeyCode::Enter);
+    go.send(()).unwrap();
+    wait_import(&mut d);
+    assert!(
+        d.shows("Import stopped. Nothing was kept."),
+        "{}",
+        d.screen()
+    );
+    assert_eq!(d.app.project.root, fs::canonicalize(&first).unwrap());
+    let there: Vec<_> = fs::read_dir(crate::books::documents())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(there, ["Open"]);
+}
+
 #[test]
 fn a_failed_first_sync_opens_the_imported_book_with_a_notice() {
     if !shelf_home("a_failed_first_sync_opens_the_imported_book_with_a_notice") {

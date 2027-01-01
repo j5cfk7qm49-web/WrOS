@@ -979,6 +979,13 @@ mod tests {
         // These two are the name's own.
         assert_eq!(put("ʼAliʼ", "'Oli'"), "ʼOliʼ");
         assert_eq!(put("Dʼawnʼ", "D'usk'"), "Dʼuskʼ");
+        // Words in quotes further on are in quotes, too.
+        let said = "D'usk said 'hello' to 'O'Neil'.";
+        assert_eq!(put("Dʼawn", said), "Dʼusk said 'hello' to 'OʼNeil'.");
+        assert_eq!(put("“Dʼawn”", said), "Dʼusk said ‘hello’ to ‘OʼNeil’.");
+        assert_eq!(put("ʼAliʼ", "'Oli' said 'hi'"), "ʼOliʼ said 'hi'");
+        // One alone is no quotation.
+        assert_eq!(put("Dʼawn", "the dogs' D'usk"), "the dogsʼ Dʼusk");
     }
 
     #[test]

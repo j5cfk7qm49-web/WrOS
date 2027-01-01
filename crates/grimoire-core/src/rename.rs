@@ -652,6 +652,29 @@ mod tests {
         assert_eq!(fs::read_to_string(&to).unwrap(), "Somebody else's.\n");
     }
 
+    /// A link shows the words of another scene. It's still a name of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_never_takes_the_place_of_the_scene_it_shows() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let scenes = r.join("manuscript");
+        fs::create_dir(&scenes).unwrap();
+        fs::write(r.join("project.toml"), "title = 'Tide'\n").unwrap();
+        let (link, scene) = (scenes.join("01-Ada.md"), scenes.join("01-Cora.md"));
+        fs::write(&scene, "Cora's.\n").unwrap();
+        std::os::unix::fs::symlink("01-Cora.md", &link).unwrap();
+        assert!(rename_with_dictionary(&link, "Cora", &|_| false).is_err());
+        assert!(review_notes::tracked_rename(&link, &scene).is_err());
+        assert!(scene.symlink_metadata().unwrap().is_file());
+        assert_eq!(fs::read_to_string(&scene).unwrap(), "Cora's.\n");
+        assert!(link.symlink_metadata().unwrap().is_symlink());
+        // It can have any other name.
+        let done = rename_with_dictionary(&link, "Dora", &|_| false).unwrap();
+        assert!(done.to.symlink_metadata().unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(&done.to).unwrap(), "Cora's.\n");
+    }
+
     #[test]
     fn a_rename_that_cant_be_finished_leaves_the_words_and_says_so() {
         let root =

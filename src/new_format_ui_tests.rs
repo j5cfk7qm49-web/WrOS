@@ -138,6 +138,63 @@ fn a_move_can_be_stopped() {
     assert!(d.app.project.root == root || d.app.msg.contains("moved to"));
 }
 
+/// Help is open over the move when it ends. Closing it must not lead back to a
+/// box that no key closes.
+#[test]
+fn help_doesnt_bring_a_finished_move_back() {
+    let mut d = Desk::open(book("format-help", true), 120, 40);
+    d.app.completed_move_for_test(d.root.join("not/there"));
+    d.key(KeyCode::F(1));
+    assert!(matches!(d.app.overlay, Overlay::Help { .. }));
+    until(&mut d, "the answer", |app| app.moving.is_none());
+    assert!(matches!(d.app.overlay, Overlay::Help { .. }));
+    d.key(KeyCode::Esc);
+    assert_eq!(d.app.overlay, Overlay::None, "{}", d.screen());
+}
+
+/// Nothing can be written while the project is copied, whatever is pressed.
+#[test]
+fn no_key_leads_past_a_move_or_a_forget() {
+    use crate::app::overlays::forget::Forget;
+    let mut d = Desk::open(book("format-keys", true), 120, 40);
+    d.key(KeyCode::Tab);
+    d.typed("Before. ");
+    assert!(d.app.commit_saves());
+    let words = d.app.editor.text();
+    let mut keys: Vec<KeyEvent> = (1..=12)
+        .map(|n| KeyEvent::new(KeyCode::F(n), KeyModifiers::NONE))
+        .collect();
+    for c in ('a'..='z').filter(|c| *c != 'q') {
+        for with in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            keys.push(KeyEvent::new(KeyCode::Char(c), with));
+        }
+    }
+    for code in [
+        KeyCode::Char('?'),
+        KeyCode::Esc,
+        KeyCode::Tab,
+        KeyCode::Enter,
+    ] {
+        keys.push(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+    let (_says, said) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &_, _| {
+        let _ = said.recv();
+        Ok(())
+    };
+    d.app.forgetting = Some(crate::backup_service::spawn_work("forget", work).unwrap());
+    for key in keys {
+        d.app.overlay = Overlay::Forget(Forget::Working);
+        d.press(key);
+        d.key(KeyCode::Esc);
+        d.key(KeyCode::Esc);
+        d.typed("x");
+        let there = matches!(d.app.overlay, Overlay::Forget(Forget::Working));
+        assert!(there, "{key:?}: {:?}", d.app.overlay);
+        assert_eq!(d.app.editor.text(), words, "{key:?}");
+    }
+}
+
 #[test]
 fn a_copy_changed_outside_is_asked_about() {
     let mut d = Desk::open(book("format-copy", true), 120, 40);
