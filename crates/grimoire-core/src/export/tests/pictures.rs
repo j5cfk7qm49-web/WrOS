@@ -595,7 +595,7 @@ fn a_dot_inside_italics_is_no_item_in_an_epub_with_footnotes() {
         ("*First line\n• Second* line[^a].\n\n[^a]: Note.", false),
         ("First line\n• Second line[^a].\n\n[^a]: Note.", true),
     ] {
-        let d = flat_book("dot-in-italics", &[("Chapter-One", text)]);
+        let d = flat_book("dot-in-italics-epub", &[("Chapter-One", text)]);
         let out = export(&Project::load(&d).unwrap(), &all_options()).unwrap();
         let files = unzip_bytes(&made(&out, "epub"));
         fs::remove_dir_all(&d).unwrap();

@@ -457,6 +457,34 @@ mod tests {
         fs::remove_dir_all(top).unwrap();
     }
 
+    /// History, recovery and the plain copies repeat a project's folders. They
+    /// are no project of their own.
+    #[test]
+    fn what_wros_keeps_in_a_project_is_no_project() {
+        let top = scratch("kept-inside");
+        let root = book(&top, "Lamps");
+        for kept in [".grimoire/history", ".grimoire/recovery", "typst"] {
+            fs::create_dir_all(root.join(kept).join("manuscript/01-One")).unwrap();
+        }
+        fs::write(root.join("typst/wros.typ"), "").unwrap();
+        check_for_inner_projects(&root).unwrap();
+        let found = shelf_books(&top, 3, 500);
+        let roots: Vec<&Path> = found.iter().map(|b| b.root.as_path()).collect();
+        assert_eq!(roots, [root.as_path()]);
+
+        // One that the writer put there is.
+        let inner = book(&root, "typst/Mine");
+        assert!(check_for_inner_projects(&root).is_err());
+        assert_eq!(shelf_books(&top, 3, 500).len(), 2);
+        fs::remove_dir_all(inner).unwrap();
+        check_for_inner_projects(&root).unwrap();
+        // So is a folder of that name without WrOS's file in it.
+        fs::remove_file(root.join("typst/wros.typ")).unwrap();
+        assert!(check_for_inner_projects(&root).is_err());
+        assert_eq!(shelf_books(&top, 3, 500).len(), 2);
+        fs::remove_dir_all(top).unwrap();
+    }
+
     #[test]
     fn find_books_obeys_depth_breadth_first_limit_and_title_then_path_order() {
         let top = scratch("order");

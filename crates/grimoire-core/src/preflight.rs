@@ -363,6 +363,19 @@ fn a_line_that_starts_with_a_private_note_is_checked_too() {
 
 #[cfg(test)]
 #[test]
+fn a_picture_beside_a_private_note_is_one_that_prints() {
+    let root = crate::atomic::drive::scratch("note-picture");
+    std::fs::write(root.join("map.png"), "no picture").unwrap();
+    for line in ["![](map.png)", "%%mine%%![](map.png)", "![](map.png) %%mine%%"] {
+        let found = inspect_markdown_links_and_assets(line, None, Some(&root), &mut Default::default());
+        let found = found.unwrap();
+        assert_eq!(found.len(), 1, "{line}");
+        assert!(found[0].3.contains("can't be printed"), "{}", found[0].3);
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn r5_inline_code_does_not_consume_a_private_note_opener() {
     let line = "Rate: `100%%`.\n\nProse %% intended private note\nprivate paragraph";
     assert_eq!(unclosed_comment_delimiter_line(line), Some(3));

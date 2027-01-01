@@ -2644,7 +2644,8 @@ fn a_deleted_projects_sync_says_nothing_about_the_next_one_there() {
     );
     let old = desk.root.clone();
     let refused = desk.app.delete_book(&old);
-    assert!(refused.is_err_and(|why| why.contains("still syncing")));
+    let why = refused.unwrap_err();
+    assert!(why.contains("still syncing"), "{why}");
     assert!(first_scene(&old).is_file());
     std::fs::remove_file(hold).unwrap();
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
