@@ -1011,7 +1011,27 @@ impl PagedBrain {
         if data.len() as u64 > MAX_INTENT {
             return Err("Commonplace media recovery record is too large".into());
         }
-        self.reconcile_media(&root, &serde_json::from_slice(&data)?)
+        let mut intent: Intent = serde_json::from_slice(&data)?;
+        let links = intent
+            .links
+            .iter_mut()
+            .map(|link| (&link.media, &mut link.inode, link.path.as_str(), None));
+        let moves = intent.moves.iter_mut().map(|step| {
+            (
+                &step.media,
+                &mut step.inode,
+                step.before.as_str(),
+                Some(step.after.as_str()),
+            )
+        });
+        RULES.check_record(
+            &root,
+            intent.before.as_deref(),
+            &intent.after,
+            links.chain(moves),
+            verify_path,
+        )?;
+        self.reconcile_media(&root, &intent)
     }
 
     fn reconcile_media(&self, root: &Directory<'_>, intent: &Intent) -> Result<()> {
@@ -1467,7 +1487,7 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
 fn media_detach(name: &str, inode: &Inode) -> String {
     format!(
         ".wros-media-detach.{}.{}.{:x}",
-        inode.device,
+        inode.detach_device(),
         inode.number,
         Sha256::digest(name.as_bytes())
     )
@@ -1480,8 +1500,20 @@ fn keep_replacement(
     hash: &str,
 ) -> Result<()> {
     let kept = root.child(OsStr::new(DAMAGED), true)?;
+    keep_in(folder, &kept, name, hash)
+}
+
+pub(super) fn keep_in(
+    folder: &Directory<'_>,
+    kept: &Directory<'_>,
+    name: &str,
+    hash: &str,
+) -> Result<()> {
+    if !crate::pdf_reference::is_valid_sha256(hash) {
+        return Err("Invalid file fingerprint in Library recovery record".into());
+    }
     for n in 0_u32.. {
-        match folder.rename(name, &kept, &format!("{hash}.{n}")) {
+        match folder.rename(name, kept, &format!("{hash}.{n}")) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             result => return Ok(result?),
         }
@@ -1524,7 +1556,7 @@ fn finish_cleanup(folder: &Directory<'_>, stage: &Directory<'_>, slot: &str) -> 
     folder.file.sync_all()
 }
 
-fn recover_cleanup(
+pub(super) fn recover_cleanup(
     folder: &Directory<'_>,
     private: &str,
     target: &str,

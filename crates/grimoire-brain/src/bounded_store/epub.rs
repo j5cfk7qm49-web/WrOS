@@ -921,7 +921,27 @@ impl PagedBrain {
         if data.len() as u64 > MAX_INTENT {
             return Err("Commonplace EPUB recovery record is too large".into());
         }
-        self.reconcile_epub(&root, &serde_json::from_slice(&data)?)
+        let mut intent: Intent = serde_json::from_slice(&data)?;
+        let links = intent
+            .links
+            .iter_mut()
+            .map(|link| (&link.media, &mut link.inode, link.path.as_str(), None));
+        let moves = intent.moves.iter_mut().map(|step| {
+            (
+                &step.media,
+                &mut step.inode,
+                step.before.as_str(),
+                Some(step.after.as_str()),
+            )
+        });
+        RULES.check_record(
+            &root,
+            intent.before.as_deref(),
+            &intent.after,
+            links.chain(moves),
+            verify_path,
+        )?;
+        self.reconcile_epub(&root, &intent)
     }
 
     fn reconcile_epub(&self, root: &Directory<'_>, intent: &Intent) -> Result<()> {
@@ -1313,7 +1333,7 @@ fn sync_after_detach(folder: &Directory<'_>) -> io::Result<()> {
 fn detach_name(name: &str, inode: &Inode) -> String {
     format!(
         "{DETACH_PREFIX}{}.{}.{:x}",
-        inode.device,
+        inode.detach_device(),
         inode.number,
         Sha256::digest(name.as_bytes())
     )
@@ -3620,6 +3640,7 @@ mod tests {
         let unrelated = Inode {
             device: 0,
             number: 0,
+            old_device: None,
         };
         assert!(
             !settle_detached(

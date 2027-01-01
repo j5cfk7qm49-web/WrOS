@@ -365,7 +365,10 @@ fn r114_disk_pin_waits_for_the_publication_lock() {
 
     let store_dir = library.store_dir();
     let reader = std::thread::spawn(move || {
-        pin_store_dir(&store_dir).unwrap().frontier.legacy_edit_count
+        pin_store_dir(&store_dir)
+            .unwrap()
+            .frontier
+            .legacy_edit_count
     });
     #[cfg(target_os = "linux")]
     {
