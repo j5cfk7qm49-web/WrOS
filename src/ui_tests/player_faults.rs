@@ -337,6 +337,25 @@ fn the_words_above_show_when_the_end_of_a_scene_is_cut() {
     assert_eq!(d.app.editor.scroll, end - 4);
 }
 
+/// What is left of a scene fits on the page, so its first line shows again,
+/// wherever the cursor is.
+#[test]
+fn a_scene_that_fits_again_is_shown_from_its_first_line() {
+    let lines: Vec<_> = (0..90).map(|n| format!("Line {n}.")).collect();
+    let mut d = small("fits-again", &[("Lamp", &lines.join("\n"))]);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    let view = d.app.edit_height;
+    assert!(view > 20);
+    d.app.editor.set_text(&lines[..view + 3].join("\n"));
+    d.app.editor.place(view + 2, 0);
+    d.draw();
+    assert!(!d.shows("Line 0."), "{}", d.screen());
+    d.app.editor.select((view - 5, 0), (view + 2, 0));
+    d.key(KeyCode::Backspace);
+    assert!(d.shows("Line 0."), "{}", d.screen());
+}
+
 /// One of the scenes was saved by somebody else right before Ctrl-Z. Theirs is
 /// the scene then, and the others are undone.
 #[test]
