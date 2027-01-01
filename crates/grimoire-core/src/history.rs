@@ -929,6 +929,49 @@ mod tests {
 
     /// Replace across the book, restore and undo can all keep a version within
     /// one second. The last one is the newest.
+    /// As many keep it in Obsidian: `Ada.md` is the note about Ada, and the
+    /// folder `Ada` beside it holds what belongs to her.
+    #[test]
+    fn a_note_and_the_folder_of_the_same_name_each_keep_their_own_history() {
+        let r = root("folder-note");
+        let people = r.join("characters");
+        let (ada, letter) = (people.join("Ada.md"), people.join("Ada/Letter.md"));
+        let wren = people.join("Wren.md");
+        snapshot(&r, &ada, "Ada keeps the lamp.\n", None).unwrap();
+        snapshot(&r, &letter, "Dear Ada, first draft.\n", None).unwrap();
+        // The note gets another name, as the app does it. The letter stays.
+        follow_all(&r, &[(ada, wren.clone())]);
+        assert_eq!(versions(&r, &wren).len(), 1);
+        assert_eq!(
+            versions(&r, &letter).len(),
+            1,
+            "the letter's earlier versions went away with the note"
+        );
+    }
+
+    /// The scene has its new name, and the power goes before its earlier
+    /// versions have followed it.
+    #[test]
+    fn earlier_versions_are_found_after_a_rename_that_a_power_cut_ended() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        let scene = r.join("manuscript/01-Harbour/01-Lamp.md");
+        fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        fs::write(&scene, "Wren lit the lamp.\n").unwrap();
+        snapshot(r, &scene, "Wren found the lamp.\n", None).unwrap();
+        let (now, _) = project::rename_with_links(&scene, "Lantern").unwrap();
+        // The next start, as the app does it.
+        project::restore_stranded(r);
+        let p = project::Project::load(r).unwrap();
+        crate::recovery::adopt_interrupted_saves(&p);
+        assert!(now.is_file());
+        assert_eq!(
+            versions(r, &now).len(),
+            1,
+            "History is empty for the scene under its new name"
+        );
+    }
+
     #[test]
     fn versions_of_the_same_second_are_in_the_order_they_were_kept() {
         let r = root("second");
