@@ -273,6 +273,18 @@ mod tests {
         assert_eq!(last(&state), Some(root));
     }
 
+    /// The list of projects shows it right, by another way of reading it.
+    #[test]
+    fn a_title_with_quote_marks_is_shown_as_it_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let typed = "The \"Lamp\"";
+        let root = dir.path().join("Lamp");
+        let novel = grimoire_core::project::Template::Novel;
+        novel.scaffold(&root, Some(typed)).unwrap();
+        assert_eq!(grimoire_core::projects_shelf::title_of(&root), typed);
+        assert_eq!(title(&root), typed);
+    }
+
     #[test]
     fn the_newest_book_leads_and_gone_ones_drop_out() {
         let dir = std::env::temp_dir().join(format!("grimoire-books-{}", std::process::id()));
