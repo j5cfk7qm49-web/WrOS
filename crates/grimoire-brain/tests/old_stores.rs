@@ -655,6 +655,32 @@ fn check_everything(brain: &mut PagedBrain, x: &Expected) {
 }
 
 #[test]
+fn r12_carried_notes_need_both_the_tag_and_the_link() {
+    for missing_tag in [true, false] {
+        let mut x = expected();
+        let (_dir, library, cache) = copy_fixture();
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let page = brain.create_note_with_text(Place::default(), UPDATED_PAGE).unwrap();
+        let note = brain.create_note_with_text(under(page), UPDATED_NOTE).unwrap();
+        x.added.push((page, UPDATED_PAGE.to_owned()));
+        x.added.push((note, UPDATED_NOTE.to_owned()));
+        if missing_tag {
+            brain.add_link(note, page).unwrap();
+        } else {
+            brain.set_tag(note, x.tag_page, true).unwrap();
+        }
+        let check = std::panic::AssertUnwindSafe(|| check_everything(&mut brain, &x));
+        assert!(std::panic::catch_unwind(check).is_err());
+        if missing_tag {
+            brain.set_tag(note, x.tag_page, true).unwrap();
+        } else {
+            brain.add_link(note, page).unwrap();
+        }
+        check_everything(&mut brain, &x);
+    }
+}
+
+#[test]
 fn old_library_opens_with_everything_and_takes_new_saves() {
     let x = expected();
     let (_dir, library, cache) = copy_fixture();

@@ -9,6 +9,9 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
+#[cfg(test)]
+use crate::atomic::drive::fs;
+#[cfg(not(test))]
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1421,6 +1424,93 @@ mod tests {
             project::restore_stranded(&d);
             assert_eq!(told(&d, &now), ["Ada.md"], "moved again: {again}");
             assert!(!d.join(".grimoire/history").join(MOVING).exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r12_a_lost_rename_reply_keeps_the_version() {
+        use crate::atomic::drive;
+        let d = root("lost-reply");
+        let scene = d.join("manuscript/Snow.md");
+        fs::write(&scene, "Snow").unwrap();
+        let _drive = drive::that_cant(drive::Cant {
+            claim: true,
+            link: true,
+            ..Default::default()
+        });
+        drive::fs::LOSE_REPLY.set(true);
+        let saved = snapshot(&d, &scene, "Snow", None);
+        assert_eq!(told(&d, &scene), ["Snow"]);
+        assert!(saved.unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r12_a_failed_swap_with_an_inaccessible_source_keeps_both_histories() {
+        let d = root("failed-swap");
+        let closed = d.join("manuscript/First");
+        fs::create_dir(&closed).unwrap();
+        let a = closed.join("Rain.md");
+        let b = d.join("manuscript/Snow.md");
+        for (path, text) in [(&a, "rain"), (&b, "snow")] {
+            fs::write(path, text).unwrap();
+            snapshot(&d, path, text, None).unwrap();
+        }
+        let swap = [(a.clone(), b.clone()), (b.clone(), a.clone())];
+        let failed: Result<()> = while_moving(&swap, || {
+            rights(&closed, 0);
+            fs::rename(&a, closed.join("waiting"))?;
+            Ok(())
+        });
+        rights(&closed, 0o755);
+        assert!(failed.is_err());
+        assert_eq!(told(&d, &a), ["rain"]);
+        assert_eq!(told(&d, &b), ["snow"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r12_a_folder_move_retries_isolation_after_access_returns() {
+        let d = root("blocked-folder");
+        let a = d.join("manuscript/First");
+        let b = d.join("manuscript/Part/Last");
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(b.parent().unwrap()).unwrap();
+        fs::write(a.join("Snow.md"), "snow").unwrap();
+        snapshot(&d, &a.join("Snow.md"), "snow", None).unwrap();
+        snapshot(&d, &b.join("Snow.md"), "old", None).unwrap();
+        let closed = dir_for(&d, b.parent().unwrap());
+        rights(&closed, 0o555);
+        project::apply_moves(&d, &[(a, b.clone())], false).unwrap();
+        rights(&closed, 0o755);
+        project::restore_stranded(&d);
+        assert_eq!(told(&d, &b.join("Snow.md")), ["snow"]);
+        assert_eq!(told(&d, &b.with_file_name("Last.orphaned-1").join("Snow.md")), ["old"]);
+        assert!(!d.join(".grimoire/history/.moving").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r12_a_swap_waits_for_both_histories() {
+        for closed_first in [true, false] {
+            let d = root("blocked-swap");
+            let a = d.join("manuscript/Rain.md");
+            let b = d.join("manuscript/Snow.md");
+            for (path, text) in [(&a, "rain"), (&b, "snow")] {
+                fs::write(path, text).unwrap();
+                snapshot(&d, path, text, None).unwrap();
+            }
+            let closed = dir_for(&d, if closed_first { &a } else { &b });
+            rights(&closed, 0);
+            let swap = [(a.clone(), b.clone()), (b.clone(), a.clone())];
+            project::apply_moves(&d, &swap, false).unwrap();
+            project::restore_stranded(&d);
+            rights(&closed, 0o755);
+            project::restore_stranded(&d);
+            assert_eq!(told(&d, &a), ["snow"]);
+            assert_eq!(told(&d, &b), ["rain"]);
+            assert!(!d.join(".grimoire/history/.moving").exists());
         }
     }
 

@@ -32,6 +32,9 @@
 //! there a rename could replace what another program just saved.
 
 use anyhow::{Context, Result, anyhow};
+#[cfg(test)]
+use crate::atomic::drive::fs;
+#[cfg(not(test))]
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -1764,6 +1767,23 @@ pub fn sync_parent(path: &Path) {
 /// back to normal when it's dropped.
 #[cfg(test)]
 pub(crate) mod drive {
+    pub(crate) mod fs {
+        pub(crate) use std::fs::*;
+        use std::path::Path;
+
+        thread_local! {
+            pub(crate) static LOSE_REPLY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        }
+
+        pub(crate) fn rename(from: impl AsRef<Path>, to: impl AsRef<Path>) -> std::io::Result<()> {
+            std::fs::rename(from, to)?;
+            if LOSE_REPLY.take() {
+                return Err(std::io::Error::other("lost rename reply"));
+            }
+            Ok(())
+        }
+    }
+
     use std::cell::Cell;
     use std::io;
     use std::path::Path;
@@ -2645,6 +2665,41 @@ mod r2_tests {
             link: true,
             ..Default::default()
         })
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r12_a_lost_rename_reply_keeps_the_scene() {
+        let d = tempfile::tempdir().unwrap();
+        let _drive = copies_only();
+        let path = d.path().join("Tide.md");
+        let dest = d.path().join("Wind.md");
+        fs::write(&path, "old").unwrap();
+        drive::fs::LOSE_REPLY.set(true);
+        let moved = move_new(&path, &dest);
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "old");
+        moved.unwrap();
+        let tmp = stage(&dest, b"new").unwrap();
+        drive::fs::LOSE_REPLY.set(true);
+        let Replaced::Kept(old) = swap_by_hand(&tmp, &dest, &|_| true).unwrap() else {
+            panic!("no previous version");
+        };
+        assert_eq!(fs::read(old).unwrap(), b"old");
+        assert_eq!(fs::read(dest).unwrap(), b"new");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r12_a_lost_rename_reply_moves_the_folder_once() {
+        let d = tempfile::tempdir().unwrap();
+        let _drive = copies_only();
+        let from = d.path().join("First");
+        let to = d.path().join("Last");
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("Wind.md"), "words").unwrap();
+        drive::fs::LOSE_REPLY.set(true);
+        move_new(&from, &to).unwrap();
+        assert_eq!(fs::read(to.join("Wind.md")).unwrap(), b"words");
     }
 
     /// The drive has room again, but the copy of the new words failed.
