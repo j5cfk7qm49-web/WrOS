@@ -1022,10 +1022,16 @@ impl Editor {
                 let at = self.at(line);
                 above = above.filter(|_| at.scan.is_continued() && !at.source);
                 if above.is_some() || !crate::clean::plain(text, at) {
-                    let of = above.unwrap_or_else(|| {
+                    let own = || {
                         let line = self.face(line);
                         (line.side, line.block)
-                    });
+                    };
+                    let mut of = above.unwrap_or_else(own);
+                    // A dot of its own needs its room, also in a paragraph
+                    // that has none.
+                    if above.is_some() && of.1.shown().is_empty() && !own().1.shown().is_empty() {
+                        of.1 = own().1;
+                    }
                     self.wrap_clean(line, width, of, &mut rows);
                     above = Some(of);
                     continue;

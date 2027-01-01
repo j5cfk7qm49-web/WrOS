@@ -1376,7 +1376,13 @@ fn marked(runs: &[Run]) -> String {
     let text: String = if runs.iter().all(plain) && !matches!(first, Some('#' | '>')) {
         runs.iter().map(|r| r.text.as_str()).collect()
     } else {
-        written(&typed_marks(runs))
+        let mut text = written(&typed_marks(runs));
+        // At the end of a line it would say that the paragraph goes on, and
+        // before the sign of a note that it's only a bracket.
+        if crate::clean::goes_on(&text, true) {
+            text.push('\\');
+        }
+        text
     };
     if !text.contains("[^") {
         return text;

@@ -516,11 +516,15 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     let mut under_a_heading = false;
     let flush = |para: &mut Vec<String>, out: &mut Vec<Block>| {
         if !para.is_empty() {
-            out.push(Block::Para(if wrapped {
+            let mut text = if wrapped {
                 unwrapped(para)
             } else {
                 para.join("\n")
-            }));
+            };
+            if !markdown {
+                text = ended(&text);
+            }
+            out.push(Block::Para(text));
             para.clear();
         }
     };
@@ -611,7 +615,8 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             && one_line(t).is_some_and(|t| is_heading_line(&t))
         {
             flush(&mut para, &mut out);
-            out.push(Block::Para(typed(t, hard == Some(true))));
+            let text = typed(t, hard == Some(true));
+            out.push(Block::Para(if markdown { text } else { ended(&text) }));
             headed = Some(t);
             continue;
         }
@@ -675,6 +680,16 @@ fn in_one_note(out: &mut Vec<Block>, from: usize) {
         }
     }
     out.push(Block::Code(note));
+}
+
+/// Plain words, line by line. A backslash at the end of one is a backslash, and
+/// alone it would say that the paragraph goes on.
+fn ended(text: &str) -> String {
+    let line = |l: &str| match crate::clean::goes_on(l, true) {
+        true => format!("{l}\\"),
+        false => l.to_string(),
+    };
+    text.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// The paragraph that these lines of a hard-wrapped file make. A quote has a

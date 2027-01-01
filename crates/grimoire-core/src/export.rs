@@ -1940,8 +1940,10 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
                 in_quote -= 1;
                 None
             }
-            // Behind a number the star is only a word, like the number.
-            Event::Start(Tag::List(None)) if in_quote > 0 && behind_a_number(&s[..range.start]) => {
+            // Behind a number a star or a tag is only a word, like the number.
+            Event::Start(Tag::List(None) | Tag::HtmlBlock)
+                if behind_a_number(&s[..range.start]) =>
+            {
                 None
             }
             Event::Start(

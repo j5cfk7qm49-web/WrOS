@@ -108,7 +108,7 @@ Here's how it's split up:
 - *Italics* and **bold** come across. Underlined words come in as italics, which is what an underline means to an editor.
 - A letter or a poem in one of Word's quote styles comes in with `>` in front of each line, so it's still set in from both sides when you export.
 - **Comments** in a Word file turn into notes in the text, `%% like this %%`, right after the words they're about. You see them, your readers don't.
-- An empty numbered heading in Word takes its number from its list, including its starting number, letters and Roman numerals. A comment in a verse stays with its line. A backslash before a line break stays in the text. An unfinished footnote mark stays text.
+- An empty numbered heading in Word takes its number from its list, including its starting number, letters and Roman numerals. A comment in a verse stays with its line. A backslash at the end of a line stays in the text, and so does one before a footnote. An unfinished footnote mark stays text.
 - **Suggested edits** in Word come in as if you'd said yes to all of them. Footnotes and endnotes come in as footnotes. Text that only looks like a footnote mark stays text. Pictures stay behind in the draft.
 - Word bullets come across as bullets, including items in nested lists. WrOS shows them at one level.
 - A block of code in a Markdown draft keeps its lines and backslashes. A heading inside it stays with the code. Outside code, a backslash at the end of a paragraph stays in the text.
