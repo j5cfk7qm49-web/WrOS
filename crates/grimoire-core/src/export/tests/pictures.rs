@@ -585,7 +585,7 @@ fn spaces_behind_a_backslash_end_the_paragraph_beside_a_footnote() {
     fs::remove_dir_all(&d).unwrap();
     let document = std::str::from_utf8(bytes_of(&files, "word/document.xml")).unwrap();
     assert!(!document.contains("<w:br/>"), "{document}");
-    assert!(document.contains("Low\\<"), "{document}");
+    assert!(document.contains(">\\<"), "{document}");
 }
 
 /// In italics that go on over the line, a dot is one of the words.

@@ -5446,6 +5446,8 @@ mod tests {
             ),
             "{all:?}"
         );
+        // At the top of a scene that space is no empty one.
+        assert_eq!(trimmed("\n \\\n1. The lamp \n"), " \\\n1. The lamp");
         // Alone in a paragraph it is what was typed.
         assert!(matches!(
             &blocks("\\\nOut")[..],
