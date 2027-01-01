@@ -158,3 +158,19 @@ fn a_scene_is_whole_when_the_project_is_somewhere_else_by_then() {
         );
     }
 }
+
+/// `Letter (from Dad).md` is the writer's own already. So is this.
+#[test]
+fn a_scene_named_for_a_letter_from_ada_in_june_is_the_writers_own() {
+    let d = book(&[
+        ("manuscript/01-One/01-Letter (from Dad).md", "Dear Wren.\n"),
+        (
+            "manuscript/01-One/02-Letter (from Ada, June 1944).md",
+            "The lamp is out.\n",
+        ),
+    ]);
+    let p = Project::load(d.path()).unwrap();
+    for n in p.nodes.iter().filter(|n| n.kind == Kind::Scene) {
+        assert_eq!(n.copy_of, None, "{}", n.path.display());
+    }
+}
