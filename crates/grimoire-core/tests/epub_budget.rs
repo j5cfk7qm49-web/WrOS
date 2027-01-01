@@ -19,7 +19,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use grimoire_core::epub::layout::{ChapterRows, LayoutOptions, READER_LAYOUT_BYTES};
 use grimoire_core::epub::limits::{
@@ -113,6 +113,25 @@ fn vm_hwm_kib() -> Option<u64> {
         }
     }
     None
+}
+
+/// How long this thread has worked so far. The budgets are about the reader's own speed, so what
+/// the machine does for other programs meanwhile doesn't count.
+#[cfg(unix)]
+fn worked() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let read = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+    assert_eq!(read, 0);
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+#[cfg(not(unix))]
+fn worked() -> Duration {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    START.get_or_init(std::time::Instant::now).elapsed()
 }
 
 static SERIAL: Mutex<()> = Mutex::new(());
@@ -436,7 +455,7 @@ fn run_full_book_search(
     reader.reset_scan();
     reader.clear_spine_checkpoint();
     let base = reset_peak();
-    let start = Instant::now();
+    let start = worked();
     let deadline = start + deadline_dur;
 
     let mut all_hits: Vec<(usize, reading::Hit)> = Vec::new();
@@ -444,13 +463,13 @@ fn run_full_book_search(
     let spine_len = reader.package().spine.len();
 
     for idx in 0..spine_len {
-        if Instant::now() >= deadline || reader.decoded_bytes() >= MAX_BOOK_SCAN_BYTES {
+        if worked() >= deadline || reader.decoded_bytes() >= MAX_BOOK_SCAN_BYTES {
             partial = true;
             break;
         }
-        let section_end = deadline.min(Instant::now() + CHAPTER_PARSE_WALL_BUDGET);
+        let section_end = deadline.min(worked() + CHAPTER_PARSE_WALL_BUDGET);
         let check = || {
-            if Instant::now() >= section_end {
+            if worked() >= section_end {
                 Err(EpubError::LimitExceeded(LimitKind::ReadingTime))
             } else {
                 Ok(())
@@ -481,7 +500,7 @@ fn run_full_book_search(
         }
     }
 
-    let elapsed = start.elapsed();
+    let elapsed = worked() - start;
     let retained = current_bytes().saturating_sub(base);
     let peak = peak_bytes().saturating_sub(base);
     let count = all_hits.len();
@@ -498,10 +517,10 @@ struct Measurement {
 
 fn measure<T>(operation: impl FnOnce() -> T) -> (T, Measurement) {
     let base = reset_peak();
-    let start = Instant::now();
+    let start = worked();
     let result = operation();
     let sample = Measurement {
-        elapsed: start.elapsed(),
+        elapsed: worked() - start,
         retained: current_bytes().saturating_sub(base),
         peak: peak_bytes().saturating_sub(base),
     };
@@ -545,9 +564,9 @@ fn render(
 
 fn open_chapter(reader: &mut EpubReader<File>, index: usize, open_retained: usize) {
     reader.reset_scan();
-    let started = Instant::now();
+    let started = worked();
     let check = || {
-        if started.elapsed() < CHAPTER_PARSE_WALL_BUDGET {
+        if worked() - started < CHAPTER_PARSE_WALL_BUDGET {
             Ok(())
         } else {
             Err(EpubError::LimitExceeded(LimitKind::ReadingTime))

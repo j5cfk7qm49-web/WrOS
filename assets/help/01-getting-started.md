@@ -4,6 +4,10 @@ WrOS is a writing desk for one project at a time. The project is a folder of pla
 
 Projects you start by name go in `~/Documents/Grimoire`. *Project › This project › Where this project is kept…* shows the current folder. From there you can open it or save a ZIP copy.
 
+## The first time
+
+WrOS opens on a page with a few ways to begin: start writing in the project that's already there, start one of your own, bring in work you have, open another project, or take the tour. `↑` `↓` choose, `Enter` goes, and so does a click. You don't have to pick one. `F1` opens help. Close it to come back to the welcome page. Any other key puts the page away and does what it always does. To see it again, choose *Welcome page* in `Ctrl-K`.
+
 ## The desk
 
 - **The outline**, on the left, headed by the project's title: parts, chapters and scenes, then the notebook (Characters, Places, Notes, Research) and the rest of the project's sections.
@@ -20,7 +24,7 @@ On the graphical desk, W r O S sit in square tiles and the current view's tile i
 
 - `Tab` and `Shift-Tab` move between the panes.
 - `Esc` lights **the menu bar** along the top, from anywhere; a menu's underlined letter (or `↓`) opens it. The highlighted row says what it does on the lower bottom bar, and `?` opens the help on it (see *The menu bar, menu by menu*). `Esc` again closes it and leaves you where you were. `F10` opens the bar too, and so does a click on a menu's name. From File, `←` reaches the view tiles. Click a tile or use `Super+1` through `Super+4` to switch views.
-- `Ctrl-K`, or a tap of `Super`, **finds anything**: every action, scene, note and theme by a few letters of its name, with the key that does the same thing and the menu it lives in.
+- `Ctrl-K` **finds anything**: every action, scene, note and theme by a few letters of its name, with the key that does the same thing and the menu it lives in.
 - `?` or `F1` opens this help, on the topic for wherever you are. On the page, and in any box you type into, `?` is just a question mark, so use `F1` there.
 
 On a Mac, where the terminal can send it, `Cmd` works everywhere `Ctrl` does.

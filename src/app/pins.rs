@@ -214,7 +214,7 @@ impl App {
             .state()
             .pins
             .iter()
-            .filter(|p| p.visible(scene.as_deref(), chapter.as_deref(), false))
+            .filter(|p| p.visible(scene.as_deref(), chapter.as_deref()))
             .filter(|p| {
                 self.deck
                     .state
@@ -683,7 +683,7 @@ impl App {
             Scope::Novel => Scope::Chapter,
             Scope::Chapter => Scope::Scene,
             Scope::Scene => Scope::Hidden,
-            Scope::Dashboard | Scope::Hidden => Scope::Always,
+            Scope::Hidden => Scope::Always,
         };
         let context = match next {
             Scope::Scene => scene,
@@ -907,46 +907,10 @@ impl App {
         }
     }
     pub fn pin_follow_many(&mut self, renames: &[(PathBuf, PathBuf)]) {
-        let map = |path: &Path| {
-            renames
-                .iter()
-                .find_map(|(from, to)| {
-                    self.project
-                        .root
-                        .join(path)
-                        .strip_prefix(from)
-                        .ok()
-                        .map(|rest| to.join(rest))
-                })
-                .and_then(|p| {
-                    p.strip_prefix(&self.project.root)
-                        .ok()
-                        .map(Path::to_path_buf)
-                })
-                .filter(|p| !p.components().any(|c| c.as_os_str() == ".grimoire"))
-        };
-        let changes: Vec<_> = self
-            .pins
-            .state()
-            .pins
-            .iter()
-            .filter_map(|p| {
-                let source = map(&p.source);
-                let context = p.context.as_deref().and_then(map);
-                (source.is_some() || context.is_some()).then_some((p.id, source, context))
-            })
-            .collect();
-        if !changes.is_empty()
+        let mut next = self.pins.state().clone();
+        if next.follow(&self.project.root, renames)
             && let Err(e) = self.pins.update(|s| {
-                for (id, source, context) in changes {
-                    let p = s.pin_mut(id)?;
-                    if let Some(source) = source {
-                        p.source = source;
-                    }
-                    if context.is_some() {
-                        p.context = context;
-                    }
-                }
+                *s = next;
                 Ok(())
             })
         {
@@ -1159,7 +1123,10 @@ pub fn sidebar(f: &mut Frame, app: &mut App, area: Rect, t: &Theme) -> Rect {
     app.pins.rect = Rect::default();
     app.pins.hits.clear();
     let width = app.pins.state().sidebar_width;
-    let minimum = if app.views.secondary_visible && app.view_open(Pane::Secondary).is_some() {
+    let minimum = if app.views.secondary_visible
+        && !app.second_apart()
+        && app.view_open(Pane::Secondary).is_some()
+    {
         72
     } else {
         34

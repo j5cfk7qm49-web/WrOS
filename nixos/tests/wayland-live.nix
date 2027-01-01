@@ -62,6 +62,13 @@ pkgs.testers.runNixOSTest {
         assert "WROS_SESSION=wayland" in environ.splitlines(), environ
         assert "WROS_LIVE_SESSION=1" in environ.splitlines(), environ
 
+        # Well past any start-up allowance, on slow live media: the same app, still running (#129).
+        time.sleep(30)
+        still = live.succeed("pgrep -u wros-live -x grimoire -o").strip()
+        assert still == pid, f"the writing app restarted or exited ({pid} then {still})"
+        # Sign-in never took the live session's place.
+        live.fail("pgrep -x wros-greeter")
+
         # Live session keeps screen-off and resume wake-up, but must never idle-lock wros-live out.
         idle_conf = live.succeed("cat /etc/wros/swayidle-writing.conf")
         assert "output * power off" in idle_conf, idle_conf

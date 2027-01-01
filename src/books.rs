@@ -45,14 +45,96 @@ fn values(state: &Path, key: &str) -> Vec<PathBuf> {
     let lead = format!("{key} = ");
     s.lines()
         .filter_map(|l| l.strip_prefix(&lead))
-        .map(|v| v.trim().trim_matches('"'))
+        // Only the two around it: a folder's name can have some of its own.
+        .map(|v| {
+            let v = v.trim();
+            let inner = v.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+            inner.unwrap_or(v)
+        })
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .collect()
 }
 
 pub fn last(state: &Path) -> Option<PathBuf> {
-    values(state, "last").into_iter().next()
+    let last = values(state, "last").into_iter().next()?;
+    if let Some(parent) = last.parent()
+        && last
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+    {
+        grimoire_core::book_copy::recover_replacements(parent);
+    }
+    #[cfg(unix)]
+    if last
+        .symlink_metadata()
+        .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && let Some(moved) = read_move(state)
+        && moved.last == last
+        // The disk can have another number since a restart. The folder keeps its own.
+        && project_folder(&moved.to).is_ok_and(|now| now.1 == moved.folder.1)
+        && is_book(&moved.to)
+    {
+        return Some(moved.to);
+    }
+    Some(last)
+}
+
+#[cfg(unix)]
+#[derive(serde::Deserialize, serde::Serialize)]
+struct ProjectMove {
+    last: PathBuf,
+    to: PathBuf,
+    folder: (u64, u64),
+}
+
+#[cfg(unix)]
+fn project_folder(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let folder = path.symlink_metadata()?;
+    if !folder.is_dir() {
+        return Err(std::io::Error::other("The project needs a folder."));
+    }
+    Ok((folder.dev(), folder.ino()))
+}
+
+#[cfg(unix)]
+fn move_record(state: &Path) -> PathBuf {
+    state.with_extension("move.json")
+}
+
+#[cfg(unix)]
+fn read_move(state: &Path) -> Option<ProjectMove> {
+    use std::io::Read;
+    const LIMIT: u64 = 32 * 1024;
+    let file = grimoire_core::book_copy::open_regular(&move_record(state)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+
+pub fn prepare_move(state: &Path, from: &Path, to: &Path) -> anyhow::Result<()> {
+    #[cfg(unix)]
+    {
+        let last = values(state, "last").into_iter().next();
+        if let Some(last) = last.filter(|path| path.canonicalize().ok().as_deref() == Some(from)) {
+            let moving = ProjectMove {
+                last,
+                to: to.to_owned(),
+                folder: project_folder(from)?,
+            };
+            grimoire_core::atomic::write_private(
+                &move_record(state),
+                &serde_json::to_vec(&moving)?,
+            )?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (state, from, to);
+    Ok(())
 }
 
 /// The books opened here, newest first, leaving out any that have gone.
@@ -98,22 +180,8 @@ pub fn forget(state: &Path, root: &Path) {
 
 /// A book's title from its `novel.toml`, or its folder's name.
 pub fn title(root: &Path) -> String {
-    std::fs::read_to_string(grimoire_core::project_files::path(
-        root,
-        grimoire_core::project_files::FileKind::Settings,
-    ))
-    .ok()
-    .and_then(|s| {
-        s.lines()
-            .find_map(|l| l.strip_prefix("title = "))
-            .map(|v| v.trim().trim_matches('"').to_string())
-    })
-    .filter(|t| !t.is_empty())
-    .unwrap_or_else(|| {
-        root.file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Untitled".into())
-    })
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    grimoire_core::projects_shelf::title_of(&root)
 }
 
 /// A book's folder name, which is how the writer finds it on disk.
@@ -185,6 +253,29 @@ pub fn typed_path(books_home: &Path, typed: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder can be called that, and WrOS opens it the first time.
+    #[test]
+    fn a_project_whose_folder_ends_in_a_quote_mark_is_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.toml");
+        let root = dir.path().join("The \"Lamp\"");
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
+        remember(&state, &root);
+        assert_eq!(last(&state), Some(root));
+    }
+
+    /// The list of projects shows it right, by another way of reading it.
+    #[test]
+    fn a_title_with_quote_marks_is_shown_as_it_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let typed = "The \"Lamp\"";
+        let root = dir.path().join("Lamp");
+        let novel = grimoire_core::project::Template::Novel;
+        novel.scaffold(&root, Some(typed)).unwrap();
+        assert_eq!(grimoire_core::projects_shelf::title_of(&root), typed);
+        assert_eq!(title(&root), typed);
+    }
 
     #[test]
     fn the_newest_book_leads_and_gone_ones_drop_out() {

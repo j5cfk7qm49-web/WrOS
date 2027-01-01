@@ -270,6 +270,7 @@ pub fn create_demo(root: &Path) -> Result<()> {
                 }],
             }],
         }],
+        part_label: project::PART_WORDS[0].into(),
         target_words: 80_000,
         daily_target: 1_000,
     };

@@ -22,12 +22,15 @@ spellbook = "0.4.2"
 toml = "1.1.6"
 tempfile = "3"
 unicode-width = "0.2.2"
-similar = "2"
+similar = "3"
 sha2 = "=0.10.9"
-zip = { version = "8.6", default-features = false, features = ["deflate-flate2"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2"] }
 flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+zune-core = "=0.5.6"
+zune-jpeg = "=0.5.19"
 unicode-normalization = "0.1"
-unicode-segmentation = "=1.13.3"
+# What a reader sees as one letter: an accent on its own, a joined emoji.
+unicode-segmentation = "=1.14.0"
 unicode-bidi = "=0.3.18"
 # Reading a Word draft brought in as a new book.
 roxmltree = "0.21"
@@ -37,6 +40,8 @@ quick-xml = { version = "=0.41.0", default-features = false }
 # Opt-in local grammar service; includes Harper's bundled POS/chunker models.
 # No engine initialization or manuscript transmission in ordinary spelling.
 harper-core = { version = "=3.2.0", default-features = false, features = ["concurrent"] }
+# The book file is Typst: where its paragraphs end, and whether it is whole.
+typst-syntax = "=0.15.1"
 pulldown-cmark = { version = "=0.13.6", default-features = false, features = ["html"] }
 
 # Pin the bundled model/runtime contract as well as its public adapter.
@@ -46,3 +51,6 @@ harper-pos-utils = { version = "=3.2.0", default-features = false }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Security_Authorization"] }
