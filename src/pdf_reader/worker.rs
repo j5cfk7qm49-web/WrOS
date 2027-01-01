@@ -2477,6 +2477,43 @@ mod tests {
         assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
     }
 
+    /// A whole number in a PDF may have a plus in front of it.
+    #[test]
+    fn a_stream_length_can_have_a_plus() {
+        let pdf = format!(
+            "%PDF-1.5\n2 0 obj\n<< /Type /Metadata /Length +{} >>\nstream\n{RDF}\nendstream\nendobj\n\
+             3 0 obj\n<< /Length +1 >>\nstream\nA\nendstream\nendobj",
+            RDF.len()
+        );
+        assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+
+        // The length as an object of its own.
+        let parts = [
+            "1 0 obj\n<< /Type /Catalog /Metadata 2 0 R >>\nendobj\n".to_owned(),
+            format!(
+                "2 0 obj\n<< /Type /Metadata /Length 3 0 R >>\nstream\n{RDF}\nendstream\nendobj\n"
+            ),
+            format!("3 0 obj\n+{}\nendobj\n", RDF.len()),
+        ];
+        let (mut pdf, mut list) = ("%PDF-1.4\n".to_owned(), String::new());
+        for part in parts {
+            list += &format!("{:010} 00000 n \n", pdf.len());
+            pdf += &part;
+        }
+        let at = pdf.len();
+        pdf += &format!(
+            "xref\n0 4\n0000000000 65535 f \n{list}trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n"
+        );
+        assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+        for odd in ["/Length + 1", "/Length ++1", "/Length -1"] {
+            let dict = format!("<< {odd} >>");
+            assert!(
+                parse_stream_length(dict.as_bytes(), |_| None).is_err(),
+                "{odd}"
+            );
+        }
+    }
+
     #[test]
     fn r7c_cut_dictionary_does_not_hide_later_metadata() {
         let tail = format!("5 0 obj\n{RDF}\nendobj\n").into_bytes();
