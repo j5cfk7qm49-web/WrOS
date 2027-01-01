@@ -1519,6 +1519,11 @@ impl Player<'_> {
             return Ok(());
         };
         let was = self.book.leaves[&id].scene.now.clone();
+        // There are no comments in a piece of Typst.
+        let fences = was[..=y].iter().filter(|p| p.words().starts_with("```"));
+        if fences.count() % 2 == 1 {
+            return Ok(());
+        }
         let words = format!(
             "{} {}",
             self.words.next(dice).trim(),
