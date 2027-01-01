@@ -866,6 +866,32 @@ pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// [`publish_new`] for a chapter or a part as well, on a drive that can't check
+/// and rename in one step. There a look comes right before the rename. What
+/// takes the name in between stays: no folder is renamed onto a file, or onto
+/// a folder with something in it. Only an empty folder would go.
+pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
+    match claim(from, to) {
+        Err(e) if cannot(&e) => {
+            if !from.symlink_metadata()?.is_dir() {
+                return claim_by_hand(from, to);
+            }
+            match to.symlink_metadata() {
+                Ok(_) => return Err(io::ErrorKind::AlreadyExists.into()),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            #[cfg(test)]
+            drive::claimed(to);
+            fs::rename(from, to).map_err(|e| match to.symlink_metadata() {
+                Ok(_) => io::ErrorKind::AlreadyExists.into(),
+                Err(_) => e,
+            })
+        }
+        done => done,
+    }
+}
+
 /// Make a new file, which has its name only once all its bytes are there.
 /// Never over another one.
 pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {

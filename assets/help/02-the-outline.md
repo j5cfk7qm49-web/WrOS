@@ -49,7 +49,7 @@ On a note in the notebook, `i` sets its **other names**, with commas between (*K
 
 ## Moving things
 
-If the drive can't move a folder without replacing one that's already there, WrOS leaves the folder where it is.
+WrOS never moves a chapter or a part over something that's already there. If another computer on a network drive takes the name first, yours stays where it is.
 
 - `K` and `J`, or `Alt-↑` and `Alt-↓`, move the selected scene or folder up and down (*Move up* and *Move down* in `Ctrl-K`). At the ends of a chapter a scene crosses into the next one.
 - If another window is rearranging the same project, let that move finish and try again.

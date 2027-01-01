@@ -2597,14 +2597,7 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
 fn move_up(from: &Path, to: &Path) -> Result<()> {
     let renames = [(from.to_path_buf(), to.to_path_buf())];
     crate::recovery::while_moving(&renames, || {
-        crate::review_notes::MoveGuard::moving(&renames, || {
-            match atomic::publish_new(from, to) {
-                // Some drives can't do that with a folder.
-                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => fs::rename(from, to)?,
-                done => done?,
-            }
-            Ok(())
-        })
+        crate::review_notes::MoveGuard::moving(&renames, || Ok(atomic::move_new(from, to)?))
     })
     .map(|guard| _ = crate::review_notes::MoveGuard::warning(guard))
 }
@@ -2919,7 +2912,7 @@ fn trash_checked(
     let guard = crate::review_notes::MoveGuard::moving(&renames, || {
         check()?;
         // Never over something that took the name meanwhile.
-        Ok(atomic::publish_new(source, &target)?)
+        Ok(atomic::move_new(source, &target)?)
     })
     .with_context(|| format!("moving {} to the trash", path.display()))?;
     crate::recovery::follow_from(root, &renames, &waiting);
@@ -4442,7 +4435,7 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     let rollback = |staged: &[(PathBuf, PathBuf, PathBuf)], landed: usize, err: anyhow::Error| {
         let mut failures = Vec::new();
         let mut back = |was: &Path, to: &Path| {
-            if let Err(e) = atomic::publish_new(was, to) {
+            if let Err(e) = atomic::move_new(was, to) {
                 failures.push(format!(
                     "Could not move {} back to {}: {e}",
                     was.display(),
@@ -4473,7 +4466,7 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
         let name = from.file_name().unwrap_or_default().to_string_lossy();
         let waiting = names::squeezed(&format!("{MOVING}{i}-{pid}~{host}-"), &name, |name| {
             let tmp = from.with_file_name(name);
-            atomic::publish_new(from, &tmp).map(|()| tmp)
+            atomic::move_new(from, &tmp).map(|()| tmp)
         });
         match waiting {
             Ok(tmp) => staged.push((from.clone(), tmp, to.clone())),
@@ -4496,7 +4489,7 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
                 fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
                 made.append(&mut missing);
             }
-            atomic::publish_new(tmp, to).map_err(|e| match e.kind() {
+            atomic::move_new(tmp, to).map_err(|e| match e.kind() {
                 std::io::ErrorKind::AlreadyExists => {
                     let name = to.file_name().unwrap_or_default().to_string_lossy();
                     anyhow!("there's already something called {name} there")
@@ -4618,7 +4611,7 @@ pub(crate) fn restore_stranded_at(root: &Path, now: std::time::SystemTime) -> Ve
             to = tmp.with_file_name(format!("{stem}-{tag}{ext}"));
             n += 1;
         }
-        if atomic::publish_new(&tmp, &to).is_ok() {
+        if atomic::move_new(&tmp, &to).is_ok() {
             out.push(to);
         }
     }

@@ -544,7 +544,7 @@ pub(crate) fn tracked_rename(from: &Path, to: &Path) -> Result<Option<String>> {
             if crate::names::same_file(from, to) {
                 std::fs::rename(from, to)?;
             } else {
-                crate::atomic::publish_new(from, to)?;
+                crate::atomic::move_new(from, to)?;
             }
             Ok(())
         })
