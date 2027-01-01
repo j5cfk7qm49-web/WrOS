@@ -374,9 +374,13 @@ fn clearing_google_drive_waits_for_its_turn() {
     fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
     let dir = tempfile::tempdir().unwrap();
     let script = dir.path().join("wros-sync");
+    let asked = dir.path().join("asked");
     fs::write(
         &script,
-        r#"print('{"ok": true, "data": {"cleared": true}}')"#,
+        format!(
+            "open({:?}, 'a').write('.')\nprint('{{\"ok\": true, \"data\": {{\"cleared\": true}}}}')",
+            asked.to_str().unwrap()
+        ),
     )
     .unwrap();
     let backup = &mut d.app.deck.shell.backup;
@@ -390,8 +394,13 @@ fn clearing_google_drive_waits_for_its_turn() {
     });
     // Long enough for one that doesn't wait to give up.
     std::thread::sleep(Duration::from_millis(300));
+    d.app.tick_forget();
+    assert!(d.app.deck.shell.backup.forget.is_running());
+    assert!(!asked.exists(), "it asked while a sync had its turn");
+    assert!(forget::drive_has_the_past(&root));
     drop(held);
     until(&mut d, "the answer", |_| !forget::drive_has_the_past(&root));
+    assert!(asked.exists());
 }
 
 #[cfg(target_os = "linux")]

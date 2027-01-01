@@ -320,6 +320,7 @@ fn a_sleep_that_failed_is_said_after_the_unlock() {
     let due = now + crate::battery::GRACE;
     assert_eq!(desk.app.power_event(false, low, due), Some(true));
     desk.app.about_to_lock(true, 0);
+    desk.app.msg.clear();
     desk.app.on_unlocked(0);
     assert_eq!(desk.app.msg, failed);
     desk.app.about_to_lock(false, 0);
