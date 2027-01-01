@@ -1187,10 +1187,14 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
         .map(|(c, _)| c)
         .collect();
     let stray = line.goes_on && want.is_empty() && !can_carry_break("", at.scan);
-    let read = Line::read(&simple, kept).cells;
-    if !stray && (same(&read, &want) || woken(&read, &want)) {
+    let read = Line::read(&simple, kept);
+    if !stray && (same(&read.cells, &want) || woken(&read.cells, &want)) {
         let before = &drop[..first.from];
-        let x = before.iter().filter(|dropped| !**dropped).count();
+        let mut x = before.iter().filter(|dropped| !**dropped).count();
+        // A star that stayed can change places with the marks beside it.
+        if read.cells.len() == want.len() && read.slot(x) != gone.start {
+            x = read.place(gone.start);
+        }
         return Changed::at(simple, x, look, kept);
     }
     let chars: Vec<char> = text.chars().collect();
