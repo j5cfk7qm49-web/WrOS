@@ -19,7 +19,15 @@ fn is_directory(path: &Path) -> bool {
 
 /// A book has a manuscript directory; neither directory may be a symlink.
 pub fn is_book(dir: &Path) -> bool {
-    is_directory(dir) && is_directory(&dir.join("manuscript"))
+    is_directory(dir) && is_directory(&dir.join("manuscript")) && !is_copies(dir)
+}
+
+/// A project's plain Typst copies repeat its folders, so there's a manuscript
+/// in them too. WrOS's own file says that the folder is that.
+fn is_copies(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| name == "typst")
+        && dir.join("wros.typ").is_file()
+        && (dir.parent()).is_some_and(|project| is_directory(&project.join("manuscript")))
 }
 
 /// Check the nearest existing path before creating any folders. Resolve
@@ -69,14 +77,19 @@ pub fn check_project_destination(root: &Path) -> anyhow::Result<()> {
 }
 
 /// Deletion has no shelf depth or visibility cutoff. Never descend through
-/// a link and never treat an incomplete scan as permission to delete.
+/// a link and never treat an incomplete scan as permission to delete. What's in
+/// the project's own `.grimoire` is part of it: history and recovery repeat its
+/// folders there.
 pub fn check_for_inner_projects(root: &Path) -> anyhow::Result<()> {
     let mut pending = vec![root.to_owned()];
     while let Some(folder) = pending.pop() {
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
-                if folder != root && entry.file_name() == "manuscript" {
+                if folder == root && entry.file_name() == ".grimoire" {
+                    continue;
+                }
+                if folder != root && entry.file_name() == "manuscript" && !is_copies(&folder) {
                     anyhow::bail!(
                         "Another project is inside this folder at {}",
                         folder.display()
@@ -393,8 +406,18 @@ mod tests {
             .unwrap();
         let name = merge_copy_name("Scene One", "Google Drive", when);
         assert_eq!(name, "Scene One (from Google Drive, 2026-11-17 09-30)");
-        let copy = crate::sync::copy_of(&name, &|s| s == "Scene One", None).unwrap();
+        let dir = scratch("copy-name");
+        for stem in ["Scene One", &name] {
+            fs::write(
+                dir.join(format!("{stem}.md")),
+                "The rain came sideways.
+",
+            )
+            .unwrap();
+        }
+        let copy = crate::sync::copy_of_path(&dir.join(format!("{name}.md"))).unwrap();
         assert_eq!(copy.original, "Scene One");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -444,6 +467,34 @@ mod tests {
             fs::write(root.join(".grimoire/sync.json"), text).unwrap();
             assert_eq!(project_id_of(&root), None, "{text}");
         }
+        fs::remove_dir_all(top).unwrap();
+    }
+
+    /// History, recovery and the plain copies repeat a project's folders. They
+    /// are no project of their own.
+    #[test]
+    fn what_wros_keeps_in_a_project_is_no_project() {
+        let top = scratch("kept-inside");
+        let root = book(&top, "Lamps");
+        for kept in [".grimoire/history", ".grimoire/recovery", "typst"] {
+            fs::create_dir_all(root.join(kept).join("manuscript/01-One")).unwrap();
+        }
+        fs::write(root.join("typst/wros.typ"), "").unwrap();
+        check_for_inner_projects(&root).unwrap();
+        let found = shelf_books(&top, 3, 500);
+        let roots: Vec<&Path> = found.iter().map(|b| b.root.as_path()).collect();
+        assert_eq!(roots, [root.as_path()]);
+
+        // One that the writer put there is.
+        let inner = book(&root, "typst/Mine");
+        assert!(check_for_inner_projects(&root).is_err());
+        assert_eq!(shelf_books(&top, 3, 500).len(), 2);
+        fs::remove_dir_all(inner).unwrap();
+        check_for_inner_projects(&root).unwrap();
+        // So is a folder of that name without WrOS's file in it.
+        fs::remove_file(root.join("typst/wros.typ")).unwrap();
+        assert!(check_for_inner_projects(&root).is_err());
+        assert_eq!(shelf_books(&top, 3, 500).len(), 2);
         fs::remove_dir_all(top).unwrap();
     }
 

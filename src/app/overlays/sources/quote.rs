@@ -2247,16 +2247,16 @@ mod tests {
             )
             .unwrap();
             let (typst, _) = report.mla_document.expect("mla typst output");
-            // In MLA Typst output, block quotes are wrapped in `#pad(left: 0.5in)[...]`.
-            let pad_start = typst
-                .find("#pad(left:0.5in)[")
-                .unwrap_or_else(|| panic!("{name}: missing block quote pad in {typst}"));
-            let after_pad = &typst[pad_start..];
-            let pad_end = after_pad
-                .find("]]\n")
-                .unwrap_or_else(|| panic!("{name}: missing end of block quote in {after_pad}"));
-            let block_quote_typst = &after_pad[..pad_end];
-            let rest_typst = &after_pad[pad_end..];
+            // In MLA Typst output, each line of a block quote is set in by half an inch.
+            let quote_start = typst
+                .find("#par(first-line-indent:(amount:0.5in, all:true), hanging-indent:0.5in)[")
+                .unwrap_or_else(|| panic!("{name}: missing block quote in {typst}"));
+            let from_quote = &typst[quote_start..];
+            let quote_end = from_quote
+                .find("]\n\n")
+                .unwrap_or_else(|| panic!("{name}: missing end of block quote in {from_quote}"));
+            let block_quote_typst = &from_quote[..quote_end];
+            let rest_typst = &from_quote[quote_end..];
             assert!(
                 block_quote_typst.contains("\"Rao\"") && block_quote_typst.contains("\"42\""),
                 "{name}: citation missing from block quote: {block_quote_typst}"

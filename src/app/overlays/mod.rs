@@ -22,14 +22,21 @@ mod details;
 mod find;
 mod footnote_reader;
 mod footnotes;
+pub(crate) mod forget;
 mod help;
 pub(crate) mod import;
+mod insert_picture;
 mod kept;
+mod kit;
 mod line;
 mod looks;
 mod marks;
 mod menu;
 mod naming;
+mod new_book;
+pub(crate) mod new_format;
+mod pages;
+mod paper;
 mod player;
 mod progress;
 mod readers;
@@ -37,14 +44,17 @@ mod reading;
 mod recover;
 mod session_list;
 mod shelf;
+mod source_view;
 mod sources;
 mod spelling;
 mod versions;
+mod welcome;
 mod widgets;
 
 pub use bar::BarHit;
 #[cfg(test)]
 pub(crate) use bar::BarRow;
+pub(crate) use bar::bar_band;
 pub use details::Field as DetailField;
 pub use footnote_reader::Reader as FootnoteReader;
 pub use footnotes::FootnoteRow;
@@ -52,18 +62,20 @@ pub use footnotes::FootnoteRow;
 pub(crate) use help::lay_out as help_lay_out;
 #[cfg(test)]
 pub(crate) use menu::about_row;
+pub(in crate::app) use readers::HowMuch;
+pub(in crate::app) use source_view::Source;
 pub use sources::SourceDialog;
 pub(super) use sources::catalogue_row;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) use sources::quote::AFTER_QUOTE_SOURCE_SAVE;
 
-impl App {
-    /// Whether the box that's up has somewhere for typed words to go. A
+impl Overlay {
+    /// Whether this box has somewhere for typed words to go. A
     /// paste only ever goes into one of those: pasted over a list, every
     /// letter would run as a key ("Tuesday" on the corkboard sends a scene
     /// to the Trash and answers yes).
-    pub fn overlay_takes_text(&self) -> bool {
-        match &self.overlay {
+    pub(super) fn takes_text(&self) -> bool {
+        match self {
             Overlay::NewBook { .. }
             | Overlay::ExportWrosLibrary { .. }
             | Overlay::CopyPath { .. }
@@ -73,21 +85,19 @@ impl App {
             | Overlay::Sprint { .. }
             | Overlay::Palette { .. }
             | Overlay::Find { .. }
+            | Overlay::InsertPicture { .. }
             | Overlay::Author { .. }
+            | Overlay::Ebook { .. }
             | Overlay::DeleteBook { .. }
+            | Overlay::Forget(forget::Forget::Ask { .. })
             | Overlay::PinCategory { .. }
             | Overlay::ProductivityInput { .. }
             | Overlay::Deck(crate::app::wros::Page::KeyboardTest { .. }) => true,
-            Overlay::Details { fields, sel, .. } => fields.get(*sel).is_some_and(|field| {
-                matches!(
-                    field,
-                    details::Field::Pov
-                        | details::Field::Synopsis
-                        | details::Field::Target
-                        | details::Field::Aliases
-                )
-            }),
-            Overlay::Goals { sel, .. } => *sel < 2,
+            Overlay::Details { fields, sel, .. } => fields.get(*sel).is_some_and(details::typed_in),
+            Overlay::Goals { sel, .. } => *sel != progress::START_FROM,
+            Overlay::Look { sel, .. } => *sel == pages::KEYWORD,
+            Overlay::Paperback { sel, .. } => pages::typed_on_paper(*sel),
+            Overlay::PaperDetails { field, .. } => paper::typed_in(*field),
             Overlay::Custom { field, .. } => *field < crate::theme::ROLES.len(),
             Overlay::FindBook { confirm, .. } => !confirm,
             Overlay::Help { reading, .. } => !reading,
@@ -96,9 +106,30 @@ impl App {
             _ => false,
         }
     }
+}
 
+impl App {
+    /// Whether the box that's up lies over the whole desk. What the corkboard
+    /// asks (a name, a yes) does too, as the board did.
+    pub(crate) fn box_over_the_desk(&self) -> bool {
+        self.overlay.over_the_desk() || (self.cork_back.is_some() && self.overlay != Overlay::None)
+    }
+
+    pub fn overlay_takes_text(&self) -> bool {
+        self.overlay.takes_text()
+    }
+
+    /// Paste into the box that's up. Its rows are one line each, so a line
+    /// break in the middle becomes a space, and so does a tab: words that
+    /// were apart stay apart.
     pub(crate) fn paste_overlay(&mut self, text: &str) {
-        for c in text.chars().map(|c| if c == '\t' { ' ' } else { c }) {
+        // Whichever row is picked, what's pasted is the project's name.
+        if let Overlay::NewBook { sel, .. } = &mut self.overlay {
+            *sel = 0;
+        }
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        for c in text.trim_end_matches('\n').chars() {
+            let c = if matches!(c, '\n' | '\t') { ' ' } else { c };
             if !self.overlay_takes_text() {
                 break;
             }
@@ -116,6 +147,7 @@ impl App {
         // A different box starts with its caret at the end of its words.
         if std::mem::discriminant(&self.overlay) != was {
             self.caret = None;
+            self.box_hits.get_mut().clear();
         }
         if shell_panel {
             self.return_to_settings();
@@ -131,10 +163,11 @@ impl App {
                 Overlay::Create { .. }
                     | Overlay::Rename { .. }
                     | Overlay::Confirm { .. }
+                    | Overlay::Details { .. }
                     | Overlay::Help { .. }
             )
         {
-            self.back_to_cork(None);
+            self.back_to_cork();
         }
     }
 
@@ -144,6 +177,7 @@ impl App {
             Overlay::Widget { kind, sel } => self.on_widget_key(kind, sel, key),
             Overlay::ProjectSources(_) => self.on_project_sources_key(key),
             Overlay::PaperDetails { .. } => self.on_paper_details_key(key),
+            Overlay::Source => self.on_source_plain_key(key),
             Overlay::Deck(_) => self.on_deck_key(key),
             Overlay::Spark { .. } => self.on_spark_key(key),
             Overlay::Checks { .. } => self.on_checks_key(key),
@@ -171,7 +205,10 @@ impl App {
             Overlay::SessionDiff { .. } => self.on_session_diff_key(key),
             Overlay::Export { .. } => self.on_export_key(key),
             Overlay::Look { .. } => self.on_look_key(key),
+            Overlay::Paperback { .. } => self.on_paperback_key(key),
+            Overlay::Ebook { .. } => self.on_ebook_key(key),
             Overlay::Author { .. } => self.on_author_key(key),
+            Overlay::InsertPicture { .. } => self.on_insert_picture_key(key),
             Overlay::Spelling { .. } => self.on_spelling_key(key),
             Overlay::Names { .. } => self.on_names_key(key),
             Overlay::Recover { .. } => self.on_recover_key(key),
@@ -187,6 +224,8 @@ impl App {
             Overlay::Voices { .. } => self.on_voices_key(key),
             Overlay::Taught { .. } => self.on_taught_key(key),
             Overlay::Kept { .. } => self.on_kept_key(key),
+            Overlay::NewFormat(_) => self.on_new_format_key(key),
+            Overlay::Forget(_) => self.on_forget_key(key),
             Overlay::ExportCommonplace { .. } => self.on_export_commonplace_key(key),
             Overlay::ExportWrosLibrary { .. } => self.on_export_wros_library_key(key),
             Overlay::CopyPath { .. } => self.on_copy_path_key(key),
@@ -207,6 +246,7 @@ impl App {
             Overlay::Merge { .. } => self.on_merge_key(key),
             Overlay::Help { .. } => self.on_help_key(key),
             Overlay::About => self.on_about_key(key),
+            Overlay::Welcome { .. } => self.on_welcome_key(key),
             Overlay::Donate => self.on_donate_key(key),
         }
     }
@@ -280,8 +320,76 @@ pub(crate) fn list_nav(key: Key, sel: &mut usize, len: usize, nav: Nav) -> bool 
     true
 }
 
+impl Overlay {
+    /// Does it belong to the whole desk? Then it opens over all of it, and not
+    /// inside the view with the keyboard, which may be narrow.
+    fn over_the_desk(&self) -> bool {
+        // A quote is taken from the page behind it, so that box stays with the page.
+        matches!(self, Self::ProjectSources(dialog) if !dialog.is_quote())
+            || matches!(
+                self,
+                Self::Bar { open: true, .. }
+                    | Self::Widget { .. }
+                    | Self::Palette { .. }
+                    | Self::Player { .. }
+                    | Self::Cork { .. }
+                    | Self::Progress
+                    | Self::Goals { .. }
+                    | Self::Details { .. }
+                    | Self::SessionsOff
+                    | Self::Sessions { .. }
+                    | Self::SessionDiff { .. }
+                    | Self::Export { .. }
+                    | Self::NewBook { .. }
+                    | Self::Welcome { .. }
+                    | Self::Look { .. }
+                    | Self::Paperback { .. }
+                    | Self::Ebook { .. }
+                    | Self::Author { .. }
+                    | Self::InsertPicture { .. }
+                    | Self::PaperDetails { .. }
+            )
+    }
+
+    /// The row that's picked in the box that's up, for a click on another.
+    pub(super) fn row_mut(&mut self) -> Option<&mut usize> {
+        match self {
+            // The scenes of one session lie over the list of sessions.
+            Self::Sessions {
+                changes: Some((_, _, sel)),
+                ..
+            } => Some(sel),
+            Self::Welcome { sel }
+            | Self::Cork { sel, .. }
+            | Self::Goals { sel, .. }
+            | Self::Details { sel, .. }
+            | Self::Export { sel, .. }
+            | Self::NewBook { sel, .. }
+            | Self::Look { sel, .. }
+            | Self::Paperback { sel, .. }
+            | Self::Ebook { sel, .. }
+            | Self::Author { sel, .. }
+            | Self::InsertPicture { sel, .. }
+            | Self::PaperDetails { field: sel, .. }
+            | Self::Sessions { sel, .. } => Some(sel),
+            _ => None,
+        }
+    }
+
+    /// One that a click anywhere else closes.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn is_menu(&self) -> bool {
+        matches!(self, Self::Bar { .. } | Self::Widget { .. })
+    }
+}
+
 /// Draw whichever overlay is up, over the desk.
 pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
+    // A view that is a box draws itself this way too, and leaves the clicks of
+    // the box over it alone.
+    if app.overlay != Overlay::None && !app.draws_a_view() {
+        app.box_hits.borrow_mut().clear();
+    }
     match &app.overlay {
         Overlay::None => {}
         Overlay::Widget { kind, sel } => widgets::draw(f, app, area, info, *kind, *sel, t),
@@ -302,6 +410,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Marks { query, sel, rows } => marks::draw_marks(f, area, query, *sel, rows, t),
         Overlay::Footnotes { .. } => footnotes::draw_footnotes(f, app, area, t),
         Overlay::FootnoteReader(_) => footnote_reader::draw(f, app, area, t),
+        Overlay::Source => source_view::draw(f, app, area, t),
         Overlay::Sprint {
             words,
             minutes,
@@ -315,31 +424,20 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Sessions { .. } => session_list::draw_sessions(f, app, area, t),
         Overlay::SessionDiff { .. } => session_list::draw_session_diff(f, app, area, t),
         Overlay::Export { .. } => readers::draw_export(f, app, area, t),
-        Overlay::Look { .. } => readers::draw_look(f, app, area, t),
-        Overlay::Author { .. } => readers::draw_author(f, app, area, t),
+        Overlay::Look { .. } => pages::draw_look(f, app, area, t),
+        Overlay::Paperback { .. } => pages::draw_paperback(f, app, area, t),
+        Overlay::Ebook { .. } => pages::draw_ebook(f, app, area, t),
+        Overlay::Author { .. } => pages::draw_author(f, app, area, t),
+        Overlay::InsertPicture { .. } => insert_picture::draw(f, app, area, t),
         Overlay::Spelling { .. } => spelling::draw_spelling(f, app, area, t),
-        Overlay::Cork {
-            scope,
-            sel,
-            pov,
-            typing,
-        } => cards::draw_cork(
-            f,
-            app,
-            area,
-            t,
-            scope,
-            *sel,
-            pov.as_deref(),
-            typing.as_ref(),
-        ),
+        Overlay::Cork { .. } => cards::draw_cork(f, app, area, t),
         Overlay::Names { .. } => spelling::draw_names(f, app, area, t),
         Overlay::Recover { .. } => recover::draw_recover(f, app, area, t),
         Overlay::History { .. } => versions::draw_history(f, app, area, t),
         Overlay::Bar { .. } => bar::draw_dropdowns(f, app, area, t),
-        Overlay::NewBook { .. } => shelf::draw_new_book(f, app, area, t),
+        Overlay::NewBook { .. } => new_book::draw_new_book(f, app, area, t),
         Overlay::ProjectSources(dialog) => sources::draw(f, dialog, area, t),
-        Overlay::PaperDetails { .. } => readers::draw_paper_details(f, app, area, t),
+        Overlay::PaperDetails { .. } => paper::draw_paper_details(f, app, area, t),
         Overlay::Books { .. } => shelf::draw_books(f, app, area, t),
         Overlay::Import(_) => import::draw(f, app, area, t),
         Overlay::DeleteBook { .. } => shelf::draw_delete_book(f, app, area, t),
@@ -350,6 +448,8 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Voices { .. } => reading::draw_voices(f, app, area, t),
         Overlay::Taught { .. } => spelling::draw_taught(f, app, area, t),
         Overlay::Kept { .. } => kept::draw_kept(f, app, area, t),
+        Overlay::NewFormat(_) => new_format::draw_new_format(f, app, area, t),
+        Overlay::Forget(_) => forget::draw_forget(f, app, area, t),
         Overlay::ExportCommonplace { .. } => draw_export_commonplace(f, app, area, t),
         Overlay::ExportWrosLibrary { .. } => {
             crate::app::outline::draw_export_wros_library(f, app, area, t)
@@ -367,6 +467,7 @@ pub fn draw(f: &mut Frame, app: &App, area: Rect, info: Rect, t: &Theme) {
         Overlay::Custom { .. } => looks::draw_custom(f, app, area, t),
         Overlay::Help { .. } => help::draw_help(f, app, area, t),
         Overlay::About => about::draw_about(f, app, area, t),
+        Overlay::Welcome { sel } => welcome::draw_welcome(f, app, *sel, area, t),
         Overlay::Donate => about::draw_donate(f, app, area, t),
     }
 }

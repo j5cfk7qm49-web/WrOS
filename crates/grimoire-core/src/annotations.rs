@@ -229,7 +229,7 @@ mod tests {
     fn guarded_annotation_update_round_trips_and_refuses_duplicate_ids_or_overflow() {
         let root =
             std::env::temp_dir().join(format!("wros-annotations-roundtrip-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
         let mut saved = AnnotationStore::load(&root).unwrap();
         let id = saved
             .update(|s| s.add(1, "Scene", "λ words", 0, "review"))

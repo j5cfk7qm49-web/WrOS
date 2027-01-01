@@ -1,0 +1,1256 @@
+{
+  "made_with": {
+    "loro": "1.20.0"
+  },
+  "project": "9rxy5a3hc5",
+  "past": {
+    "12622280181212536806": 1025,
+    "1542229940020411256": 7,
+    "17521048004526980755": 511,
+    "18147242466960964260": 15,
+    "8568289853425036588": 7
+  },
+  "saved": {
+    "texts": {
+      "4ybszsprjw": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/02-Storm",
+        "gone": false,
+        "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine, and then once more earlya.\n",
+        "ids": [
+          "bvg6pf2ttk",
+          "k35j2q478h",
+          "w66idpp67i",
+          "7qwmjrp6a3"
+        ]
+      },
+      "5et53cwhjs": {
+        "kind": "Page",
+        "place": "characters/Wren.md",
+        "gone": false,
+        "typst": "\n\nKeeper, and the last, of the lamp.\n",
+        "ids": [
+          "kg6w2ewdpg"
+        ]
+      },
+      "ae73c57kpb": {
+        "kind": "Chapter",
+        "place": "manuscript/02-Inland/01-Road",
+        "gone": false,
+        "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\nearly🧂盐路很长。她走了一夜。\n\n\n#scene(\"84797h3drw\")\n\nearly: the last thing written before the update.\n",
+        "ids": [
+          "tdzh9ntdds",
+          "6f6d7awndv",
+          "543fupst3t",
+          "qqn7jd7ifz",
+          "cngbnpbvwg"
+        ]
+      },
+      "ip8wyx47pm": {
+        "kind": "Page",
+        "place": "notes/ideas/Later.md",
+        "gone": true,
+        "typst": "",
+        "ids": []
+      },
+      "yccdxaespu": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/01-Harbour",
+        "gone": false,
+        "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+        "ids": [
+          "h9jxisn7te",
+          "zgasbydjxv",
+          "ux9yxds4x6",
+          "cngyircegu",
+          "gw5jnixsaz",
+          "duhshndbre",
+          "b48vmknh5d",
+          "uy2p369bjv",
+          "u7ujwg9fb3",
+          "mf2dts4nme",
+          "jahtshym9v",
+          "xjybh9nm7m",
+          "2ycjvaex3h"
+        ]
+      }
+    },
+    "scenes": {
+      "5et53cwhjs": {
+        "file": "Wren.md",
+        "front": "---\nage: 34\n---\n\n",
+        "crlf": false
+      },
+      "7367xzxt45": {
+        "file": "01-Night.md",
+        "front": null,
+        "crlf": true
+      },
+      "77d555arm6": {
+        "file": "02-Tide.md",
+        "front": null,
+        "crlf": false
+      },
+      "7j9mrsqvbd": {
+        "file": "01-Wren.md",
+        "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+        "crlf": false
+      },
+      "84797h3drw": {
+        "file": "02-Last-early.md",
+        "front": null,
+        "crlf": false
+      },
+      "chruvmerbv": {
+        "file": "02-Boat.md",
+        "front": null,
+        "crlf": false
+      },
+      "ip8wyx47pm": {
+        "file": "Later.md",
+        "front": null,
+        "crlf": false
+      },
+      "ndi89an75k": {
+        "file": "01-Salt.md",
+        "front": null,
+        "crlf": false
+      },
+      "vv9djtvcux": {
+        "file": "03-Letter.md",
+        "front": null,
+        "crlf": false
+      }
+    },
+    "files": {
+      ".grimoire/days.txt": "2026-12-24 20 20\n",
+      "project.toml": "title = \"The Salt Road earlya\"\n\nauthor = \"Ada Fenwick\"\n"
+    }
+  },
+  "before_last": {
+    "texts": {
+      "4ybszsprjw": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/02-Storm",
+        "gone": false,
+        "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine, and then once more earlya.\n",
+        "ids": [
+          "bvg6pf2ttk",
+          "k35j2q478h",
+          "w66idpp67i",
+          "7qwmjrp6a3"
+        ]
+      },
+      "5et53cwhjs": {
+        "kind": "Page",
+        "place": "characters/Wren.md",
+        "gone": false,
+        "typst": "\n\nKeeper, and the last, of the lamp.\n",
+        "ids": [
+          "kg6w2ewdpg"
+        ]
+      },
+      "ae73c57kpb": {
+        "kind": "Chapter",
+        "place": "manuscript/02-Inland/01-Road",
+        "gone": false,
+        "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\nearly🧂盐路很长。她走了一夜。\n",
+        "ids": [
+          "tdzh9ntdds",
+          "6f6d7awndv",
+          "543fupst3t"
+        ]
+      },
+      "ip8wyx47pm": {
+        "kind": "Page",
+        "place": "notes/ideas/Later.md",
+        "gone": true,
+        "typst": "",
+        "ids": []
+      },
+      "yccdxaespu": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/01-Harbour",
+        "gone": false,
+        "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+        "ids": [
+          "h9jxisn7te",
+          "zgasbydjxv",
+          "ux9yxds4x6",
+          "cngyircegu",
+          "gw5jnixsaz",
+          "duhshndbre",
+          "b48vmknh5d",
+          "uy2p369bjv",
+          "u7ujwg9fb3",
+          "mf2dts4nme",
+          "jahtshym9v",
+          "xjybh9nm7m",
+          "2ycjvaex3h"
+        ]
+      }
+    },
+    "scenes": {
+      "5et53cwhjs": {
+        "file": "Wren.md",
+        "front": "---\nage: 34\n---\n\n",
+        "crlf": false
+      },
+      "7367xzxt45": {
+        "file": "01-Night.md",
+        "front": null,
+        "crlf": true
+      },
+      "77d555arm6": {
+        "file": "02-Tide.md",
+        "front": null,
+        "crlf": false
+      },
+      "7j9mrsqvbd": {
+        "file": "01-Wren.md",
+        "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+        "crlf": false
+      },
+      "chruvmerbv": {
+        "file": "02-Boat.md",
+        "front": null,
+        "crlf": false
+      },
+      "ip8wyx47pm": {
+        "file": "Later.md",
+        "front": null,
+        "crlf": false
+      },
+      "ndi89an75k": {
+        "file": "01-Salt.md",
+        "front": null,
+        "crlf": false
+      },
+      "vv9djtvcux": {
+        "file": "03-Letter.md",
+        "front": null,
+        "crlf": false
+      }
+    },
+    "files": {
+      ".grimoire/days.txt": "2026-12-24 20 20\n",
+      "project.toml": "title = \"The Salt Road earlya\"\n\nauthor = \"Ada Fenwick\"\n"
+    }
+  },
+  "last_words": "early: the last thing written before the update.",
+  "drive": {
+    "forgotten.wros": {
+      "texts": {
+        "4ybszsprjw": {
+          "kind": "Chapter",
+          "place": "manuscript/01-Part/02-Storm",
+          "gone": false,
+          "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine, and then once more.\n",
+          "ids": [
+            "bvg6pf2ttk",
+            "k35j2q478h",
+            "w66idpp67i",
+            "7qwmjrp6a3"
+          ]
+        },
+        "5et53cwhjs": {
+          "kind": "Page",
+          "place": "characters/Wren.md",
+          "gone": false,
+          "typst": "\n\nKeeper, and the last, of the lamp.\n",
+          "ids": [
+            "kg6w2ewdpg"
+          ]
+        },
+        "ae73c57kpb": {
+          "kind": "Chapter",
+          "place": "manuscript/02-Inland/01-Road",
+          "gone": false,
+          "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\n盐路很长。她走了一夜。\n",
+          "ids": [
+            "tdzh9ntdds",
+            "6f6d7awndv",
+            "543fupst3t"
+          ]
+        },
+        "ip8wyx47pm": {
+          "kind": "Page",
+          "place": "notes/ideas/Later.md",
+          "gone": true,
+          "typst": "",
+          "ids": []
+        },
+        "yccdxaespu": {
+          "kind": "Chapter",
+          "place": "manuscript/01-Part/01-Harbour",
+          "gone": false,
+          "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+          "ids": [
+            "h9jxisn7te",
+            "zgasbydjxv",
+            "ux9yxds4x6",
+            "cngyircegu",
+            "gw5jnixsaz",
+            "duhshndbre",
+            "b48vmknh5d",
+            "uy2p369bjv",
+            "u7ujwg9fb3",
+            "mf2dts4nme",
+            "jahtshym9v",
+            "xjybh9nm7m",
+            "2ycjvaex3h"
+          ]
+        }
+      },
+      "scenes": {
+        "5et53cwhjs": {
+          "file": "Wren.md",
+          "front": "---\nage: 34\n---\n\n",
+          "crlf": false
+        },
+        "7367xzxt45": {
+          "file": "01-Night.md",
+          "front": null,
+          "crlf": true
+        },
+        "77d555arm6": {
+          "file": "02-Tide.md",
+          "front": null,
+          "crlf": false
+        },
+        "7j9mrsqvbd": {
+          "file": "01-Wren.md",
+          "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+          "crlf": false
+        },
+        "ndi89an75k": {
+          "file": "01-Salt.md",
+          "front": null,
+          "crlf": false
+        },
+        "vv9djtvcux": {
+          "file": "03-Letter.md",
+          "front": null,
+          "crlf": false
+        }
+      },
+      "files": {
+        ".grimoire/days.txt": "2026-12-24 20 20\n",
+        "project.toml": "title = \"The Salt Road\"\n\nauthor = \"Ada Fenwick\"\n"
+      }
+    },
+    "other-asks.wros": {
+      "texts": {
+        "4ybszsprjw": {
+          "kind": "Chapter",
+          "place": "manuscript/01-Part/02-Storm",
+          "gone": false,
+          "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine earlyb, and then once more.\n",
+          "ids": [
+            "bvg6pf2ttk",
+            "k35j2q478h",
+            "w66idpp67i",
+            "7qwmjrp6a3"
+          ]
+        },
+        "5et53cwhjs": {
+          "kind": "Page",
+          "place": "characters/Wren.md",
+          "gone": false,
+          "typst": "\n\nKeeper, and the last, of the lamp earlyb.\n",
+          "ids": [
+            "kg6w2ewdpg"
+          ]
+        },
+        "ae73c57kpb": {
+          "kind": "Chapter",
+          "place": "manuscript/02-Inland/01-Road",
+          "gone": false,
+          "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\n盐路很长。她走了一夜。\n",
+          "ids": [
+            "tdzh9ntdds",
+            "6f6d7awndv",
+            "543fupst3t"
+          ]
+        },
+        "ip8wyx47pm": {
+          "kind": "Page",
+          "place": "notes/ideas/Later.md",
+          "gone": true,
+          "typst": "",
+          "ids": []
+        },
+        "yccdxaespu": {
+          "kind": "Chapter",
+          "place": "manuscript/01-Part/01-Harbour",
+          "gone": false,
+          "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+          "ids": [
+            "h9jxisn7te",
+            "zgasbydjxv",
+            "ux9yxds4x6",
+            "cngyircegu",
+            "gw5jnixsaz",
+            "duhshndbre",
+            "b48vmknh5d",
+            "uy2p369bjv",
+            "u7ujwg9fb3",
+            "mf2dts4nme",
+            "jahtshym9v",
+            "xjybh9nm7m",
+            "2ycjvaex3h"
+          ]
+        }
+      },
+      "scenes": {
+        "5et53cwhjs": {
+          "file": "Wren.md",
+          "front": "---\nage: 34\n---\n\n",
+          "crlf": false
+        },
+        "7367xzxt45": {
+          "file": "01-Night.md",
+          "front": null,
+          "crlf": true
+        },
+        "77d555arm6": {
+          "file": "02-Tide.md",
+          "front": null,
+          "crlf": false
+        },
+        "7j9mrsqvbd": {
+          "file": "01-Wren.md",
+          "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+          "crlf": false
+        },
+        "chruvmerbv": {
+          "file": "02-Boat.md",
+          "front": null,
+          "crlf": false
+        },
+        "ip8wyx47pm": {
+          "file": "Later.md",
+          "front": null,
+          "crlf": false
+        },
+        "ndi89an75k": {
+          "file": "01-Salt.md",
+          "front": null,
+          "crlf": false
+        },
+        "vv9djtvcux": {
+          "file": "03-Letter.md",
+          "front": null,
+          "crlf": false
+        }
+      },
+      "files": {
+        ".grimoire/days.txt": "2026-12-24 20 20\n",
+        "project.toml": "title = \"The Salt Road\"\n\nauthor = \"Ada Fenwick earlyb\"\n"
+      }
+    },
+    "other-fits.wros": {
+      "texts": {
+        "4ybszsprjw": {
+          "kind": "Chapter",
+          "place": "manuscript/01-Part/02-Storm",
+          "gone": false,
+          "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine, and then once more.\n",
+          "ids": [
+            "bvg6pf2ttk",
+            "k35j2q478h",
+            "w66idpp67i",
+            "7qwmjrp6a3"
+          ]
+        },
+        "5et53cwhjs": {
+          "kind": "Page",
+          "place": "characters/Wren.md",
+          "gone": false,
+          "typst": "\n\nKeeper, and the last, of the lamp earlyb.\n",
+          "ids": [
+            "kg6w2ewdpg"
+          ]
+        },
+        "ae73c57kpb": {
+          "kind": "Chapter",
+          "place": "manuscript/02-Inland/01-Road",
+          "gone": false,
+          "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\n盐路很长。她走了一夜。\n",
+          "ids": [
+            "tdzh9ntdds",
+            "6f6d7awndv",
+            "543fupst3t"
+          ]
+        },
+        "ip8wyx47pm": {
+          "kind": "Page",
+          "place": "notes/ideas/Later.md",
+          "gone": true,
+          "typst": "",
+          "ids": []
+        },
+        "yccdxaespu": {
+          "kind": "Chapter",
+          "place": "manuscript/01-Part/01-Harbour",
+          "gone": false,
+          "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+          "ids": [
+            "h9jxisn7te",
+            "zgasbydjxv",
+            "ux9yxds4x6",
+            "cngyircegu",
+            "gw5jnixsaz",
+            "duhshndbre",
+            "b48vmknh5d",
+            "uy2p369bjv",
+            "u7ujwg9fb3",
+            "mf2dts4nme",
+            "jahtshym9v",
+            "xjybh9nm7m",
+            "2ycjvaex3h"
+          ]
+        }
+      },
+      "scenes": {
+        "5et53cwhjs": {
+          "file": "Wren.md",
+          "front": "---\nage: 34\n---\n\n",
+          "crlf": false
+        },
+        "7367xzxt45": {
+          "file": "01-Night.md",
+          "front": null,
+          "crlf": true
+        },
+        "77d555arm6": {
+          "file": "02-Tide.md",
+          "front": null,
+          "crlf": false
+        },
+        "7j9mrsqvbd": {
+          "file": "01-Wren.md",
+          "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+          "crlf": false
+        },
+        "chruvmerbv": {
+          "file": "02-Boat.md",
+          "front": null,
+          "crlf": false
+        },
+        "ip8wyx47pm": {
+          "file": "Later.md",
+          "front": null,
+          "crlf": false
+        },
+        "ndi89an75k": {
+          "file": "01-Salt.md",
+          "front": null,
+          "crlf": false
+        },
+        "vv9djtvcux": {
+          "file": "03-Letter.md",
+          "front": null,
+          "crlf": false
+        }
+      },
+      "files": {
+        ".grimoire/days.txt": "2026-12-24 20 20\n",
+        "project.toml": "title = \"The Salt Road\"\n\nauthor = \"Ada Fenwick earlyb\"\n"
+      }
+    },
+    "shortened.wros": {
+      "texts": {
+        "4ybszsprjw": {
+          "kind": "Chapter",
+          "place": "manuscript/01-Part/02-Storm",
+          "gone": false,
+          "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine, and then once more.\n",
+          "ids": [
+            "bvg6pf2ttk",
+            "k35j2q478h",
+            "w66idpp67i",
+            "7qwmjrp6a3"
+          ]
+        },
+        "5et53cwhjs": {
+          "kind": "Page",
+          "place": "characters/Wren.md",
+          "gone": false,
+          "typst": "\n\nKeeper, and the last, of the lamp.\n",
+          "ids": [
+            "kg6w2ewdpg"
+          ]
+        },
+        "ae73c57kpb": {
+          "kind": "Chapter",
+          "place": "manuscript/02-Inland/01-Road",
+          "gone": false,
+          "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\n盐路很长。她走了一夜。\n",
+          "ids": [
+            "tdzh9ntdds",
+            "6f6d7awndv",
+            "543fupst3t"
+          ]
+        },
+        "ip8wyx47pm": {
+          "kind": "Page",
+          "place": "notes/ideas/Later.md",
+          "gone": true,
+          "typst": "",
+          "ids": []
+        },
+        "yccdxaespu": {
+          "kind": "Chapter",
+          "place": "manuscript/01-Part/01-Harbour",
+          "gone": false,
+          "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+          "ids": [
+            "h9jxisn7te",
+            "zgasbydjxv",
+            "ux9yxds4x6",
+            "cngyircegu",
+            "gw5jnixsaz",
+            "duhshndbre",
+            "b48vmknh5d",
+            "uy2p369bjv",
+            "u7ujwg9fb3",
+            "mf2dts4nme",
+            "jahtshym9v",
+            "xjybh9nm7m",
+            "2ycjvaex3h"
+          ]
+        }
+      },
+      "scenes": {
+        "5et53cwhjs": {
+          "file": "Wren.md",
+          "front": "---\nage: 34\n---\n\n",
+          "crlf": false
+        },
+        "7367xzxt45": {
+          "file": "01-Night.md",
+          "front": null,
+          "crlf": true
+        },
+        "77d555arm6": {
+          "file": "02-Tide.md",
+          "front": null,
+          "crlf": false
+        },
+        "7j9mrsqvbd": {
+          "file": "01-Wren.md",
+          "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+          "crlf": false
+        },
+        "chruvmerbv": {
+          "file": "02-Boat.md",
+          "front": null,
+          "crlf": false
+        },
+        "ip8wyx47pm": {
+          "file": "Later.md",
+          "front": null,
+          "crlf": false
+        },
+        "ndi89an75k": {
+          "file": "01-Salt.md",
+          "front": null,
+          "crlf": false
+        },
+        "vv9djtvcux": {
+          "file": "03-Letter.md",
+          "front": null,
+          "crlf": false
+        }
+      },
+      "files": {
+        ".grimoire/days.txt": "2026-12-24 20 20\n",
+        "project.toml": "title = \"The Salt Road\"\n\nauthor = \"Ada Fenwick\"\n"
+      }
+    }
+  },
+  "fits_base": {
+    "texts": {
+      "4ybszsprjw": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/02-Storm",
+        "gone": false,
+        "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine, and then once more.\n",
+        "ids": [
+          "bvg6pf2ttk",
+          "k35j2q478h",
+          "w66idpp67i",
+          "7qwmjrp6a3"
+        ]
+      },
+      "5et53cwhjs": {
+        "kind": "Page",
+        "place": "characters/Wren.md",
+        "gone": false,
+        "typst": "\n\nKeeper, and the last, of the lamp.\n",
+        "ids": [
+          "kg6w2ewdpg"
+        ]
+      },
+      "ae73c57kpb": {
+        "kind": "Chapter",
+        "place": "manuscript/02-Inland/01-Road",
+        "gone": false,
+        "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\n盐路很长。她走了一夜。\n",
+        "ids": [
+          "tdzh9ntdds",
+          "6f6d7awndv",
+          "543fupst3t"
+        ]
+      },
+      "ip8wyx47pm": {
+        "kind": "Page",
+        "place": "notes/ideas/Later.md",
+        "gone": true,
+        "typst": "",
+        "ids": []
+      },
+      "yccdxaespu": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/01-Harbour",
+        "gone": false,
+        "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+        "ids": [
+          "h9jxisn7te",
+          "zgasbydjxv",
+          "ux9yxds4x6",
+          "cngyircegu",
+          "gw5jnixsaz",
+          "duhshndbre",
+          "b48vmknh5d",
+          "uy2p369bjv",
+          "u7ujwg9fb3",
+          "mf2dts4nme",
+          "jahtshym9v",
+          "xjybh9nm7m",
+          "2ycjvaex3h"
+        ]
+      }
+    },
+    "scenes": {
+      "5et53cwhjs": {
+        "file": "Wren.md",
+        "front": "---\nage: 34\n---\n\n",
+        "crlf": false
+      },
+      "7367xzxt45": {
+        "file": "01-Night.md",
+        "front": null,
+        "crlf": true
+      },
+      "77d555arm6": {
+        "file": "02-Tide.md",
+        "front": null,
+        "crlf": false
+      },
+      "7j9mrsqvbd": {
+        "file": "01-Wren.md",
+        "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+        "crlf": false
+      },
+      "chruvmerbv": {
+        "file": "02-Boat.md",
+        "front": null,
+        "crlf": false
+      },
+      "ip8wyx47pm": {
+        "file": "Later.md",
+        "front": null,
+        "crlf": false
+      },
+      "ndi89an75k": {
+        "file": "01-Salt.md",
+        "front": null,
+        "crlf": false
+      },
+      "vv9djtvcux": {
+        "file": "03-Letter.md",
+        "front": null,
+        "crlf": false
+      }
+    },
+    "files": {
+      ".grimoire/days.txt": "2026-12-24 20 20\n",
+      "project.toml": "title = \"The Salt Road\"\n\nauthor = \"Ada Fenwick\"\n"
+    }
+  },
+  "fits": {
+    "texts": {
+      "4ybszsprjw": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/02-Storm",
+        "gone": false,
+        "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine, and then once more earlya.\n",
+        "ids": [
+          "bvg6pf2ttk",
+          "k35j2q478h",
+          "w66idpp67i",
+          "7qwmjrp6a3"
+        ]
+      },
+      "5et53cwhjs": {
+        "kind": "Page",
+        "place": "characters/Wren.md",
+        "gone": false,
+        "typst": "\n\nKeeper, and the last, of the lamp earlyb.\n",
+        "ids": [
+          "kg6w2ewdpg"
+        ]
+      },
+      "ae73c57kpb": {
+        "kind": "Chapter",
+        "place": "manuscript/02-Inland/01-Road",
+        "gone": false,
+        "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\nearly🧂盐路很长。她走了一夜。\n\n\n#scene(\"84797h3drw\")\n\nearly: the last thing written before the update.\n",
+        "ids": [
+          "tdzh9ntdds",
+          "6f6d7awndv",
+          "543fupst3t",
+          "qqn7jd7ifz",
+          "cngbnpbvwg"
+        ]
+      },
+      "ip8wyx47pm": {
+        "kind": "Page",
+        "place": "notes/ideas/Later.md",
+        "gone": true,
+        "typst": "",
+        "ids": []
+      },
+      "yccdxaespu": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/01-Harbour",
+        "gone": false,
+        "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+        "ids": [
+          "h9jxisn7te",
+          "zgasbydjxv",
+          "ux9yxds4x6",
+          "cngyircegu",
+          "gw5jnixsaz",
+          "duhshndbre",
+          "b48vmknh5d",
+          "uy2p369bjv",
+          "u7ujwg9fb3",
+          "mf2dts4nme",
+          "jahtshym9v",
+          "xjybh9nm7m",
+          "2ycjvaex3h"
+        ]
+      }
+    },
+    "scenes": {
+      "5et53cwhjs": {
+        "file": "Wren.md",
+        "front": "---\nage: 34\n---\n\n",
+        "crlf": false
+      },
+      "7367xzxt45": {
+        "file": "01-Night.md",
+        "front": null,
+        "crlf": true
+      },
+      "77d555arm6": {
+        "file": "02-Tide.md",
+        "front": null,
+        "crlf": false
+      },
+      "7j9mrsqvbd": {
+        "file": "01-Wren.md",
+        "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+        "crlf": false
+      },
+      "84797h3drw": {
+        "file": "02-Last-early.md",
+        "front": null,
+        "crlf": false
+      },
+      "chruvmerbv": {
+        "file": "02-Boat.md",
+        "front": null,
+        "crlf": false
+      },
+      "ip8wyx47pm": {
+        "file": "Later.md",
+        "front": null,
+        "crlf": false
+      },
+      "ndi89an75k": {
+        "file": "01-Salt.md",
+        "front": null,
+        "crlf": false
+      },
+      "vv9djtvcux": {
+        "file": "03-Letter.md",
+        "front": null,
+        "crlf": false
+      }
+    },
+    "files": {
+      ".grimoire/days.txt": "2026-12-24 20 20\n",
+      "project.toml": "title = \"The Salt Road earlya\"\n\nauthor = \"Ada Fenwick earlyb\"\n"
+    }
+  },
+  "asks": [
+    "4ybszsprjw"
+  ],
+  "mine": {
+    "texts": {
+      "4ybszsprjw": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/02-Storm",
+        "gone": false,
+        "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine, and then once more earlya.\n",
+        "ids": [
+          "bvg6pf2ttk",
+          "k35j2q478h",
+          "w66idpp67i",
+          "7qwmjrp6a3"
+        ]
+      },
+      "5et53cwhjs": {
+        "kind": "Page",
+        "place": "characters/Wren.md",
+        "gone": false,
+        "typst": "\n\nKeeper, and the last, of the lamp earlyb.\n",
+        "ids": [
+          "kg6w2ewdpg"
+        ]
+      },
+      "ae73c57kpb": {
+        "kind": "Chapter",
+        "place": "manuscript/02-Inland/01-Road",
+        "gone": false,
+        "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\nearly🧂盐路很长。她走了一夜。\n\n\n#scene(\"84797h3drw\")\n\nearly: the last thing written before the update.\n",
+        "ids": [
+          "tdzh9ntdds",
+          "6f6d7awndv",
+          "543fupst3t",
+          "qqn7jd7ifz",
+          "cngbnpbvwg"
+        ]
+      },
+      "ip8wyx47pm": {
+        "kind": "Page",
+        "place": "notes/ideas/Later.md",
+        "gone": true,
+        "typst": "",
+        "ids": []
+      },
+      "yccdxaespu": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/01-Harbour",
+        "gone": false,
+        "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+        "ids": [
+          "h9jxisn7te",
+          "zgasbydjxv",
+          "ux9yxds4x6",
+          "cngyircegu",
+          "gw5jnixsaz",
+          "duhshndbre",
+          "b48vmknh5d",
+          "uy2p369bjv",
+          "u7ujwg9fb3",
+          "mf2dts4nme",
+          "jahtshym9v",
+          "xjybh9nm7m",
+          "2ycjvaex3h"
+        ]
+      }
+    },
+    "scenes": {
+      "5et53cwhjs": {
+        "file": "Wren.md",
+        "front": "---\nage: 34\n---\n\n",
+        "crlf": false
+      },
+      "7367xzxt45": {
+        "file": "01-Night.md",
+        "front": null,
+        "crlf": true
+      },
+      "77d555arm6": {
+        "file": "02-Tide.md",
+        "front": null,
+        "crlf": false
+      },
+      "7j9mrsqvbd": {
+        "file": "01-Wren.md",
+        "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+        "crlf": false
+      },
+      "84797h3drw": {
+        "file": "02-Last-early.md",
+        "front": null,
+        "crlf": false
+      },
+      "chruvmerbv": {
+        "file": "02-Boat.md",
+        "front": null,
+        "crlf": false
+      },
+      "ip8wyx47pm": {
+        "file": "Later.md",
+        "front": null,
+        "crlf": false
+      },
+      "ndi89an75k": {
+        "file": "01-Salt.md",
+        "front": null,
+        "crlf": false
+      },
+      "vv9djtvcux": {
+        "file": "03-Letter.md",
+        "front": null,
+        "crlf": false
+      }
+    },
+    "files": {
+      ".grimoire/days.txt": "2026-12-24 20 20\n",
+      "project.toml": "title = \"The Salt Road earlya\"\n\nauthor = \"Ada Fenwick earlyb\"\n"
+    }
+  },
+  "theirs": {
+    "texts": {
+      "4ybszsprjw": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/02-Storm",
+        "gone": false,
+        "typst": "\n\n#scene(\"7367xzxt45\")\n\nRain on the roof.\n\n\nNobody on the quay would say whose boat it had been.\n\n\nShe counted to nine earlyb, and then once more.\n",
+        "ids": [
+          "bvg6pf2ttk",
+          "k35j2q478h",
+          "w66idpp67i",
+          "7qwmjrp6a3"
+        ]
+      },
+      "5et53cwhjs": {
+        "kind": "Page",
+        "place": "characters/Wren.md",
+        "gone": false,
+        "typst": "\n\nKeeper, and the last, of the lamp earlyb.\n",
+        "ids": [
+          "kg6w2ewdpg"
+        ]
+      },
+      "ae73c57kpb": {
+        "kind": "Chapter",
+        "place": "manuscript/02-Inland/01-Road",
+        "gone": false,
+        "typst": "\n\n#scene(\"ndi89an75k\")\n\nThe road was white. 🌊 Café “Zur Möwe” was shut.\n\n\nearly🧂盐路很长。她走了一夜。\n\n\n#scene(\"84797h3drw\")\n\nearly: the last thing written before the update.\n",
+        "ids": [
+          "tdzh9ntdds",
+          "6f6d7awndv",
+          "543fupst3t",
+          "qqn7jd7ifz",
+          "cngbnpbvwg"
+        ]
+      },
+      "ip8wyx47pm": {
+        "kind": "Page",
+        "place": "notes/ideas/Later.md",
+        "gone": true,
+        "typst": "",
+        "ids": []
+      },
+      "yccdxaespu": {
+        "kind": "Chapter",
+        "place": "manuscript/01-Part/01-Harbour",
+        "gone": false,
+        "typst": "\n\n#scene(\"7j9mrsqvbd\")\n\nWren lit the _old_ lamp above the harbour steps earlya.\n\nWren lit the _old_ lamp earlyb above the harbour steps.\n\nIt went out in the wind *twice*, and she said “enough” to nobody.\n\n#scene(\"77d555arm6\")\n\nThe tide was early.\n\n#note[\\u{20}check the date\\u{20}]\n\n#scene-break(\"***\")\n\n#scene(\"vv9djtvcux\")\n\nThe letter was three lines long.\n\n\\- salt\n\n\\- rope\n\n\\- a new wick",
+        "ids": [
+          "h9jxisn7te",
+          "zgasbydjxv",
+          "ux9yxds4x6",
+          "cngyircegu",
+          "gw5jnixsaz",
+          "duhshndbre",
+          "b48vmknh5d",
+          "uy2p369bjv",
+          "u7ujwg9fb3",
+          "mf2dts4nme",
+          "jahtshym9v",
+          "xjybh9nm7m",
+          "2ycjvaex3h"
+        ]
+      }
+    },
+    "scenes": {
+      "5et53cwhjs": {
+        "file": "Wren.md",
+        "front": "---\nage: 34\n---\n\n",
+        "crlf": false
+      },
+      "7367xzxt45": {
+        "file": "01-Night.md",
+        "front": null,
+        "crlf": true
+      },
+      "77d555arm6": {
+        "file": "02-Tide.md",
+        "front": null,
+        "crlf": false
+      },
+      "7j9mrsqvbd": {
+        "file": "01-Wren.md",
+        "front": "---\ntitle: Wren\nstatus: draft\n---\n\n",
+        "crlf": false
+      },
+      "84797h3drw": {
+        "file": "02-Last-early.md",
+        "front": null,
+        "crlf": false
+      },
+      "chruvmerbv": {
+        "file": "02-Boat.md",
+        "front": null,
+        "crlf": false
+      },
+      "ip8wyx47pm": {
+        "file": "Later.md",
+        "front": null,
+        "crlf": false
+      },
+      "ndi89an75k": {
+        "file": "01-Salt.md",
+        "front": null,
+        "crlf": false
+      },
+      "vv9djtvcux": {
+        "file": "03-Letter.md",
+        "front": null,
+        "crlf": false
+      }
+    },
+    "files": {
+      ".grimoire/days.txt": "2026-12-24 20 20\n",
+      "project.toml": "title = \"The Salt Road earlya\"\n\nauthor = \"Ada Fenwick earlyb\"\n"
+    }
+  },
+  "both_words": [
+    "Keeper,",
+    "and",
+    "the",
+    "last,",
+    "of",
+    "the",
+    "lamp",
+    "earlyb.",
+    "Wren",
+    "lit",
+    "the",
+    "*old*",
+    "lamp",
+    "above",
+    "the",
+    "harbour",
+    "steps",
+    "earlya.",
+    "Wren",
+    "lit",
+    "the",
+    "*old*",
+    "lamp",
+    "earlyb",
+    "above",
+    "the",
+    "harbour",
+    "steps.",
+    "It",
+    "went",
+    "out",
+    "in",
+    "the",
+    "wind",
+    "**twice**,",
+    "and",
+    "she",
+    "said",
+    "“enough”",
+    "to",
+    "nobody.",
+    "The",
+    "tide",
+    "was",
+    "early.",
+    "%%",
+    "check",
+    "the",
+    "date",
+    "%%",
+    "***",
+    "The",
+    "letter",
+    "was",
+    "three",
+    "lines",
+    "long.",
+    "-",
+    "salt",
+    "-",
+    "rope",
+    "-",
+    "a",
+    "new",
+    "wick",
+    "Rain",
+    "on",
+    "the",
+    "roof.",
+    "Nobody",
+    "on",
+    "the",
+    "quay",
+    "would",
+    "say",
+    "whose",
+    "boat",
+    "it",
+    "had",
+    "been.",
+    "She",
+    "counted",
+    "to",
+    "nine,",
+    "and",
+    "then",
+    "once",
+    "more",
+    "earlya.",
+    "She",
+    "counted",
+    "to",
+    "nine",
+    "earlyb,",
+    "and",
+    "then",
+    "once",
+    "more.",
+    "The",
+    "road",
+    "was",
+    "white.",
+    "🌊",
+    "Café",
+    "“Zur",
+    "Möwe”",
+    "was",
+    "shut.",
+    "early🧂盐路很长。她走了一夜。",
+    "early:",
+    "the",
+    "last",
+    "thing",
+    "written",
+    "before",
+    "the",
+    "update."
+  ]
+}

@@ -1,7 +1,7 @@
 //! Markdown contextual footnote parser and validator.
 //! Detects `[^label]` inline references and `[^label]: ...` definitions.
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,32 +30,39 @@ pub struct FootnoteAnalysis {
     pub definition_ranges: Vec<(String, Range<usize>)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How much was read to number the lines.
+    static COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
     let mut analysis = FootnoteAnalysis::default();
     let mut visible: Vec<Range<usize>> = Vec::new();
     let mut code = false;
-    // Preserve source offsets when removing private notes, so a definition
-    // inside a non-exported comment cannot satisfy a public reference.
-    let mut masked = markdown.as_bytes().to_vec();
-    for (start, end) in crate::notes::note_ranges(markdown) {
-        for byte in &mut masked[start..end] {
-            if *byte != b'\n' && *byte != b'\r' {
-                *byte = b' ';
-            }
-        }
-    }
-    let Ok(parsed) = String::from_utf8(masked) else {
-        return analysis;
-    };
-    for (event, range) in Parser::new_ext(&parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
+    // The line of the last definition, and where that was.
+    let (mut line, mut counted) = (1, 0);
+    // Without the private notes: a definition inside a non-exported comment
+    // cannot satisfy a public reference. Every place below is one in `parsed`
+    // until it goes into the analysis.
+    let public = crate::notes::Public::of(markdown);
+    let parsed = public.text.as_str();
+    for (event, range) in Parser::new_ext(parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_)) => code = true,
             Event::End(TagEnd::CodeBlock) => code = false,
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 let key = normalize(&label);
+                // To the end of its last line, with a private note there. One on
+                // the next line isn't part of it.
+                let last = range.start + parsed[range.clone()].trim_end().len();
+                let end = match parsed[last..range.end].find('\n') {
+                    Some(n) => public.start(last + n) + 1,
+                    None => public.start(range.end),
+                };
                 analysis
                     .definition_ranges
-                    .push((key.clone(), range.clone()));
+                    .push((key.clone(), public.start(range.start)..end));
                 // Use the offset-preserving public source. A private note may
                 // cross a definition boundary; slicing original text first and
                 // then stripping notes can expose its unmatched trailing half.
@@ -65,14 +72,15 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
                     .map_or("", |at| &raw[at + 2..])
                     .trim()
                     .to_string();
+                #[cfg(test)]
+                COUNTED.set(COUNTED.get() + range.start - counted);
+                let above = &parsed.as_bytes()[counted..range.start];
+                line += above.iter().filter(|b| **b == b'\n').count();
+                counted = range.start;
                 let definition = FootnoteDef {
                     label: label.to_string(),
                     content,
-                    line_number: markdown[..range.start]
-                        .bytes()
-                        .filter(|b| *b == b'\n')
-                        .count()
-                        + 1,
+                    line_number: line,
                 };
                 match analysis.definitions.entry(key) {
                     std::collections::hash_map::Entry::Occupied(entry) => {
@@ -85,8 +93,8 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
             }
             Event::FootnoteReference(label) => analysis.references.push(FootnoteRef {
                 label: label.to_string(),
-                offset: range.start,
-                end_offset: range.end,
+                offset: public.start(range.start),
+                end_offset: public.end(range.end),
             }),
             Event::Text(_) if !code => {
                 if let Some(last) = visible.last_mut().filter(|last| last.end == range.start) {
@@ -124,8 +132,8 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
             }
             analysis.references.push(FootnoteRef {
                 label: label.into(),
-                offset: absolute,
-                end_offset: range.start + end + 1,
+                offset: public.start(absolute),
+                end_offset: public.end(range.start + end + 1),
             });
         }
     }
@@ -138,12 +146,11 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
             analysis.missing_definitions.push(key);
         }
     }
+    let used: HashSet<String> = (analysis.references.iter())
+        .map(|r| normalize(&r.label))
+        .collect();
     for label in analysis.definitions.keys() {
-        if !analysis
-            .references
-            .iter()
-            .any(|r| normalize(&r.label) == *label)
-        {
+        if !used.contains(label) {
             analysis.unused_definitions.push(label.clone());
         }
     }
@@ -247,6 +254,45 @@ pub fn insert_footnote(markdown: &str, offset: usize) -> anyhow::Result<NewFootn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A private note is as good as not there, also where a line starts with it.
+    #[test]
+    fn a_line_that_starts_with_a_private_note_has_footnotes() {
+        for start in [
+            "%%check%%",
+            "%%check%% ",
+            "- %%check%%",
+            "> %%check%% ",
+            "%%a%%%%bc%%",
+        ] {
+            let line = format!("{start}The lamp");
+            let made = insert_footnote(&line, line.len()).unwrap();
+            assert_eq!(made.markdown, format!("{line}[^fn-1]\n\n[^fn-1]: "));
+            let caret = start.len();
+            let made = insert_footnote(&line, caret).unwrap();
+            let found = analyze_footnotes(&made.markdown).references;
+            assert_eq!((found[0].offset, found[0].end_offset), (caret, caret + 7));
+        }
+        // Code stays code.
+        assert!(insert_footnote("    The lamp", 12).is_err());
+        assert!(insert_footnote("%%a%%    The lamp", 17).is_err());
+    }
+
+    #[test]
+    fn places_around_private_notes_are_those_in_the_scene() {
+        let text = "%%long note%%One[^a]%%n%% two.\n\n%%over\ntwo lines%%[^a]: First. %%why%%\n%%next%%\n\n[^b]: Last.%%end%%";
+        let found = analyze_footnotes(text);
+        let at = text.find("[^a]").unwrap();
+        assert_eq!(found.references.len(), 1);
+        let one = &found.references[0];
+        assert_eq!((one.offset, one.end_offset), (at, at + 4));
+        let (first, last) = (&found.definitions["a"], &found.definitions["b"]);
+        assert_eq!((first.line_number, first.content.as_str()), (4, "First."));
+        assert_eq!((last.line_number, last.content.as_str()), (7, "Last."));
+        let of = |n: usize| text[found.definition_ranges[n].1.clone()].trim_end();
+        assert_eq!(of(0), "[^a]: First. %%why%%");
+        assert_eq!(of(1), "[^b]: Last.%%end%%");
+    }
 
     #[test]
     fn maintained_markdown_context_excludes_code_escapes_links_and_private_definitions() {
@@ -409,5 +455,15 @@ mod source_span_tests {
             .map(|r| &text[r.offset..r.end_offset])
             .collect();
         assert_eq!(spans, ["[^long  label]", "[^missing]"]);
+    }
+
+    #[test]
+    fn lines_are_counted_once_for_all_footnotes() {
+        let text: String = (0..1000).map(|i| format!("[^{i}]: A note.\n\n")).collect();
+        super::COUNTED.set(0);
+        let found = super::analyze_footnotes(&text);
+        assert_eq!(found.definitions["0"].line_number, 1);
+        assert_eq!(found.definitions["999"].line_number, 1999);
+        assert!(super::COUNTED.get() <= text.len());
     }
 }

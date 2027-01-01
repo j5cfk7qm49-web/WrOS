@@ -190,3 +190,25 @@ fn secondary_footnote_keeps_original_primary_undo_and_does_not_award_typing_at_f
         assert_eq!(fs::read(&secondary).unwrap(), bytes);
     }
 }
+
+#[test]
+fn r7_citations_follow_a_replaced_source_file() {
+    if !shelf_home_exact(
+        "ui_tests::footnote_insert_ui_tests::r7_citations_follow_a_replaced_source_file",
+    ) {
+        return;
+    }
+    let mut d = review_desk();
+    let path = d.app.project.root.join("sources.json");
+    for title in ["Rain", "Wind"] {
+        let data = format!(r#"[{{"id":"ink","type":"book","title":"{title}"}}]"#);
+        fs::write(&path, data).unwrap();
+        fs::File::open(&path)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH)
+            .unwrap();
+        d.app.check_sources_again();
+        assert_eq!(d.app.editor.names["ink"], title);
+        fs::rename(&path, path.with_extension(title)).unwrap();
+    }
+}
