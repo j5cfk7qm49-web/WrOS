@@ -45,12 +45,6 @@ const BEFORE: &str = "book.before.wros";
 const CHANGES: &str = "changes.wros";
 const SEEN: &str = "seen.json";
 const WRITING: &str = "writing.json";
-/// Damaged files are kept: somebody may still get words out of them.
-const DAMAGED: [(&str, &str); 3] = [
-    (BOOK, "book.damaged.wros"),
-    (BEFORE, "book.before.damaged.wros"),
-    (CHANGES, "changes.damaged.wros"),
-];
 /// Where the plain copies are.
 pub const COPIES: &str = "typst";
 
@@ -140,6 +134,9 @@ pub struct Store {
     /// What is on the disk already, and where its past begins there.
     saved: VersionVector,
     begins: VersionVector,
+    /// How long the file with the changes is. What comes after something else
+    /// there would never be read.
+    changes: u64,
     seen: Seen,
     /// Something that went wrong with the file and was put right.
     pub notice: Option<String>,
@@ -291,6 +288,31 @@ fn has_newer(mut changes: &[u8]) -> bool {
     }
 }
 
+/// Damaged files are kept, each under a name of its own: somebody may still get
+/// words out of them. Forget knows them by the end of their names.
+fn keep_damaged(dir: &Path, name: &str) -> Result<()> {
+    let keeping = "keeping the damaged book file";
+    let stem = name.trim_end_matches(".wros");
+    let mut away = dir.join(format!("{stem}.damaged.wros"));
+    let mut n = 1;
+    while is_something(&away).context(keeping)? {
+        n += 1;
+        away = dir.join(format!("{stem}-{n}.damaged.wros"));
+    }
+    match fs::rename(dir.join(name), away) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).context(keeping),
+        _ => Ok(()),
+    }
+}
+
+fn is_something(path: &Path) -> std::io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The changes that were saved after the book, unless a newer WrOS wrote one.
 fn changes_of(dir: &Path) -> Result<Vec<u8>> {
     let changes = bytes_at(&dir.join(CHANGES)).context(SHUT)?;
@@ -320,6 +342,7 @@ impl Store {
             reader: Reader::default(),
             saved: VersionVector::new(),
             begins: VersionVector::new(),
+            changes: 0,
             seen: Seen::default(),
             notice: None,
             storage,
@@ -337,14 +360,8 @@ impl Store {
         if !root.join("manuscript").is_dir() {
             bail!("{AWAY}");
         }
-        for (name, away) in DAMAGED {
-            let dir = &storage.path;
-            match fs::rename(dir.join(name), dir.join(away)) {
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    return Err(e).context("keeping the damaged book file");
-                }
-                _ => {}
-            }
+        for name in [BOOK, BEFORE, CHANGES] {
+            keep_damaged(&storage.path, name)?;
         }
         let mut out = Store::from_folder(root, storage)?;
         out.notice =
@@ -411,6 +428,7 @@ impl Store {
             root: root.to_path_buf(),
             saved: book.version(),
             begins: book.begins(),
+            changes: changes.len() as u64,
             book,
             reader: Reader::default(),
             seen,
@@ -419,8 +437,7 @@ impl Store {
         };
         if torn || !whole {
             if !whole {
-                let (name, away) = DAMAGED[0];
-                let _ = fs::rename(dir.join(name), dir.join(away));
+                keep_damaged(&dir, BOOK)?;
             }
             out.put_together()?;
         }
@@ -599,19 +616,21 @@ impl Store {
         }
         let path = self.storage_path().join(CHANGES);
         let size = fs::metadata(&path).map_or(0, |m| m.len());
-        if size > TOGETHER {
+        if size != self.changes || size > TOGETHER {
             return self.snapshot();
         }
         let new = wrapped(&self.book.since(&self.saved)?);
         let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
         if let Err(e) = file.write_all(&new).and_then(|()| file.sync_data()) {
-            // Half a piece would hide the ones that come after it.
+            // Half a piece would hide the ones that come after it. If it
+            // can't go, the next save is a whole book.
             let _ = file.set_len(size);
             return Err(e).context("saving the book file");
         }
         if size == 0 {
             atomic::sync_parent(&path);
         }
+        self.changes = size + new.len() as u64;
         self.saved = now;
         Ok(())
     }
@@ -642,6 +661,7 @@ impl Store {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
+        self.changes = 0;
         self.saved = self.book.version();
         self.begins = self.book.begins();
         Ok(())

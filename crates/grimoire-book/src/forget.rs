@@ -175,8 +175,11 @@ fn is_put_aside(path: &Path) -> bool {
         return false;
     };
     let number = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    if let Some((_, n)) = name.rsplit_once(".changed-") {
-        return number(n);
+    if name
+        .rsplit_once(".changed-")
+        .is_some_and(|(_, n)| number(n))
+    {
+        return true;
     }
     let from = name.rsplit_once(" (from ").map(|(_, from)| from);
     let when = from.and_then(|from| from.rsplit_once(", ")?.1.split_once(')'));
@@ -306,6 +309,13 @@ impl Store {
         let note: Note = serde_json::from_slice(&note).context(reading)?;
         no_link(&root, DIR)?;
         if self.book.number().0 <= note.number {
+            if !note.keep_drafts {
+                // The book took them in with the other small files.
+                for at in DRAFTS {
+                    self.book.file(at, None)?;
+                }
+                self.book.doc.commit();
+            }
             let new = self.book.without_past()?;
             if !says_the_same(&new, &self.book) {
                 bail!("the book without its past would say something else");

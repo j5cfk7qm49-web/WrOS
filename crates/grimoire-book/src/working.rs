@@ -395,9 +395,21 @@ fn read_small_file(root: &Path, at: &str, out: &mut Working) -> Result<()> {
 /// described still gets a file.
 pub(crate) fn details(state: &State, id: &str) -> Scene {
     state.scenes.get(id).cloned().unwrap_or_else(|| Scene {
-        file: format!("99-Found-{id}.md"),
+        file: format!("99-Found-{}.md", in_a_name(id)),
         ..Scene::default()
     })
+}
+
+/// Anybody can type an ID in Typst. As it is, it could name another folder.
+fn in_a_name(id: &str) -> String {
+    let sign = |c: char| {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            c
+        } else {
+            '-'
+        }
+    };
+    id.chars().take(40).map(sign).collect()
 }
 
 /// What a project's folder holds when the book says `state`.

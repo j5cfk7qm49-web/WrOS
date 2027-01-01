@@ -209,6 +209,8 @@ pub fn can_move(old: &Path) -> bool {
     is_old(old)
         && (!has_moved(old)
             || note(old).is_some_and(|pending| pending.is_a_try_at(old) && !pending.happened()))
+        // Somebody may have deleted the note.
+        && moved_to(old).is_none()
 }
 
 /// Where this project went, if it was moved before.
