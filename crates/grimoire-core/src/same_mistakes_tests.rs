@@ -296,3 +296,54 @@ fn a_renamed_scene_keeps_its_dated_copies_when_the_power_goes() {
     open(d.path());
     assert_eq!(history::versions(d.path(), &new).len(), 1);
 }
+
+/// Nobody has to ask for it: whatever moves a scene takes its dated copies too.
+#[test]
+fn dated_copies_go_wherever_their_scene_goes() {
+    use crate::history;
+    let d = book(&[
+        ("manuscript/01-One/01-Tide.md", "The tide went out.\n"),
+        ("manuscript/01-One/02-Wren.md", "Wren woke.\n"),
+    ]);
+    let root = d.path();
+    let one = root.join("manuscript/01-One");
+    let (tide, wren) = (one.join("01-Tide.md"), one.join("02-Wren.md"));
+    history::snapshot(root, &tide, "The tide was high.\n", None).unwrap();
+    history::snapshot(root, &wren, "Wren slept.\n", None).unwrap();
+    let kept = |scene: &Path| -> Vec<String> {
+        let all = history::versions(root, scene);
+        all.into_iter().map(|v| v.text).collect()
+    };
+
+    let swap = [(tide.clone(), wren.clone()), (wren.clone(), tide.clone())];
+    project::apply_moves(root, &swap, false).unwrap();
+    assert_eq!(kept(&wren), ["The tide was high.\n"], "after a swap");
+    assert_eq!(kept(&tide), ["Wren slept.\n"], "after a swap");
+
+    let folder = project::rename(&one, "First").unwrap();
+    let wren = folder.join("02-Wren.md");
+    assert_eq!(
+        kept(&wren),
+        ["The tide was high.\n"],
+        "in a renamed chapter"
+    );
+
+    let gone = project::trash(root, &wren).unwrap();
+    assert_eq!(kept(&gone), ["The tide was high.\n"], "in the Trash");
+    let back = project::restore(root, &gone).unwrap();
+    assert_eq!(kept(&back), ["The tide was high.\n"], "back from the Trash");
+}
+
+/// Its name was another scene's once, and that one was deleted outside WrOS.
+#[test]
+fn a_scene_with_no_dated_copies_takes_over_nobody_elses() {
+    use crate::history;
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    let scene = d.path().join("manuscript/01-One/01-Tide.md");
+    let other = d.path().join("manuscript/01-One/01-Ebb.md");
+    history::snapshot(d.path(), &other, "Wren slept.\n", None).unwrap();
+    let new = project::rename(&scene, "Ebb").unwrap();
+    assert_eq!(new, other);
+    let kept = history::versions(d.path(), &new);
+    assert!(kept.is_empty(), "{kept:?}");
+}

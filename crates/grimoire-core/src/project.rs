@@ -7992,4 +7992,34 @@ mod r2_tests {
             "the note moved, and its History is empty"
         );
     }
+
+    #[test]
+    fn notes_that_become_a_section_keep_their_pins_and_editing_notes() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        fs::write(root.join("project.toml"), "title = \"The Gull\"\n").unwrap();
+        let note = root.join("notes/01-Research/01-Ships.md");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        let words = "The Gull had two masts.\n";
+        fs::write(&note, words).unwrap();
+        let at = "notes/01-Research/01-Ships.md";
+        let mut pins = crate::pins::Store::load(root).unwrap();
+        pins.update(|s| s.add(at.into())).unwrap();
+        let mut notes = crate::review_notes::ReviewNotes::load(root).unwrap();
+        let anchor = crate::review_notes::Anchor::capture(words, 4, 8).unwrap();
+        notes
+            .update(|s| s.add(at, anchor, "Check the name".into()))
+            .unwrap();
+
+        upgrade(root).unwrap();
+
+        let now = "research/01-Ships.md";
+        assert!(root.join(now).is_file());
+        let notes = crate::review_notes::ReviewNotes::load(root).unwrap();
+        let doc = notes.value.document(1).unwrap();
+        assert_eq!((&*doc.path, doc.needs_reconnect), (now, false));
+        let pins = crate::pins::Store::load(root).unwrap();
+        assert_eq!(pins.state.pins[0].source, Path::new(now));
+    }
 }
