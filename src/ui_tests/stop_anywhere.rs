@@ -1189,6 +1189,26 @@ fn a_scene_whose_move_stops_on_a_network_drive_keeps_its_words() {
     );
 }
 
+/// The scene only gets another name. Halfway it has neither of the two, and the
+/// next start takes what is left for a save of a scene that is gone.
+#[test]
+fn a_scene_whose_new_name_stops_on_a_network_drive_stays_in_its_chapter() {
+    for drive in ["nfs", "plain"] {
+        let Some(mut l) = Laptop::new("rename") else {
+            return;
+        };
+        l.disk_like = drive;
+        assert!(l.work(Some(("linkat 01-Harbour/.~lock.02-Lamp.md", 1))));
+        let scenes = l.look()["folders"]["Documents/The Lamp"]["scenes"].clone();
+        let scenes = scenes.as_array().unwrap().iter();
+        let lamp: Vec<_> = scenes
+            .filter(|s| s["text"].as_str().unwrap().contains("lamp201 went out202"))
+            .map(|s| (&s["trash"], &s["folder"]))
+            .collect();
+        assert_eq!(lamp, [(&false.into(), &"Harbour".into())], "{drive}");
+    }
+}
+
 /// The same drive, and a scene that is saved.
 #[test]
 fn a_scene_whose_save_stops_on_a_network_drive_keeps_its_words() {
