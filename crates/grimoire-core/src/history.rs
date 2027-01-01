@@ -9,9 +9,6 @@
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
-#[cfg(test)]
-use crate::atomic::drive::fs;
-#[cfg(not(test))]
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -300,11 +297,18 @@ fn publish_no_clobber(
             // then, and only that one is replaced.
             Err(e) => {
                 match fs::File::create_new(&file) {
-                    Ok(_) if fs::rename(&staged, &file).is_ok() => {
-                        crate::atomic::sync_parent(&file);
-                        return Ok(());
+                    Ok(reservation) => {
+                        match crate::atomic::rename_reserved(&staged, &file, reservation) {
+                            Ok(()) => {
+                                crate::atomic::sync_parent(&file);
+                                return Ok(());
+                            }
+                            Err(error) if crate::atomic::move_stopped(&error) => {
+                                return Err(error.into());
+                            }
+                            Err(_) => {}
+                        }
                     }
-                    Ok(_) => _ = fs::remove_file(&file),
                     Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
                         n += 1;
                         file = dir.join(format!("{stamp}-{n}.md"));
@@ -437,6 +441,16 @@ pub(crate) fn while_moving<T>(
         return files();
     };
     finish(&root);
+    // A retry may still be unable to separate two histories. Do not
+    // overwrite the only record of which temporary folder belongs to whom.
+    if let Ok(bytes) = crate::atomic::read_ordinary(&root.join(".grimoire/history").join(MOVING))
+        && matches!(
+            serde_json::from_slice(&bytes),
+            Ok(Moving::Histories(_, false))
+        )
+    {
+        anyhow::bail!("Some history could not move. Check access to the project and try again.");
+    }
     let moves: Vec<_> = (renames.iter())
         .map(|(from, to)| (from.clone(), to.clone(), crate::recovery::which(from)))
         .collect();
@@ -491,7 +505,12 @@ fn have_moved(
     let moved = |from: &Path, to: &Path, is: Option<crate::recovery::Which>| {
         let now = crate::recovery::which(to);
         let same = now.is_some_and(|now| is.is_some_and(|is| crate::recovery::same_which(now, is)));
-        from != to && now.is_some() && (same || from.symlink_metadata().is_err())
+        from != to
+            && now.is_some()
+            && (same
+                || from
+                    .symlink_metadata()
+                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
     };
     (moves.into_iter())
         .filter(|(from, to, is)| moved(from, to, *is))
@@ -654,11 +673,18 @@ fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
         if !noted && !waited {
             drop_note(root);
         }
-        // One that can't leave just now can later, unless another's comes there.
+        // Isolation must never take a swap partner's uncollected history.
+        // Leave the staging note in place until all such sources are clear.
         for one in &mut left {
-            let wanted = carried.iter().any(|other| other.to == one.from);
-            if wanted || !has(&at(&one.from), one.scene) {
+            if !has(&at(&one.from), one.scene) {
                 one.from = one.over.clone();
+            } else if one.from != one.over
+                && carried
+                    .iter()
+                    .any(|other| other.to == one.from && other.scene == one.scene)
+            {
+                flush_histories(root, &carried);
+                return;
             }
         }
         // History already waiting at the new path belongs to something that
@@ -666,6 +692,12 @@ fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
         // history isn't stranded under a temporary name or mixed with it.
         for one in carried.iter().filter(|one| !one.waited) {
             set_aside_dir(&at(&one.to), one.scene);
+            // A scene can take free version names. A folder cannot merge
+            // occupied child directories. Retry isolation before publishing.
+            if !one.scene && has(&at(&one.to), false) {
+                flush_histories(root, &carried);
+                return;
+            }
         }
         flush_histories(root, &carried);
         if !note(root, &Moving::Histories(left.clone(), true)) {
@@ -1486,7 +1518,10 @@ mod tests {
         rights(&closed, 0o755);
         project::restore_stranded(&d);
         assert_eq!(told(&d, &b.join("Snow.md")), ["snow"]);
-        assert_eq!(told(&d, &b.with_file_name("Last.orphaned-1").join("Snow.md")), ["old"]);
+        assert_eq!(
+            told(&d, &b.with_file_name("Last.orphaned-1").join("Snow.md")),
+            ["old"]
+        );
         assert!(!d.join(".grimoire/history/.moving").exists());
     }
 

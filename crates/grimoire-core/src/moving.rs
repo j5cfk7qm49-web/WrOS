@@ -610,6 +610,9 @@ fn place_with(
         .collect();
     let mut places: Vec<Option<Number>> = order.iter().map(|i| number_of(&i.name)).collect();
     let from = order.iter().position(|i| i.path == path);
+    if at > order.len() - usize::from(from.is_some()) {
+        bail!("the outline changed in the meantime, so try again");
+    }
     // Something without a number shows after everything that has one. So when
     // the move goes past such a thing, the whole folder gets numbers, in the
     // order it shows.

@@ -31,9 +31,9 @@
 //! neither a rename that stops at a taken name nor a second name for a file:
 //! there a rename could replace what another program just saved.
 
-use anyhow::{Context, Result, anyhow};
 #[cfg(test)]
 use crate::atomic::drive::fs;
+use anyhow::{Context, Result, anyhow};
 #[cfg(not(test))]
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -886,7 +886,7 @@ pub(crate) fn move_new(from: &Path, to: &Path) -> io::Result<()> {
             }
             #[cfg(test)]
             drive::claimed(to);
-            fs::rename(from, to).map_err(|e| match to.symlink_metadata() {
+            rename_checked(from, to).map_err(|e| match to.symlink_metadata() {
                 Ok(_) => io::ErrorKind::AlreadyExists.into(),
                 Err(_) => e,
             })
@@ -970,7 +970,9 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
         record_displacement_to(from, &waiting, Some(to))?
     };
     if let Err(error) = displace_to(from, &waiting) {
-        finish_displacement(record);
+        if !move_stopped(&error) {
+            finish_displacement(record);
+        }
         return Err(error);
     }
     let done = publish_waiting(&waiting, to);
@@ -1005,12 +1007,45 @@ pub(crate) fn move_stopped(e: &io::Error) -> bool {
     e.get_ref().is_some_and(|error| error.is::<MoveStopped>())
 }
 
+/// A server may complete a rename and lose its reply. Only count it as
+/// done if the original entry is now at the destination and gone from here.
+fn rename_checked(from: &Path, to: &Path) -> io::Result<()> {
+    let before = crate::recovery::which(from);
+    fs::rename(from, to).or_else(|error| {
+        if before.is_some()
+            && from
+                .symlink_metadata()
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+            && crate::recovery::which(to) == before
+        {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    })
+}
+
+/// An unconfirmed rename may have displaced the only copy. Retire only
+/// our empty reservation. Keep the receipt if we cannot account for it.
+pub(crate) fn rename_reserved(from: &Path, to: &Path, reservation: fs::File) -> io::Result<()> {
+    rename_checked(from, to).map_err(|error| {
+        #[cfg(unix)]
+        if same_entry(&reservation, to) && reservation.metadata().is_ok_and(|m| m.len() == 0) {
+            let _ = fs::remove_file(to);
+            return error;
+        }
+        drop(reservation);
+        io::Error::other(MoveStopped {
+            waiting: to.to_owned(),
+            error,
+        })
+    })
+}
+
 /// Move the exact file at this name into a reserved sibling.
 fn displace_to(path: &Path, keep: &Path) -> io::Result<()> {
-    drop(fs::File::create_new(keep)?);
-    fs::rename(path, keep).inspect_err(|_| {
-        let _ = fs::remove_file(keep);
-    })?;
+    let reservation = fs::File::create_new(keep)?;
+    rename_reserved(path, keep, reservation)?;
     sync_parent(keep);
     Ok(())
 }
@@ -1497,7 +1532,9 @@ pub(crate) fn swap_by_hand(
     let keep = temp_path(path);
     let record = record_displacement(path, &keep)?;
     if let Err(error) = displace_to(path, &keep) {
-        finish_displacement(record);
+        if !move_stopped(&error) {
+            finish_displacement(record);
+        }
         return Err(error);
     }
     let result = read_ordinary(&keep).and_then(|old| {
