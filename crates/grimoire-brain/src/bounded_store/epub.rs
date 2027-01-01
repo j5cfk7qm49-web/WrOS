@@ -4007,4 +4007,77 @@ mod tests {
         let edition = brain.edition(key).unwrap().unwrap();
         assert_eq!(edition.files.len(), 2, "both attachments stay saved");
     }
+
+    #[test]
+    fn r12_check_the_whole_record_before_rolling_back_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let mut brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let staged = stage(&library, &fixture(temp.path()));
+        let root = Directory::open(&library).unwrap();
+        let media = staged.media().clone();
+        let backup = backup_path(&media.sha256);
+        let good = || Link {
+            path: backup.clone(),
+            inode: Inode::of(&staged.file).unwrap(),
+            media: media.clone(),
+        };
+        for bad in 0..3 {
+            let mut intent = Intent {
+                key: pending_key(&mut brain),
+                before: None,
+                after: "a".repeat(64),
+                links: vec![good(), good()],
+                moves: vec![],
+            };
+            match bad {
+                0 => intent.links[0].path = "Books/../Ink.epub".into(),
+                1 => intent.links[0].media.sha256 = "x".repeat(64),
+                _ => intent.after = "bad".into(),
+            }
+            if !library.join(&backup).exists() {
+                let (folder, name) = parent(&root, &backup, true).unwrap().unwrap();
+                folder.link(&staged.file, name).unwrap();
+            }
+            write_intent(&root, &intent).unwrap();
+            assert!(brain.recover_epub_publication().is_err());
+            assert!(library.join(&backup).exists());
+            fs::remove_file(library.join(INTENT)).unwrap();
+        }
+    }
+
+    #[test]
+    fn r12_failed_recheck_keeps_a_replacement_at_the_staging_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let backed = library.join(backup_path(&media.sha256));
+        fs::remove_file(library.join("Books/Rao_Mira/Tide.epub")).unwrap();
+        fs::write(&backed, b"damaged").unwrap();
+        let kept = library.join(DAMAGED);
+        let pending = kept.join(format!(".{}.replace.pending", media.sha256));
+        AFTER_REPLACEMENT_STAGED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::remove_file(&pending).unwrap();
+                fs::write(pending, b"only copy").unwrap();
+                fs::remove_file(backed).unwrap();
+            }));
+        });
+        let staged = stage(&library, &source);
+        assert!(
+            brain
+                .restore_epub(key, &media.sha256, Some(&staged))
+                .is_err()
+        );
+        drop(brain);
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        assert!(
+            fs::read_dir(kept)
+                .unwrap()
+                .any(|entry| { fs::read(entry.unwrap().path()).unwrap() == b"only copy" })
+        );
+    }
 }

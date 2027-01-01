@@ -3937,4 +3937,91 @@ mod tests {
                 .is_ok()
         );
     }
+
+    #[test]
+    fn r12_rollback_never_detaches_the_same_number_on_another_device() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let _brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let staged = stage(&library, &write_pdf(temp.path(), "Ink.pdf", "ink"));
+        let root = Directory::open(&library).unwrap();
+        let mut link = Link {
+            path: backup_path(&staged.media().sha256),
+            inode: Inode::of(&staged.file).unwrap(),
+            media: staged.media().clone(),
+        };
+        link_entry(&root, &link, Some(&staged.file)).unwrap();
+        link.inode.device ^= 1;
+        rollback_link(&root, &link, false).unwrap();
+        assert!(library.join(&link.path).exists());
+        assert_eq!(
+            name_holds(&root, &link.path, &link.inode).unwrap(),
+            Some(false)
+        );
+        assert_ne!(link.inode, Inode::of(&staged.file).unwrap());
+    }
+
+    #[test]
+    fn r12_bad_hash_cannot_move_a_detached_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let staged = stage(&library, &write_pdf(temp.path(), "Ink.pdf", "ink"));
+        let mut media = staged.media().clone();
+        media.sha256 = "../escaped".into();
+        let inode = Inode::of(&staged.file).unwrap();
+        let path = "Books/Shelf/Ink.pdf";
+        let private = library
+            .join(path)
+            .with_file_name(media_detach("Ink.pdf", &inode));
+        fs::create_dir_all(private.parent().unwrap()).unwrap();
+        fs::write(&private, b"only copy").unwrap();
+        fs::write(library.join(path), b"occupied").unwrap();
+        let id = OpId {
+            clock: 9,
+            device: 7,
+        };
+        let intent = Intent {
+            key: EditionKey {
+                work: NodeId::Note(id),
+                edition: id,
+            },
+            before: None,
+            after: "a".repeat(64),
+            links: [backup_path(&media.sha256), path.into()]
+                .map(|path| Link {
+                    media: media.clone(),
+                    path,
+                    inode: inode.clone(),
+                })
+                .into(),
+            moves: vec![],
+        };
+        write_intent(&Directory::open(&library).unwrap(), &intent).unwrap();
+        assert!(brain.recover_media_publication().is_err());
+        assert!(private.exists());
+        assert!(!library.join("escaped.0").exists());
+    }
+
+    #[test]
+    fn r12_reopen_keeps_a_file_interrupted_during_repair_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        let kept = library.join(DAMAGED);
+        let hash = "a".repeat(64);
+        let slot = kept.join(format!(".{hash}.replace.pending.cleanup"));
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("0123456789abcdef0123456789abcdef"), b"outside").unwrap();
+        fs::write(kept.join(format!(".{hash}.replace.pending")), b"later").unwrap();
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        assert!(!slot.exists());
+        let mut contents: Vec<_> = fs::read_dir(kept)
+            .unwrap()
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        contents.sort();
+        assert_eq!(contents, [b"later".to_vec(), b"outside".to_vec()]);
+    }
 }

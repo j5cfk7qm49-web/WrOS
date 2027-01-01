@@ -1070,6 +1070,12 @@ impl Default for PublishHooks<fn(&Path)> {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static LOCK_BLOCKED: std::cell::Cell<Option<std::sync::mpsc::Sender<()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
 /// Take the exclusive publication lock for `destination`: a lock on its
 /// [`EXPORT_MARKER`] file, which every export writes before staging and
 /// cleanup never removes. Dropping the returned file releases the lock.
@@ -1089,6 +1095,10 @@ fn lock_publication(destination: &Path, cancel: &CancelHandle) -> Result<File, E
                 return Ok(marker);
             }
             Err(std::fs::TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                if let Some(sender) = LOCK_BLOCKED.take() {
+                    sender.send(()).unwrap();
+                }
                 std::thread::sleep(backoff);
                 backoff = (backoff * 2).min(max_backoff);
             }
@@ -2503,7 +2513,7 @@ mod tests {
         let mut a = StagingDir::create_for(&out)?;
         stage_file(&mut a, "INDEX.md", b"a")?;
 
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (blocked_tx, blocked_rx) = std::sync::mpsc::channel();
         let b_thread = std::cell::RefCell::new(None);
         let dir_a = a.publish_with_hooks(
             &cancel,
@@ -2512,13 +2522,10 @@ mod tests {
                 stop: PublishStop::None,
                 before_commit: Some(|_: &Path| {
                     let handle = std::thread::spawn(move || {
-                        let result = b.publish(&CancelHandle::default());
-                        let _ = done_tx.send(());
-                        result
+                        LOCK_BLOCKED.set(Some(blocked_tx));
+                        b.publish(&CancelHandle::default())
                     });
-                    // Give B the chance to run all the way through, as it
-                    // would if nothing kept the two exports apart.
-                    let _ = done_rx.recv_timeout(std::time::Duration::from_millis(500));
+                    blocked_rx.recv().expect("B never waited for A");
                     *b_thread.borrow_mut() = Some(handle);
                 }),
             },
