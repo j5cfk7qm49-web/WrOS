@@ -249,3 +249,23 @@ fn moving_a_section_keeps_settings_that_came_just_now() {
     let now = fs::read_to_string(d.path().join("project.toml")).unwrap();
     assert!(now.contains("Ada Reed"), "it said {said:?}, and has {now}");
 }
+
+/// A Word draft's footnotes come along into the scene that has them. In a
+/// Markdown one they usually stand together at the end.
+#[test]
+fn a_footnote_at_the_end_of_a_markdown_draft_goes_with_its_scene() {
+    let d = tempfile::tempdir().unwrap();
+    let draft = d.path().join("lamp.md");
+    let text = "# Chapter One\n\nThe tide[^1] went out.\n\n\
+                # Chapter Two\n\nWren woke.\n\n[^1]: It was a low one.\n";
+    fs::write(&draft, text).unwrap();
+    let draft = crate::import::read(&draft).unwrap();
+    let chapters = &draft.shape.parts[0].chapters;
+    let bodies: Vec<&str> = (chapters.iter().flat_map(|c| &c.scenes))
+        .map(|s| &*s.body)
+        .collect();
+    assert!(
+        bodies[0].contains("[^1]: It was a low one."),
+        "the scenes are {bodies:?}"
+    );
+}
