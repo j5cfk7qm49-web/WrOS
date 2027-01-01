@@ -134,3 +134,27 @@ fn a_scene_is_whole_once_its_stick_is_plugged_in_again() {
         );
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scene_is_whole_when_the_project_is_somewhere_else_by_then() {
+    for elsewhere in [false, true] {
+        let d = book(&[("manuscript/01-One/02-Wren.md", "Wren woke.\n")]);
+        let scene = stopped_in_a_copy(d.path());
+        let new = tempfile::tempdir().unwrap();
+        let (root, scene) = if elsewhere {
+            let root = new.path().join("The Lamp");
+            fs::rename(d.path(), &root).unwrap();
+            let scene = root.join(scene.strip_prefix(d.path()).unwrap());
+            (root, scene)
+        } else {
+            (d.path().to_owned(), scene)
+        };
+        open(&root);
+        assert_eq!(
+            fs::read_to_string(scene).unwrap(),
+            "The tide went out, and nobody came.\n",
+            "the project has moved: {elsewhere}"
+        );
+    }
+}
