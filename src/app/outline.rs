@@ -1384,6 +1384,10 @@ impl App {
         let Some(outline) = &self.commonplace.outline else {
             return false;
         };
+        // It could change what the question is about.
+        if outline.confirm.is_some() {
+            return false;
+        }
         match &outline.panel {
             Some(panel) => {
                 matches!(panel.view, connections::View::Connections { .. })
