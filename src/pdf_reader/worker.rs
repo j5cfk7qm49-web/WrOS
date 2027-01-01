@@ -715,7 +715,10 @@ fn skip_pdf_ws(bytes: &[u8], idx: usize) -> usize {
     skip_pdf_gap(bytes, idx, &mut 0)
 }
 
-fn skip_pdf_gap(bytes: &[u8], mut idx: usize, comment_end: &mut usize) -> usize {
+/// `known` is where the last gap with a comment in it ended. A later comment that
+/// starts before that place ends there too.
+fn skip_pdf_gap(bytes: &[u8], mut idx: usize, known: &mut usize) -> usize {
+    let mut comment = false;
     while idx < bytes.len() {
         match bytes[idx] {
             b' ' | b'\t' | b'\r' | b'\n' | 0x00 | 0x0c => {
@@ -723,7 +726,7 @@ fn skip_pdf_gap(bytes: &[u8], mut idx: usize, comment_end: &mut usize) -> usize 
                 #[cfg(test)]
                 END_MARKER_SCAN.set(END_MARKER_SCAN.get() + 1);
             }
-            b'%' if idx < *comment_end => idx = *comment_end,
+            b'%' if idx < *known => return *known,
             b'%' => {
                 #[cfg(test)]
                 let start = idx;
@@ -732,10 +735,13 @@ fn skip_pdf_gap(bytes: &[u8], mut idx: usize, comment_end: &mut usize) -> usize 
                 }
                 #[cfg(test)]
                 END_MARKER_SCAN.set(END_MARKER_SCAN.get() + idx - start);
-                *comment_end = idx;
+                comment = true;
             }
             _ => break,
         }
+    }
+    if comment {
+        *known = idx;
     }
     idx
 }
@@ -1237,12 +1243,12 @@ fn stream_data_end(bytes: &[u8], declared: Option<usize>) -> Option<(usize, usiz
         .then_some((len, end));
     }
     // Older PDFs can lack a length. Check the end of the object as well.
-    // A comment can have many apparent markers. Traverse its suffix once.
-    let mut comment_end = 0;
+    // A comment can have many apparent markers. Traverse what follows it once.
+    let mut gap_end = 0;
     for (at, &byte) in bytes.iter().enumerate() {
         if byte == b'e' && pdf_keyword(bytes, at, END_STREAM) {
             let end = at + END_STREAM.len();
-            let object_end = skip_pdf_gap(bytes, end, &mut comment_end);
+            let object_end = skip_pdf_gap(bytes, end, &mut gap_end);
             if pdf_keyword(bytes, object_end, b"endobj") {
                 return Some((at, end));
             }
@@ -1298,11 +1304,11 @@ fn read_active_catalog_xmp(
         return Some(Default::default());
     }
     let stream_bytes = &rest[..data_end.min(max_packet)];
-    if let Some((_, packet)) = extract_xmp_packet(stream_bytes, max_packet) {
-        Some(parse_xmp(packet))
-    } else {
-        Some((XmpMetadata::default(), ShortenedMetadata::default()))
-    }
+    let mut packets = xmp_packets(stream_bytes, max_packet);
+    let agreed = packets
+        .next()
+        .filter(|first| packets.all(|packet| packet == *first));
+    Some(agreed.map_or_else(Default::default, parse_xmp))
 }
 
 fn read_xmp(source: Source<'_>) -> (XmpMetadata, ShortenedMetadata) {
@@ -1326,28 +1332,51 @@ fn read_xmp(source: Source<'_>) -> (XmpMetadata, ShortenedMetadata) {
     document_xmp_packet(&windows, MAX_PACKET).map_or_else(Default::default, parse_xmp)
 }
 
+/// Packets found without an object list.
+#[derive(Default)]
+struct FoundPackets<'a> {
+    /// The latest of each object, or nothing if it can't be read or trusted.
+    named: std::collections::HashMap<(u32, u16), Option<&'a str>>,
+    unnamed: Option<&'a str>,
+    /// The object being read, and its first packet.
+    header: Option<(u32, u16)>,
+    first: Option<&'a str>,
+}
+
+impl<'a> FoundPackets<'a> {
+    fn object(&mut self, header: Option<(u32, u16)>) {
+        (self.header, self.first) = (header, None);
+    }
+
+    /// Two that differ in one object can't be trusted. Only a rewrite settles it.
+    fn add(&mut self, packet: &'a str) -> Option<()> {
+        let Some(id) = self.header else {
+            return (*self.unnamed.get_or_insert(packet) == packet).then_some(());
+        };
+        if self.first.is_none() {
+            self.first = Some(packet);
+            self.named.insert(id, Some(packet));
+        } else if self.first != Some(packet) {
+            self.named.insert(id, None);
+        }
+        Some(())
+    }
+}
+
 /// Without an object list, accept only packets that agree after rewrites.
 /// Each window starts a new scan. Only object identities cross a gap.
 fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&str> {
-    let mut candidates = std::collections::HashMap::new();
-    let mut unnamed = None;
+    let mut found = FoundPackets::default();
     let mut inside_data_until = 0u64;
     for (window, (offset, buf)) in windows.iter().enumerate() {
         let mut pos = (inside_data_until.saturating_sub(*offset)).min(buf.len() as u64) as usize;
-        let mut header = None;
+        found.object(None);
         let mut scan = XmpScan::default();
         while pos < buf.len() {
             if buf[pos] == b'<'
                 && let Some(packet) = scan.at(buf, pos, max_len)
             {
-                if let Some(id) = header {
-                    candidates.insert(id, Some(packet));
-                } else {
-                    if unnamed.is_some_and(|old| old != packet) {
-                        return None;
-                    }
-                    unnamed = Some(packet);
-                }
+                found.add(packet)?;
                 pos += packet.len();
                 continue;
             }
@@ -1370,8 +1399,8 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                         .filter(|&at| dict.get(at) == Some(&b'/'))
                         .map(|at| decode_pdf_name_at(dict, at).0);
                     let metadata = typed.as_deref() == Some(b"/Metadata");
-                    if let Some(id) = header.filter(|_| metadata) {
-                        candidates.insert(id, None);
+                    if let Some(id) = found.header.filter(|_| metadata) {
+                        found.named.insert(id, None);
                     }
                     let declared = parse_stream_length(dict, |_| None).ok()?;
                     let rest = &buf[data..];
@@ -1392,16 +1421,9 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                     let (len, after) = stream_data_end(rest, declared)?;
                     if (metadata || typed.is_none())
                         && find_top_level_dict_value(dict, b"/Filter").is_none()
-                        && let Some((_, packet)) =
-                            extract_xmp_packet(&buf[data..data + len], max_len)
                     {
-                        if let Some(id) = header {
-                            candidates.insert(id, Some(packet));
-                        } else {
-                            if unnamed.is_some_and(|old| old != packet) {
-                                return None;
-                            }
-                            unnamed = Some(packet);
+                        for packet in xmp_packets(&buf[data..data + len], max_len) {
+                            found.add(packet)?;
                         }
                     }
                     pos = data + after;
@@ -1413,15 +1435,15 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                     pos += buf[pos..].iter().take_while(|&&b| !pdf_word_end(b)).count();
                 }
                 b'e' if pdf_keyword(buf, pos, b"endobj") => {
-                    header = None;
+                    found.object(None);
                     pos += b"endobj".len();
                 }
                 b'0'..=b'9' if pos == 0 || pdf_word_end(buf[pos - 1]) => {
                     if let Some((id, after)) = object_header(buf, pos) {
-                        if let Some(old) = candidates.get_mut(&id) {
+                        if let Some(old) = found.named.get_mut(&id) {
                             *old = None;
                         }
-                        header = Some(id);
+                        found.object(Some(id));
                         pos = after;
                     } else {
                         pos += 1;
@@ -1431,8 +1453,8 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
             }
         }
     }
-    let mut agreed = unnamed;
-    for latest in candidates.into_values() {
+    let mut agreed = found.unnamed;
+    for latest in found.named.into_values() {
         let packet = latest?;
         if agreed.is_some_and(|old| old != packet) {
             return None;
@@ -1456,16 +1478,21 @@ fn object_header(buf: &[u8], pos: usize) -> Option<((u32, u16), usize)> {
 }
 
 /// The first packet and where it starts.
-fn extract_xmp_packet(haystack: &[u8], max_len: usize) -> Option<(usize, &str)> {
+/// The packets in this data, without the ones inside another.
+fn xmp_packets(haystack: &[u8], max_len: usize) -> impl Iterator<Item = &str> {
     let mut scan = XmpScan::default();
-    for (start, &byte) in haystack.iter().enumerate() {
-        if byte == b'<'
-            && let Some(packet) = scan.at(haystack, start, max_len)
-        {
-            return Some((start, packet));
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        while let Some(n) = haystack[at..].iter().position(|&b| b == b'<') {
+            at += n;
+            if let Some(packet) = scan.at(haystack, at, max_len) {
+                at += packet.len();
+                return Some(packet);
+            }
+            at += 1;
         }
-    }
-    None
+        None
+    })
 }
 
 /// Closing tags and invalid bytes already seen in this read window.
@@ -1515,7 +1542,7 @@ fn r3_app_invalid_xmp() {
     data.push(255);
     data.extend_from_slice(b"</rdf:RDF><rdf:RDF>Hill</rdf:RDF>");
     XMP_SCAN.set(0);
-    let (_, packet) = extract_xmp_packet(&data, data.len()).unwrap();
+    let packet = xmp_packets(&data, data.len()).next().unwrap();
     assert_eq!(packet, "<rdf:RDF>Hill</rdf:RDF>");
     assert!(XMP_SCAN.get() < 4 * data.len());
 }

@@ -18,7 +18,7 @@
 - If the power goes while a scratchpad note becomes a scene, or while a Story Spark is saved, you can do it again.
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
-- Read aloud keeps a name like J. Smith in the same sentence.
+- Read aloud keeps a name like J. Smith in the same sentence, also when part of it is a link.
 - Changing Jellyfin or Plex tracks keeps music paused.
 - Percent signs in inline code stay as written. They can't hide a private note's warning.
 - Fixing a name keeps its possessive ending.
