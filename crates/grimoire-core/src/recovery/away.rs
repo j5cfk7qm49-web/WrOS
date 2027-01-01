@@ -1075,6 +1075,7 @@ mod tests {
         with_id(&root);
         let (p, _) = open_with(&root, "Words to keep.");
         bring_home(&p).unwrap();
+        assert!(p.is_still_there());
         let gone = beside(&root);
         fs::rename(&root, &gone).unwrap();
         fs::create_dir_all(scene_in(&root).parent().unwrap()).unwrap();

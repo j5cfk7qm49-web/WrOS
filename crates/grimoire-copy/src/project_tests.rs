@@ -306,6 +306,8 @@ fn a_scene_newer_than_the_book_waits_for_the_next_copy() {
     put(red.root(), "manuscript/01-The-Harbour/03-New.md", "New.\n");
     let made = tempfile::tempdir().unwrap();
     let what = project(&red.store, made.path(), "2026-12-25").unwrap();
+    let loose = "files/exports/The Lamp.pdf";
+    assert!(what.files.iter().any(|f| f.name == loose));
     assert!(!what.files.iter().any(|f| f.name.contains("03-New")));
 }
 

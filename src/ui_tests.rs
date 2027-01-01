@@ -19401,6 +19401,12 @@ fn r3_app_tree_page() {
         KeyModifiers::CONTROL | KeyModifiers::ALT,
     ));
     assert!(!d.app.page_view.wanted());
+    d.app.focus = Focus::Editor;
+    d.press(KeyEvent::new(
+        KeyCode::Char('p'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert!(d.app.page_view.wanted(), "{}", d.app.msg);
 }
 
 #[test]

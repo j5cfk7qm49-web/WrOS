@@ -586,6 +586,7 @@ fn desk_fix_disconnected() {
         .page_view
         .press_is(crate::page_worker::Press::with(asks, told));
     l.d.app.run_action(palette::Action::Page);
+    assert!(l.d.app.page_view.wanted(), "{}", l.d.app.msg);
     l.draw();
     assert!(!l.d.app.page_busy());
 }

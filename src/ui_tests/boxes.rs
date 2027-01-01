@@ -234,6 +234,13 @@ fn box_sessions_wait_for_a_save() {
     d.app.overlay = Overlay::SessionsOff;
     d.key(KeyCode::Enter);
     assert!(!d.app.sessions_on, "{}", d.app.msg);
+    assert!(d.app.msg.contains("saving paused"), "{}", d.app.msg);
+    // With the save out of the way, the same key begins one.
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, "").unwrap();
+    d.app.overlay = Overlay::SessionsOff;
+    d.key(KeyCode::Enter);
+    assert!(d.app.sessions_on, "{}", d.app.msg);
 }
 
 #[test]

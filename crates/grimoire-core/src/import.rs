@@ -3512,6 +3512,8 @@ After.";
         ROMANS.set(0);
         let _ = txt("She waited.\n\nShe waited.\n\nShe waited.");
         assert_eq!(ROMANS.get(), 0);
+        let _ = txt("II\n\nShe waited.\n\nIII\n\nShe waited.");
+        assert_ne!(ROMANS.get(), 0, "they are counted");
     }
 
     #[test]

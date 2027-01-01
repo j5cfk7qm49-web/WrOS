@@ -1356,8 +1356,9 @@ fn r2_copies_stay_in_the_project() {
         let path = root.join(folder);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(away.path(), path).unwrap();
-        let _ = Store::create(&root);
+        let made = Store::create(&root).and_then(|mut store| store.save());
         assert!(files(away.path()).is_empty());
+        assert!(made.is_err(), "{folder}");
     }
 }
 

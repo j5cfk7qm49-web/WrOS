@@ -342,7 +342,8 @@ mod tests {
         fs::create_dir(&places).unwrap();
         std::os::unix::fs::symlink(outside.path(), places.join("sub")).unwrap();
         fetch(&shelf, &one, &got, &mut |_| true).unwrap();
-        let _ = unfold_brain(&got, &dir.path().join("library"), &[("pdf", places)]);
+        let left = unfold_brain(&got, &dir.path().join("library"), &[("pdf", places)]).unwrap();
+        assert_eq!(left, ["pdf/sub/a.pdf.json"]);
         assert!(!outside.path().join("a.pdf.json").exists());
     }
 

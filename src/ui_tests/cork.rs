@@ -542,11 +542,14 @@ fn r3_box_arrows() {
     }
     let mut d = board_desk("board-arrows", 120, 40);
     d.key(KeyCode::Char('e'));
-    for (_, hit) in d.app.box_hits.borrow().iter() {
-        if let crate::app::click::Hit::Key(key) = hit {
-            assert!(!matches!(key.code, KeyCode::Char('[' | ']')));
-        }
-    }
+    let keys: Vec<_> = (d.app.box_hits.borrow().iter())
+        .filter_map(|(_, hit)| match hit {
+            crate::app::click::Hit::Key(key) => Some(key.code),
+            _ => None,
+        })
+        .collect();
+    assert!(!keys.is_empty(), "{}", d.screen());
+    assert!(!keys.contains(&KeyCode::Char('[')) && !keys.contains(&KeyCode::Char(']')));
 }
 
 #[test]
@@ -557,6 +560,7 @@ fn r3_box_pov() {
     let mut d = board_desk("board-pov", 120, 40);
     d.key(KeyCode::Char('v'));
     d.typed("Blue");
+    assert!(d.shows("Blue"), "{}", d.screen());
     for h in 10..17 {
         d.resize(120, h);
         assert!(

@@ -7965,6 +7965,7 @@ mod r2_tests {
         let scene = root.join("manuscript/01-Tide.md");
         fs::write(&scene, "The sea at night.").unwrap();
         let p = Project::load(root).unwrap();
+        assert!(p.is_still_there());
         fs::write(&scene, "A different page.").unwrap();
         assert!(!p.is_still_there());
     }
