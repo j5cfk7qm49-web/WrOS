@@ -348,6 +348,7 @@ pub(super) fn draw_new_format(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             "CHANGED COPIES"
         }
     };
+    kit::leave_out(&mut lines, area.height.saturating_sub(4) as usize, t);
     lines.push(Line::from(""));
     let mut row = vec![Span::raw(" ")];
     for (key, what) in keys {

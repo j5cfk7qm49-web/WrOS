@@ -510,16 +510,16 @@ impl App {
                 _ => now.language = typed,
             }
         }
-        let mut said = "ebook details saved".to_string();
+        let mut wrong = None;
         let new = typed_path(&self.project.root, &now.cover)
             .filter(|from| now.cover != was.cover || !inside_project(&self.project.root, from));
         if let Some(from) = new {
             if !from.is_file() {
-                said = format!("saved, but there's no picture at {}", now.cover);
+                wrong = Some(format!("there's no picture at {}", now.cover));
             } else {
                 match export::bring_cover(&self.project.root, &from) {
                     Ok(name) => now.cover = name,
-                    Err(e) => said = format!("saved, but the cover isn't in the project: {e:#}"),
+                    Err(e) => wrong = Some(format!("the cover isn't in the project: {e:#}")),
                 }
             }
         }
@@ -527,7 +527,15 @@ impl App {
             ebook: now,
             ..self.project.meta.clone()
         };
+        let said = match &wrong {
+            Some(wrong) => format!("saved, but {wrong}"),
+            None => "ebook details saved".into(),
+        };
+        let same = now == self.project.meta;
         self.keep_and_go_back(now, &said);
+        if let Some(wrong) = wrong.filter(|_| same) {
+            self.msg = wrong;
+        }
     }
 
     pub(super) fn on_author_key(&mut self, key: Key) {

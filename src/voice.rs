@@ -42,17 +42,18 @@ pub fn sentences(lines: &[String], name: impl Fn(&str) -> String) -> Vec<Sentenc
             }
         }
         let (mut start, mut i) = (0, 0);
-        let mut links_left = true;
+        // From here on no link ends.
+        let mut unfinished = chars.len();
         let mut links: Vec<std::ops::Range<usize>> = Vec::new();
         while i < chars.len() {
             // No sentence ends in a link.
-            if links_left && chars[i..].starts_with(&['[', '[']) {
+            if i < unfinished && chars[i..].starts_with(&['[', '[']) {
                 if let Some(end) = link_end(&chars, i) {
                     links.push(i..end);
                     i = end;
                     continue;
                 }
-                links_left = false;
+                unfinished = i;
             }
             // The first two characters that are said from here on.
             let after = |mut at: usize| {
@@ -60,13 +61,13 @@ pub fn sentences(lines: &[String], name: impl Fn(&str) -> String) -> Vec<Sentenc
                 while at < chars.len() && next.len() < 2 {
                     let mut said = chars[at].to_string();
                     let mut end = at + 1;
-                    if links_left && chars[at..].starts_with(&['[', '[']) {
+                    if at < unfinished && chars[at..].starts_with(&['[', '[']) {
                         if let Some(link) = link_end(&chars, at) {
                             let raw: String = chars[at..link].iter().collect();
                             said = grimoire_core::prose::without_links(&raw, &name).into_owned();
                             end = link;
                         } else {
-                            links_left = false;
+                            unfinished = at;
                         }
                     }
                     next.extend(said.chars().filter(|c| !matches!(c, '*' | '_' | '#')));

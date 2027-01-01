@@ -12,6 +12,9 @@ const BATTERY: u8 = 20;
 impl App {
     /// The writer has read what goes to Drive, and said yes or no.
     pub(crate) fn agree_to_copies(&mut self, yes: bool) {
+        if yes {
+            self.commit_saves();
+        }
         let done = self.deck.shell.backup.copies.agree(yes);
         self.deck.shell.backup.notice = match (done, yes) {
             (Err(why), _) => why,
@@ -25,7 +28,9 @@ impl App {
         self.tick_copies();
     }
 
+    /// With the words typed just now, like a backup.
     pub(crate) fn copy_now(&mut self) {
+        self.commit_saves();
         self.deck.shell.backup.copies.now();
         self.tick_copies();
     }

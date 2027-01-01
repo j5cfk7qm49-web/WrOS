@@ -749,7 +749,13 @@ impl Editor {
                 };
             }
         }
-        let was = Line::read(last, b).block;
+        let end = Line::read(last, b);
+        let was = end.block;
+        let front: String = if whole {
+            last.chars().take(end.front).collect()
+        } else {
+            first.chars().take(line.front).collect()
+        };
         (self.cy, self.cx) = (from.0, now.x);
         let breaks = self.write_rows(from.0..to.0 + 1, [(now.line, form)]);
         self.edited();
@@ -762,6 +768,11 @@ impl Editor {
             Block::Heading(_) | Block::Bullet
         ) && !self.at(from.0).scan.is_continued()
             && self.face(from.0).block == Block::Text;
+        // What comes next belongs behind the sign, as it did before.
+        let sign_left = sign && self.lines[from.0].starts_with(&front);
+        if sign_left {
+            self.cx = self.cx.max(front.chars().count());
+        }
         self.lost = Lost {
             number,
             breaks,
@@ -770,7 +781,10 @@ impl Editor {
         self.look = now.look;
         self.sides = sides.filter(|_| !noted).map(|(left, right)| {
             // The form of the first paragraph went with it.
-            let form = whole.then(|| self.face(from.0).signs());
+            let form = whole.then(|| match sign_left {
+                true => front,
+                false => self.face(from.0).signs(),
+            });
             (form.unwrap_or(left), right)
         });
         true
@@ -838,16 +852,33 @@ impl Editor {
             self.hist.last = Some((Edit::Whole, Instant::now()));
             return true;
         }
-        let (one, two) = self.parted();
+        let (mut one, two) = self.parted();
+        // What a cut left of a heading or an item is one again with words.
+        let left = self.sides.as_ref().map(|(left, _)| left.clone());
+        let left = left.filter(|left| self.lost.sign && !left.is_empty());
+        let left = left.filter(|left| self.lines[self.cy].starts_with(left.as_str()));
+        let signed = left.is_some();
+        if let Some(left) = &left {
+            // Not with a backslash, as the words of a scene break would be.
+            one.clone_from(left);
+        }
         let mut lines: Vec<String> = parts.iter().map(|s| (*s).to_string()).collect();
         let last = lines.len() - 1;
         let mut x = lines[last].chars().count();
         let y = self.cy;
         let number = self.lost.number.filter(|_| x == 0);
-        let keep = number.map_or(self.keep(y), |n| Form::Keep(Block::Number(n), y));
+        let keep = match number {
+            Some(n) => Form::Keep(Block::Number(n), y),
+            None if signed => Form::Read,
+            None => self.keep(y),
+        };
         // Pasting whole rows before a paragraph moves it intact, including
         // whether its leading number was a sign or part of its words.
-        let before = whole_rows || number.is_some() || x == 0 && self.face(y).slot(self.cx) == 0;
+        let at_start = match left.filter(|_| x == 0) {
+            Some(left) => Line::read(&left, self.at(y)).cells.is_empty(),
+            None => self.face(y).slot(self.cx) == 0,
+        };
+        let before = whole_rows || number.is_some() || x == 0 && at_start;
         if self.clean && origin == Origin::Paste {
             let source = clean::source_lines(&lines);
             // With only the line's break behind it, the last one is alone too.
@@ -903,7 +934,7 @@ impl Editor {
         } else {
             let at = self.at(y);
             lines[0] = clean::beside(&one, &lines[0], at.noted(at.noted.from, false)).0;
-            if !one.is_empty() {
+            if !one.is_empty() && !signed {
                 clean::protect(&self.face(y), &mut lines[0], self.at(y));
             }
             let above = lines[..last].iter();

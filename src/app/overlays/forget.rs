@@ -22,6 +22,8 @@ pub enum Forget {
         /// The Trash, milestones and variants stay.
         keep_drafts: bool,
         typed: String,
+        /// The first row shown, where the screen is too small for all.
+        top: std::cell::Cell<usize>,
     },
     Working,
 }
@@ -62,6 +64,7 @@ impl App {
                 past: forget::past(root),
                 keep_drafts: false,
                 typed: String::new(),
+                top: Default::default(),
             }
         } else {
             Forget::First(first)
@@ -107,8 +110,13 @@ impl App {
                 }
             }
             Forget::Ask {
-                keep_drafts, typed, ..
+                keep_drafts,
+                typed,
+                top,
+                ..
             } => match key {
+                Key::Up => top.set(top.get().saturating_sub(1)),
+                Key::Down => top.set(top.get().saturating_add(1)),
                 Key::Esc => self.overlay = Overlay::None,
                 Key::Tab | Key::BackTab => *keep_drafts = !*keep_drafts,
                 Key::Backspace => {
@@ -335,6 +343,8 @@ pub(super) fn draw_forget(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let dim = Style::default().fg(t.dim);
     let text = Style::default().fg(t.text);
     let mut lines: Vec<Line> = Vec::new();
+    let mut end = Vec::new();
+    let mut first = None;
     let mut say = |words: &str, style: Style| {
         for l in wrap_to(words, iw) {
             lines.push(Line::from(Span::styled(format!(" {l}"), style)));
@@ -359,7 +369,9 @@ pub(super) fn draw_forget(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             past,
             keep_drafts,
             typed,
+            top,
         } => {
+            first = Some(top);
             say(
                 "WrOS forgets what this project said before. What it says now stays, every word. This can't be undone.",
                 text,
@@ -410,14 +422,14 @@ pub(super) fn draw_forget(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
                 say(&format!("[{mark}] Clear {drafts} too"), text);
             }
             say("", text);
-            say(
-                &format!(
-                    "Type {} to forget its history:",
-                    crate::books::title_of_folder(&app.project.root)
-                ),
-                text,
-            );
-            say(&format!("{typed}▏"), Style::default().fg(t.accent));
+            let name = crate::books::title_of_folder(&app.project.root);
+            for l in wrap_to(&format!("Type {name} to forget its history:"), iw) {
+                end.push(Line::from(Span::styled(format!(" {l}"), text)));
+            }
+            let accent = Style::default().fg(t.accent);
+            let mut row = vec![Span::raw(" ")];
+            row.extend(line::spans(typed, None, iw, accent, t));
+            end.push(Line::from(row));
             if drafts.is_empty() {
                 "↵ forget   esc keep it"
             } else {
@@ -429,8 +441,27 @@ pub(super) fn draw_forget(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             "this takes a moment"
         }
     };
-    lines.push(Line::from(""));
-    lines.push(hint_line(&format!(" {keys}"), t));
+    end.push(Line::from(""));
+    let rows = area.height.saturating_sub(2) as usize;
+    let mut keys = keys.to_string();
+    if let Some(first) = first {
+        // What's typed and the keys always show, and the rest moves under them.
+        if lines.len() + end.len() + 1 > rows {
+            keys.push_str("   ↑↓ read it all");
+        }
+        end.extend(
+            wrap_to(&keys, iw)
+                .iter()
+                .map(|l| hint_line(&format!(" {l}"), t)),
+        );
+        let room = rows.saturating_sub(end.len());
+        first.set(first.get().min(lines.len().saturating_sub(room)));
+        lines = lines.into_iter().skip(first.get()).take(room).collect();
+    } else {
+        kit::leave_out(&mut lines, rows.saturating_sub(2), t);
+        end.push(hint_line(&format!(" {keys}"), t));
+    }
+    lines.append(&mut end);
     let box_area = centred(area, width, lines.len() as u16 + 2);
     f.render_widget(Clear, box_area);
     let block = pane_block("FORGET HISTORY", true, t);

@@ -1879,6 +1879,10 @@ impl App {
             .collect();
         if dirty.is_empty() {
             self.unsaved_since = None;
+            // What an earlier save couldn't keep may find room now.
+            for path in self.unkept.keys().cloned().collect::<Vec<_>>() {
+                let _ = self.keep_from_before(path);
+            }
             return true;
         }
         // A history that can't be written is no reason to hold back the words.

@@ -51,6 +51,11 @@ pub(crate) struct Coming {
     #[cfg(unix)]
     #[serde(default)]
     folder: Option<(u64, u64)>,
+    /// The folder that the library is in. Another one is there when its drive
+    /// is out.
+    #[cfg(unix)]
+    #[serde(default)]
+    home: Option<u64>,
     /// Set only after this job is saved. Never take a record path from JSON.
     #[serde(skip)]
     record: Option<PathBuf>,
@@ -384,6 +389,13 @@ impl BringBack {
                 folder: Some(
                     new.symlink_metadata()
                         .map(identity)
+                        .map_err(|e| e.to_string())?,
+                ),
+                #[cfg(unix)]
+                home: Some(
+                    parent
+                        .metadata()
+                        .map(|m| identity(m).1)
                         .map_err(|e| e.to_string())?,
                 ),
             };
@@ -828,19 +840,17 @@ fn same_folder(now: (u64, u64), kept: (u64, u64)) -> bool {
 }
 
 /// Is the drive out that had the library on it? Then the folder it was in has
-/// gone too, or it's an empty place on another disk.
+/// gone too, or another one is in its place. The disk's number doesn't say it:
+/// that can change at every start.
 fn drive_is_out(coming: &Coming) -> bool {
     let Some(parent) = coming.library.parent() else {
         return false;
     };
-    let Ok(mut all) = fs::read_dir(parent) else {
+    let Ok(_now) = parent.metadata() else {
         return true;
     };
     #[cfg(unix)]
-    return all.next().is_none()
-        && coming
-            .folder
-            .is_some_and(|(disk, _)| parent.metadata().is_ok_and(|now| identity(now).0 != disk));
+    return coming.home.is_some_and(|home| home != identity(_now).1);
     #[cfg(not(unix))]
     return false;
 }
@@ -926,7 +936,7 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
                     coming.places = current.places;
                     #[cfg(unix)]
                     {
-                        coming.folder = current.folder;
+                        (coming.folder, coming.home) = (current.folder, current.home);
                     }
                 } else {
                     coming.copy.files.clear();

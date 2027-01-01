@@ -765,14 +765,17 @@ pub(super) fn draw_delete_book(f: &mut Frame, app: &App, area: Rect, t: &Theme) 
     }
     if !demo {
         lines.push(Line::from(""));
-        lines.push(Line::from(Span::styled(
-            format!(" Type {folder} to delete it:"),
-            Style::default().fg(t.text),
-        )));
-        lines.push(Line::from(Span::styled(
-            format!(" {typed}▏"),
-            Style::default().fg(t.accent),
-        )));
+        let ask = format!("Type {folder} to delete it:");
+        for row in crate::ui::wrap_words(&ask, text_w) {
+            lines.push(Line::from(Span::styled(
+                format!(" {row}"),
+                Style::default().fg(t.text),
+            )));
+        }
+        let mut row = vec![Span::raw(" ")];
+        let accent = Style::default().fg(t.accent);
+        row.extend(line::spans(typed, None, text_w, accent, t));
+        lines.push(Line::from(row));
     }
     lines.push(Line::from(""));
     let pick = |on: bool, label: &str| {

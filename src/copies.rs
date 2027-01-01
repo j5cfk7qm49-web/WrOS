@@ -77,6 +77,53 @@ pub(crate) struct Thing {
     pub old: bool,
 }
 
+impl Thing {
+    fn lacks_something(&self) -> bool {
+        self.behind.is_some() || self.left > 0 || self.old
+    }
+
+    /// Nobody waits for it in this folder any more. If it's ever there again,
+    /// all of it is looked at.
+    fn let_go(&mut self) {
+        (self.behind, self.why, self.old) = (None, None, false);
+        (self.waiting, self.left) = (0, 0);
+        self.which.clear();
+        self.stamp.clear();
+    }
+}
+
+/// Did anything in this project change after that? A folder changes when
+/// something in it is deleted. WrOS's own files don't count: they change when
+/// it's only opened.
+fn changed_since(root: &Path, made: Option<DateTime<Utc>>) -> bool {
+    let Some(made) = made else {
+        return true;
+    };
+    // A disk's clock can be a tick behind.
+    let made = made - chrono::Duration::milliseconds(20);
+    let mut left = vec![root.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            let Ok(m) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            let own = [".grimoire", "typst", "exports"];
+            if own.iter().any(|own| entry.path() == root.join(own)) {
+                continue;
+            }
+            if m.is_dir() {
+                left.push(entry.path());
+            }
+            if m.modified()
+                .is_ok_and(|at| DateTime::<Utc>::from(at) >= made)
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Kept {
@@ -566,9 +613,9 @@ impl Run {
         }
         for root in self.deleted.iter().filter(|root| !root.exists()) {
             if let Some(thing) = kept.things.get_mut(root)
-                && thing.behind.is_some()
+                && thing.lacks_something()
             {
-                (thing.behind, thing.why, thing.waiting) = (None, None, 0);
+                thing.let_go();
                 self.keep(&kept)?;
             }
         }
@@ -591,20 +638,28 @@ impl Run {
             // yet. One that was deleted or has moved isn't behind.
             let all: Vec<(PathBuf, Thing)> = kept.things.clone().into_iter().collect();
             for (root, thing) in &mut kept.things {
-                let Some(since) = thing.behind.filter(|_| !root.exists()) else {
+                if root.exists() || !thing.lacks_something() {
+                    continue;
+                }
+                let Some(since) = thing.behind.or(thing.made).or(thing.first) else {
                     continue;
                 };
-                // A project that moved is copied from the place it has now.
-                let has_moved = all.iter().any(|(at, t)| {
-                    t.behind.is_none()
-                        && t.first.is_some_and(|first| first >= since)
-                        && project_id(&t.id) == project_id(&thing.id)
-                        && at.exists()
-                });
-                thing.waiting = 0;
-                thing.why = Some(AWAY.into());
+                // A project that moved is copied from the place it has now. An
+                // older copy of its folder doesn't have the last words.
+                let has_moved = !thing.id.is_empty()
+                    && all.iter().any(|(at, t)| {
+                        t.behind.is_none()
+                            && t.first.is_some_and(|first| first >= since)
+                            && project_id(&t.id) == project_id(&thing.id)
+                            && at.exists()
+                            && (thing.behind.is_none() || changed_since(at, thing.made))
+                    });
+                if thing.behind.is_some() {
+                    thing.waiting = 0;
+                    thing.why = Some(AWAY.into());
+                }
                 if has_moved || Utc::now() - since >= GONE {
-                    (thing.behind, thing.why) = (None, None);
+                    thing.let_go();
                 }
             }
             self.keep(&kept)?;

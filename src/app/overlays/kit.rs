@@ -140,6 +140,18 @@ pub(super) fn hairline(f: &mut Frame, frame: Rect, y: u16, t: &Theme) {
     );
 }
 
+/// Leave out what has no room in a box that can't move its words, and say so.
+/// The keys under them always show.
+pub(super) fn leave_out(lines: &mut Vec<Line>, room: usize, t: &Theme) {
+    if lines.len() > room {
+        lines.truncate(room.saturating_sub(1));
+        lines.push(Line::from(Span::styled(
+            " … and more",
+            Style::default().fg(t.dim),
+        )));
+    }
+}
+
 /// The first row of a list to show, so that the picked one is in view with a
 /// little of what comes after it.
 pub(super) fn first_shown(sel: usize, len: usize, room: usize) -> usize {

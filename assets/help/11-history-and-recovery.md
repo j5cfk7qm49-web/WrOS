@@ -29,7 +29,7 @@ When another program takes words out of a scene, WrOS keeps them in the history 
 
 Maybe a deleted sentence is nobody's business, not even in the past of your project. *Project › This project › Forget history…* clears what the project said before. What it says now stays, word for word. The project's history begins again from there. Backups and sync wait until this finishes. Undo cannot bring the old words back, even if WrOS has trouble reopening the project.
 
-The box lists what goes and what stays. Type the name of the project's folder, as the box shows it, and press `Enter`. It can't be undone.
+The box lists what goes and what stays. On a small screen `↑` and `↓` show the rest of it. Type the name of the project's folder, as the box shows it, and press `Enter`. It can't be undone.
 
 - **Goes on this laptop:** the timeline and writing sessions, the past in the book file, dated copies, and old files WrOS put aside. The Trash, milestones and scene variants go too. Press `Tab` to keep those three.
 - **Editing notes, character knowledge and pins** stay, with what you say in them now. Older versions of them go. If a note is about a passage that isn't in the project any more, it says *(forgotten passage)*. A pin on such a passage shows the whole file instead.

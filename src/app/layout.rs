@@ -1567,7 +1567,6 @@ impl State {
             return Ok(None);
         }
         if let Some(layout) = &self.saved
-            && layout.arranged()
             && layout.contains(current)
         {
             let mut layout = layout.clone();
