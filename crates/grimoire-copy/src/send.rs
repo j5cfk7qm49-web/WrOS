@@ -142,6 +142,16 @@ impl There<'_> {
         Ok(())
     }
 
+    /// What is there now: another laptop may have sent or deleted something.
+    fn look_again(&mut self) -> Result<()> {
+        let mut files: BTreeMap<String, Vec<Entry>> = BTreeMap::new();
+        for entry in self.shelf.list(&self.folder)? {
+            files.entry(entry.name.clone()).or_default().push(entry);
+        }
+        self.files = files;
+        Ok(())
+    }
+
     fn delete(&mut self, at: &str) -> Result<()> {
         for _ in 0..self.files.get(at).map_or(0, Vec::len) {
             self.shelf.delete(&format!("{}/{at}", self.folder))?;
@@ -332,6 +342,7 @@ pub fn send_recording(
             == (&new.files, &new.waiting, &new.title, new.book, &new.device)
     };
     let newest = before.first().and_then(|(_, one)| one.as_ref());
+    let mut untidy = None;
     if let Some(old) = newest.filter(|old| old.number == last && same(old)) {
         new.number = old.number;
     } else {
@@ -353,13 +364,37 @@ pub fn send_recording(
         reserve(new.number)?;
         there.put(&from, &format!("{device}/{name}"), &mark)?;
         before.insert(0, (name, Some(new.clone())));
+        // A laptop that tidied up just now didn't know that this copy needs
+        // these files. From here on it does.
+        let mut send_missing = || -> Result<()> {
+            there.look_again()?;
+            for held in &new.files {
+                if there.files.contains_key(&held.at) {
+                    continue;
+                }
+                let source = out.files.iter().find(|f| f.name == held.name);
+                let source = source.ok_or_else(|| here("A file is missing.".into()))?;
+                let ready = marks.ready(source, &pack_root)?;
+                if (ready.mark.size, &ready.mark.sha256) != (held.size, &held.sha256) {
+                    return Err(here("A file changed while it was sent.".into()));
+                }
+                there.put(&ready.path, &held.at, &ready.mark)?;
+                uploaded += 1;
+                bytes += held.size;
+            }
+            Ok(())
+        };
+        untidy = send_missing().err();
+    }
+    if untidy.is_none() {
+        untidy = tidy(&mut there, device, &before).err();
     }
     Ok(Sent {
         number: new.number,
         uploaded,
         bytes,
         waiting: new.waiting,
-        untidy: tidy(&mut there, device, &before).err(),
+        untidy,
     })
 }
 
@@ -451,16 +486,28 @@ fn remove_unused(
             there.delete(at)?;
         }
     }
-    // One that can't be read may need any of the files they share.
-    for (other, name) in there.manifests() {
-        if other != device {
-            let theirs = there.manifest(&other, &name)?;
-            needed.extend(theirs.files.into_iter().map(|f| f.at));
+    let unused = |at: &String, needed: &BTreeSet<String>| {
+        let shared = at.split_once('/').filter(|(dir, _)| *dir == FILES);
+        shared.is_some_and(|(_, name)| is_sum(name)) && !needed.contains(at)
+    };
+    let mut looked = false;
+    loop {
+        // One that can't be read may need any of the files they share.
+        for (other, name) in there.manifests() {
+            if other != device {
+                let theirs = there.manifest(&other, &name)?;
+                needed.extend(theirs.files.into_iter().map(|f| f.at));
+            }
         }
+        if looked || !all.iter().any(|at| unused(at, &needed)) {
+            break;
+        }
+        // Sending can take long: another laptop's copy may be new since then.
+        there.look_again()?;
+        looked = true;
     }
     for at in &all {
-        let shared = at.split_once('/').filter(|(dir, _)| *dir == FILES);
-        if shared.is_some_and(|(_, name)| is_sum(name)) && !needed.contains(at) {
+        if unused(at, &needed) {
             there.delete(at)?;
         }
     }

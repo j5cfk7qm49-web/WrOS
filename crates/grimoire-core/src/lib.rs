@@ -42,6 +42,7 @@ mod moving;
 pub mod names;
 pub mod notes;
 pub mod novel_toml;
+pub mod old_words;
 pub mod paths;
 pub mod pdf;
 pub mod pictures;

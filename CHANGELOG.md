@@ -11,6 +11,10 @@
 - Cut the end of a long scene and you see the text above it, not an empty page.
 - A file you name like *Letter (from Dad)* now goes to Google Drive and into your project's history too. *Letter (from Ada, June 1944)* isn't taken for a second version of *Letter* any more.
 - A new scene or a moved outline section never writes over what another program saved at the same moment.
+- If another program changed a scene and your words went beside it, `Ctrl-S` and opening the scene say so.
+  Before, `Ctrl-S` said "saved".
+- A project whose folder ends in a quote mark opens again the next time. A title with quote marks shows them
+  in the list of projects.
 - If the power goes while a scratchpad note becomes a scene, or while a Story Spark is saved, you can do it again.
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.

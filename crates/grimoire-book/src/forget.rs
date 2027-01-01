@@ -8,15 +8,16 @@
 use crate::doc::Book;
 #[cfg(test)]
 use crate::store::BOOK;
-use crate::store::{COPIES, DIR, Store, bytes_at, is_there, read_regular};
+use crate::store::{COPIES, DIR, Store, bytes_at, every_file, is_there, read_regular};
 use crate::working::working;
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
 use grimoire_core::book_copy::project_folder;
 use grimoire_core::milestones::{MilestoneStore, VariantStore};
 use grimoire_core::sync::{Fingerprint, SaveOutcome, save_guarded};
-use grimoire_core::{sessions, timeline};
+use grimoire_core::{old_words, sessions, statefile, timeline};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -287,6 +288,7 @@ impl Store {
         for at in folders(keep_drafts) {
             no_link(self.root(), at)?;
         }
+        old_words::forget(self.root(), &self.says_now(keep_drafts), false)?;
         let note = Note {
             number: self.book.number().0,
             keep_drafts,
@@ -296,6 +298,15 @@ impl Store {
         atomic::write(&path, &serde_json::to_vec(&note)?).context("beginning to forget")?;
         atomic::sync_parent(&path);
         self.go_on_forgetting()
+    }
+
+    /// Everything that stays, by file.
+    fn says_now(&self, keep_drafts: bool) -> BTreeMap<String, String> {
+        let mut all = every_file(&working(&self.book.state()));
+        all.retain(|at, _| {
+            !at.starts_with(".grimoire/") || keep_drafts && at.starts_with(".grimoire/trash/")
+        });
+        all
     }
 
     /// Finish a Forget that was begun.
@@ -309,13 +320,19 @@ impl Store {
         let note: Note = serde_json::from_slice(&note).context(reading)?;
         no_link(&root, DIR)?;
         if self.book.number().0 <= note.number {
+            old_words::forget(&root, &self.says_now(note.keep_drafts), true)?;
+            for at in old_words::FILES {
+                if let Some(now) = statefile::read(&root, Path::new(at))? {
+                    self.book.file(at, Some(&String::from_utf8(now)?))?;
+                }
+            }
             if !note.keep_drafts {
                 // The book took them in with the other small files.
                 for at in DRAFTS {
                     self.book.file(at, None)?;
                 }
-                self.book.doc.commit();
             }
+            self.book.doc.commit();
             let new = self.book.without_past()?;
             if !says_the_same(&new, &self.book) {
                 bail!("the book without its past would say something else");

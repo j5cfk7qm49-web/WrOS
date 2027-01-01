@@ -458,6 +458,7 @@ impl Store {
             }
             out.put_together()?;
         }
+        out.settle_copies();
         out.settle()?;
         out.go_on_forgetting()?;
         Ok(out)
@@ -885,7 +886,31 @@ impl Store {
         now.is_ok_and(|now| mark == Some(&mark_of(&now)))
     }
 
-    fn write_copies(&self) -> Result<Seen> {
+    /// Write the plain copies that changed.
+    fn write_copies(&mut self) -> Result<Seen> {
+        let done = self.write_changed_copies();
+        if done.is_err() {
+            self.settle_copies();
+        }
+        done
+    }
+
+    /// The copies are written before it's noted what they say. If WrOS stopped
+    /// in between, one that says what the book says is its own, not somebody's
+    /// work.
+    fn settle_copies(&mut self) {
+        for (text, (at, wrote)) in copies(&self.book.state()) {
+            let mark = mark_of(wrote.as_bytes());
+            if self.seen.copies.get(&at) != Some(&mark)
+                && read_regular(&self.root.join(&at)).is_ok_and(|now| mark_of(&now) == mark)
+            {
+                self.seen.copies.insert(at.clone(), mark);
+                self.seen.copy_texts.insert(at, text);
+            }
+        }
+    }
+
+    fn write_changed_copies(&self) -> Result<Seen> {
         let mut seen = Seen {
             working: self.seen.working.clone(),
             folders: self.seen.folders.clone(),
@@ -1024,7 +1049,7 @@ impl Store {
 }
 
 /// Each working file and what it says.
-fn every_file(w: &Working) -> BTreeMap<String, String> {
+pub(crate) fn every_file(w: &Working) -> BTreeMap<String, String> {
     let prose = w.prose().into_iter().map(|(at, p)| (at, p.raw()));
     let files = w.files.iter().map(|(a, t)| (a.clone(), t.clone()));
     prose.chain(files).collect()

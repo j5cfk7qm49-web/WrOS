@@ -774,7 +774,7 @@ fn resume_reading_places(library: &Path, places: &mut Vec<ReadingPlace>) -> Vec<
             let (_held, folder) = project_folder(parent, Path::new(""))?;
             #[cfg(unix)]
             anyhow::ensure!(
-                identity(_held.metadata()?) == place.parent,
+                same_folder(identity(_held.metadata()?), place.parent),
                 "The reading folder has moved."
             );
             let target = folder.join(
@@ -818,6 +818,31 @@ fn clear_reading_places(library: &Path, completed: Vec<usize>) {
         }
     }
     let _ = fs::remove_dir(library.join(PLACES));
+}
+
+/// Is this the folder that was written down, maybe before a restart? The disk
+/// it's on can have another number since then.
+#[cfg(unix)]
+fn same_folder(now: (u64, u64), kept: (u64, u64)) -> bool {
+    now.1 == kept.1
+}
+
+/// Is the drive out that had the library on it? Then the folder it was in has
+/// gone too, or it's an empty place on another disk.
+fn drive_is_out(coming: &Coming) -> bool {
+    let Some(parent) = coming.library.parent() else {
+        return false;
+    };
+    let Ok(mut all) = fs::read_dir(parent) else {
+        return true;
+    };
+    #[cfg(unix)]
+    return all.next().is_none()
+        && coming
+            .folder
+            .is_some_and(|(disk, _)| parent.metadata().is_ok_and(|now| identity(now).0 != disk));
+    #[cfg(not(unix))]
+    return false;
 }
 
 #[cfg(unix)]
@@ -926,14 +951,14 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     #[cfg(unix)]
     if let Some(expected) = coming.folder
         && let Ok(now) = library.symlink_metadata().map(identity)
-        && now != expected
+        && !same_folder(now, expected)
     {
         return retire_media(state, coming, true);
     }
     const UNAVAILABLE: &str = "Commonplace can't be opened. Downloads will try again.";
     let (_root, at) = match project_folder(&library, Path::new("")) {
         Ok(held) => held,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !drive_is_out(&coming) => {
             return retire_media(state, coming, false);
         }
         Err(_) => return Err(UNAVAILABLE.into()),
@@ -943,7 +968,7 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     #[cfg(unix)]
     let held = _root.metadata().map(identity).map_err(|e| e.to_string())?;
     #[cfg(unix)]
-    if coming.folder.is_some_and(|expected| expected != held) {
+    if (coming.folder).is_some_and(|expected| !same_folder(held, expected)) {
         return retire_media(state, coming, true);
     }
     let moved = || -> Result<bool, String> {

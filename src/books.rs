@@ -45,7 +45,12 @@ fn values(state: &Path, key: &str) -> Vec<PathBuf> {
     let lead = format!("{key} = ");
     s.lines()
         .filter_map(|l| l.strip_prefix(&lead))
-        .map(|v| v.trim().trim_matches('"'))
+        // Only the two around it: a folder's name can have some of its own.
+        .map(|v| {
+            let v = v.trim();
+            let inner = v.strip_prefix('"').and_then(|v| v.strip_suffix('"'));
+            inner.unwrap_or(v)
+        })
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .collect()
@@ -174,22 +179,8 @@ pub fn forget(state: &Path, root: &Path) {
 
 /// A book's title from its `novel.toml`, or its folder's name.
 pub fn title(root: &Path) -> String {
-    std::fs::read_to_string(grimoire_core::project_files::path(
-        root,
-        grimoire_core::project_files::FileKind::Settings,
-    ))
-    .ok()
-    .and_then(|s| {
-        s.lines()
-            .find_map(|l| l.strip_prefix("title = "))
-            .map(|v| v.trim().trim_matches('"').to_string())
-    })
-    .filter(|t| !t.is_empty())
-    .unwrap_or_else(|| {
-        root.file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "Untitled".into())
-    })
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    grimoire_core::projects_shelf::title_of(&root)
 }
 
 /// A book's folder name, which is how the writer finds it on disk.

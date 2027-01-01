@@ -379,6 +379,8 @@ pub struct App {
     unkept: HashMap<PathBuf, String>,
     /// Why earlier versions can't be kept right now, if they can't.
     no_history: Option<String>,
+    /// The last save put words beside a scene or in the Trash, and said so.
+    put_beside: bool,
     /// The project's folder isn't there, and the writer has been told.
     pub(crate) away: bool,
     /// What the author's or the look box held when it couldn't be saved.
@@ -1340,6 +1342,7 @@ impl App {
             pre_snapshotted: HashSet::new(),
             unkept: HashMap::new(),
             no_history: None,
+            put_beside: false,
             away: false,
             stuck_on: None,
             undo_stash: HashMap::new(),
@@ -1722,12 +1725,17 @@ impl App {
         self.activate_editor(Pane::Primary);
         // Always the file as it is now: something else may have written it
         // since the book was read.
+        let mut parked = None;
         match self.project.check_disk(idx, true) {
             Ok(change @ (DiskChange::Gone | DiskChange::GoneParked(_))) => {
                 self.take_disk_change(idx, change);
                 return;
             }
-            Ok(change) => self.take_disk_change(idx, change),
+            Ok(change) => {
+                let beside = matches!(change, DiskChange::Parked(_));
+                self.take_disk_change(idx, change);
+                parked = beside.then(|| self.msg.clone());
+            }
             Err(_) => {}
         }
         if !self.project.nodes[idx].read_only && !self.project.nodes[idx].never_read() {
@@ -1766,7 +1774,7 @@ impl App {
         }
         self.open = Some(idx);
         self.focus = self.editor_focus();
-        self.msg.clear();
+        self.msg = parked.unwrap_or_default();
     }
 
     /// Ctrl-S. Autosave does this on its own; pressing it is never wrong.
@@ -1776,15 +1784,19 @@ impl App {
         let pending = self.project.dirty_count().max(before);
         // Words still waiting on a file that can't be checked yet aren't
         // saved, and the status bar already says they're waiting.
+        self.put_beside = false;
         if self.commit_saves() && !matches!(self.save_state, SaveState::Waiting(_)) {
             let recorded = self.checkpoint_productivity(true);
-            self.msg = match pending {
-                0 => "all saved".into(),
-                1 => "saved".into(),
-                n => format!("saved {n} scenes"),
-            };
-            if pending > 0 && self.no_history.is_some() {
-                self.say_no_history();
+            // Where the words went instead is what the writer has to know.
+            if !self.put_beside {
+                self.msg = match pending {
+                    0 => "all saved".into(),
+                    1 => "saved".into(),
+                    n => format!("saved {n} scenes"),
+                };
+                if pending > 0 && self.no_history.is_some() {
+                    self.say_no_history();
+                }
             }
             if !self.journal.warning.is_empty() {
                 self.msg.push_str(&format!("; {}", self.journal.warning));
@@ -1897,6 +1909,7 @@ impl App {
             self.deck.shell.backup.auto.observe(now, true);
             self.note_saved_after_move(&root);
         }
+        self.put_beside |= !report.parked.is_empty() || !report.gone.is_empty();
         for (i, copy) in &report.parked {
             self.take_disk_change(*i, DiskChange::Parked(copy.clone()));
         }

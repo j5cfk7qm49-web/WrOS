@@ -337,6 +337,7 @@ impl App {
         // A queued backup of a book that no longer exists would stop the whole queue.
         let project = real.to_string_lossy().into_owned();
         let backup = &mut self.deck.shell.backup;
+        backup.copies.deleted(&real);
         if backup
             .status
             .queued_backups

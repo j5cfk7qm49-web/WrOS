@@ -133,6 +133,9 @@ as your files take here. The page says how much that is before you say yes.
 - *Copy everything now* looks right away. While it runs, that line shows the copy is running.
   *Stop keeping a complete copy* stops uploads of complete copies in every window. What is on
   Drive stays there.
+- If a project's last changes weren't copied and its folder is gone, like one on a stick you took out,
+  the Backups page says so for 30 days. Put the stick back and they're copied. A project you moved is
+  copied from its new place.
 - A project copied by hand gets its own copies on Drive even if the original is on an
   unplugged stick.
 - A project in the old format isn't copied. Move it first: see *Your projects*.
@@ -168,7 +171,8 @@ WrOS reports the problem and keeps the previous copy.
   USB sticks without hard links.
 - WrOS saves the download list before putting your notes in place. If that fails,
   check the folder and try again. Downloads go on after a restart. If WrOS cannot
-  read a list, it tells you. Reopen WrOS once the folder is available.
+  read a list, it tells you. Reopen WrOS once the folder is available. If your Documents are
+  on a drive that is out, the downloads wait for it.
 - A file damaged on Drive can still be missing when the other downloads finish.
 - WrOS checks a file that's here before it counts it as back. If the files differ,
   move the one here aside so the download can finish.

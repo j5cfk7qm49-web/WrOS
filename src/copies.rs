@@ -47,6 +47,9 @@ const LOOK_AGAIN: chrono::Duration = chrono::Duration::hours(24);
 const NAMED: usize = 5;
 /// The writer hears of a copy that has been behind for this long.
 const TELL: chrono::Duration = chrono::Duration::hours(24);
+/// A project that isn't here can be on a stick. After this long it's gone.
+const GONE: chrono::Duration = chrono::Duration::days(30);
+const AWAY: &str = "its folder isn't here, and its last changes weren't copied";
 
 /// What is known of the copy of one project, or of Brain.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -67,6 +70,8 @@ pub(crate) struct Thing {
     pub which: Vec<String>,
     /// What is on Drive isn't all there is, since then.
     pub behind: Option<DateTime<Utc>>,
+    /// When WrOS first saw it in this folder.
+    first: Option<DateTime<Utc>>,
     pub why: Option<String>,
     /// It can't be copied before it's in the new format.
     pub old: bool,
@@ -126,6 +131,8 @@ pub(crate) struct Copier {
     /// How much there would be to send, for the writer to know before a yes.
     room: Option<u64>,
     measuring: Option<Job<u64>>,
+    /// Projects that were deleted here in WrOS: nobody waits for their words.
+    deleted: Vec<PathBuf>,
 }
 
 /// The last copy before WrOS closes.
@@ -279,6 +286,11 @@ impl Copier {
         self.job.is_some()
     }
 
+    /// The writer deleted this project.
+    pub(crate) fn deleted(&mut self, root: &Path) {
+        self.deleted.push(root.to_path_buf());
+    }
+
     /// Look for something new right away.
     pub(crate) fn now(&mut self) {
         self.next = Some(Instant::now());
@@ -313,6 +325,7 @@ impl Copier {
                 .with_consent(self.state.join(AGREED)),
             state: self.state.clone(),
             marks: self.marks.clone(),
+            deleted: self.deleted.clone(),
             // Before WrOS closes only the words go, and the rest at the next start.
             until: Instant::now() + others.as_ref().map_or(Duration::ZERO, |_| TURN),
         };
@@ -352,7 +365,10 @@ impl Copier {
         if !self.stop.load(Ordering::Relaxed) && ended != Ok(Ended::Skipped) {
             self.failure = None;
         }
-        let late = |t: &&Thing| t.behind.is_some_and(|since| Utc::now() - since >= TELL);
+        let late = |t: &&Thing| {
+            t.why.as_deref() != Some(AWAY)
+                && t.behind.is_some_and(|since| Utc::now() - since >= TELL)
+        };
         let Some(late) = self.kept.things.values().find(late) else {
             self.told = false;
             return None;
@@ -496,6 +512,7 @@ struct Run {
     shelf: DriveShelf,
     state: PathBuf,
     marks: Arc<Mutex<HashMap<PathBuf, Marks>>>,
+    deleted: Vec<PathBuf>,
     until: Instant,
 }
 
@@ -547,6 +564,14 @@ impl Run {
             };
             self.one(&root, Some(ask), &mut kept, &mut down, say)?;
         }
+        for root in self.deleted.iter().filter(|root| !root.exists()) {
+            if let Some(thing) = kept.things.get_mut(root)
+                && thing.behind.is_some()
+            {
+                (thing.behind, thing.why, thing.waiting) = (None, None, 0);
+                self.keep(&kept)?;
+            }
+        }
         if let Some(others) = others {
             let found = projects_shelf::find_books(&others.documents, 3, 500);
             // One that was copied before can be anywhere, and not opened lately.
@@ -562,9 +587,23 @@ impl Run {
                 self.one(&root, None, &mut kept, &mut down, say)?;
                 seen.push(root);
             }
-            // One that was deleted, moved or is on a stick isn't behind.
+            // One that isn't here can be on a stick, with words that didn't go
+            // yet. One that was deleted or has moved isn't behind.
+            let all: Vec<(PathBuf, Thing)> = kept.things.clone().into_iter().collect();
             for (root, thing) in &mut kept.things {
-                if thing.behind.is_some() && !root.exists() {
+                let Some(since) = thing.behind.filter(|_| !root.exists()) else {
+                    continue;
+                };
+                // A project that moved is copied from the place it has now.
+                let has_moved = all.iter().any(|(at, t)| {
+                    t.behind.is_none()
+                        && t.first.is_some_and(|first| first >= since)
+                        && project_id(&t.id) == project_id(&thing.id)
+                        && at.exists()
+                });
+                thing.waiting = 0;
+                thing.why = Some(AWAY.into());
+                if has_moved || Utc::now() - since >= GONE {
                     (thing.behind, thing.why) = (None, None);
                 }
             }
@@ -594,7 +633,10 @@ impl Run {
             return Ok(());
         }
         let before = kept.things.get(root).cloned();
-        let mut thing = before.clone().unwrap_or_default();
+        let mut thing = before.clone().unwrap_or_else(|| Thing {
+            first: Some(Utc::now()),
+            ..Thing::default()
+        });
         thing.title = match &ask {
             Some(Ask::Brain(..)) => BRAIN.into(),
             _ => books::title(root),
@@ -816,6 +858,14 @@ enum Refused {
 impl From<Trouble> for Refused {
     fn from(trouble: Trouble) -> Self {
         Refused::Trouble(trouble)
+    }
+}
+
+/// The ID without the number that [`own_id`] gives.
+fn project_id(id: &str) -> &str {
+    match id.rsplit_once('-') {
+        Some((id, n)) if n.bytes().all(|b| b.is_ascii_digit()) => id,
+        _ => id,
     }
 }
 
@@ -1097,6 +1147,35 @@ mod tests {
         assert!(!after.starts_with("Complete"), "{after}");
     }
 
+    /// Its words are copied from the place it has now, or nobody wants them.
+    #[test]
+    fn a_project_that_moved_or_was_deleted_isnt_behind() {
+        for moved in [true, false] {
+            let mut red = Laptop::new();
+            let lamp = red.project("The Lamp");
+            red.project("Tides");
+            red.run();
+            fs::write(
+                lamp.join("manuscript/01-The-Harbour/01-Lamp.md"),
+                "It went out.\n",
+            )
+            .unwrap();
+            red.says("offline");
+            red.run();
+            assert!(red.copier.line().starts_with("Not complete: The Lamp"));
+            fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+            if moved {
+                fs::rename(&lamp, red.documents().join("The Old Lamp")).unwrap();
+            } else {
+                fs::remove_dir_all(&lamp).unwrap();
+                red.copier.deleted(&lamp);
+            }
+            red.run();
+            let line = red.copier.line();
+            assert!(line.starts_with("Complete"), "moved: {moved}: {line}");
+        }
+    }
+
     /// Nobody can wait for a stick that never comes back.
     #[test]
     fn a_project_that_stays_away_isnt_waited_for_forever() {
@@ -1158,6 +1237,7 @@ mod tests {
             shelf: DriveShelf::new(script, env, stop),
             state: red.dir.path().join("state"),
             marks: Default::default(),
+            deleted: Vec::new(),
             until: Instant::now(),
         };
         let (send, packed) = std::sync::mpsc::channel();
@@ -1184,6 +1264,7 @@ mod tests {
             shelf: DriveShelf::new(script, env, stop).with_consent(state.join(AGREED)),
             state: state.clone(),
             marks: Default::default(),
+            deleted: Vec::new(),
             until: Instant::now(),
         };
         let (send, packed) = std::sync::mpsc::channel();
