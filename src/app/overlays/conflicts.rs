@@ -276,14 +276,19 @@ impl App {
             }
         };
 
-        self.flush();
-        if !self.save_before_project_change() {
+        // A disk that says no can say yes in a moment. Leave the earlier choices
+        // in place so the last one can be tried again.
+        let try_again = |this: &mut Self| {
             if automatic {
-                self.overlay = before;
-            } else if let Overlay::Merge { choices, .. } = &mut self.overlay {
-                // Leave the earlier choices in place so the last one can be tried again.
+                this.overlay = before.clone();
+            } else if let Overlay::Merge { choices, .. } = &mut this.overlay {
                 choices.pop();
             }
+        };
+
+        self.flush();
+        if !self.save_before_project_change() {
+            try_again(self);
             return;
         }
         if self.project.dirty_count() != 0 || self.tree_stale {
@@ -315,7 +320,7 @@ impl App {
         let base = match std::fs::read_to_string(&base_path) {
             Ok(s) => s,
             Err(e) => {
-                finish_overlay(self, false);
+                try_again(self);
                 self.msg = format!("left both as they were: {e}");
                 return;
             }
@@ -323,7 +328,7 @@ impl App {
         let ours = match std::fs::read_to_string(&original) {
             Ok(s) => s,
             Err(e) => {
-                finish_overlay(self, false);
+                try_again(self);
                 self.msg = format!("left both as they were: {e}");
                 return;
             }
@@ -331,7 +336,7 @@ impl App {
         let theirs = match std::fs::read_to_string(&copy) {
             Ok(s) => s,
             Err(e) => {
-                finish_overlay(self, false);
+                try_again(self);
                 self.msg = format!("left both as they were: {e}");
                 return;
             }
@@ -378,7 +383,7 @@ impl App {
         }
 
         if let Err(e) = grimoire_core::history::snapshot(&root, &original, &ours, None) {
-            finish_overlay(self, false);
+            try_again(self);
             self.msg = format!("left both as they were: {e}");
             return;
         }
@@ -394,7 +399,7 @@ impl App {
                 return;
             }
             Err(e) => {
-                finish_overlay(self, false);
+                try_again(self);
                 self.msg = format!("left both as they were: {e}");
                 return;
             }

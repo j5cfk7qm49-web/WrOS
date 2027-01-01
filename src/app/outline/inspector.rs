@@ -65,6 +65,8 @@ pub(super) struct Inspector {
     hits: Vec<(Rect, usize)>,
     /// The rows `1` to `9` open.
     numbered: Vec<usize>,
+    /// The first line in view with something to open and no number left for it.
+    next: Option<usize>,
 }
 
 impl Inspector {
@@ -203,8 +205,19 @@ impl Inspector {
                 }
             }
         }
+        // The lines where something to open begins. There are nine numbers, so
+        // the last nine of them have to have a page of their own.
+        let starts: Vec<usize> = (lines.iter().enumerate())
+            .filter(|(_, (first, row, _))| first.is_some() && self.opens(*row).is_some())
+            .map(|(n, _)| n)
+            .collect();
         self.last = lines.len().saturating_sub(high);
+        if starts.len() > 9 {
+            self.last = self.last.max(starts[starts.len() - 9]);
+        }
         self.scroll = self.scroll.min(self.last);
+        let seen = self.scroll..self.scroll + high;
+        self.next = starts.into_iter().filter(|n| seen.contains(n)).nth(9);
         for (n, (first, row, line)) in lines.iter().skip(self.scroll).take(high).enumerate() {
             let here = Rect::new(inner.x, inner.y + to_u16(n), inner.width, 1);
             f.render_widget(line.clone(), here);
@@ -405,8 +418,10 @@ impl CommonplaceDesk {
             _ if !pane.shown() => return Ok(false),
             KeyCode::Esc => pane.open = false,
             KeyCode::PageUp | KeyCode::PageDown => {
+                let down = code == KeyCode::PageDown;
                 let page = usize::from(pane.area.height.saturating_sub(4)).max(1);
-                pane.scroll_by(code == KeyCode::PageDown, page);
+                let next = pane.next.filter(|_| down).map(|n| n - pane.scroll);
+                pane.scroll_by(down, next.map_or(page, |n| n.min(page)));
             }
             KeyCode::Char(digit @ '1'..='9') => {
                 let at = digit as usize - '1' as usize;

@@ -26,7 +26,8 @@ pub(super) struct Inode {
     pub(super) number: u64,
 }
 
-/// The Library is all on one disk, and there a file keeps its number.
+/// Each name of a file is a hard link to its backup in `files`. So all of them
+/// are in one file system, or one subvolume, and there a file keeps its number.
 impl PartialEq for Inode {
     fn eq(&self, other: &Self) -> bool {
         self.number == other.number

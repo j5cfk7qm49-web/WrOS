@@ -43,7 +43,7 @@ A scene you copy into another chapter's copy gets its own file. If the name is t
 
 A project from RC36 or earlier has no book file. You can go on writing in it as before. To move it, open *Project › This project › Where this project is kept…* and press `n`.
 
-WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so does the scene history. Before it opens, WrOS checks the words and attachments against the old project. Wait for the move to finish before saving or syncing in another window. If anything differs, it stops and changes nothing. If recovered words turn up during the move, settle them and try again. Press `Esc` to ask WrOS to stop. If the move has already finished, WrOS opens the new project. If an unfinished copy can't be cleared, WrOS names the folder and waits to try again.
+WrOS makes a new project beside the old one, with *(new)* after its name. Every scene, note and setting comes with it, and so do the dated copies in each scene's history. The timeline stays with the old project, so keep that one if you want it. Before it opens, WrOS checks the words and attachments against the old project. Wait for the move to finish before saving or syncing in another window. If anything differs, it stops and changes nothing. If recovered words turn up during the move, settle them and try again. Press `Esc` to ask WrOS to stop. If the move has already finished, WrOS opens the new project. If an unfinished copy can't be cleared, WrOS names the folder and waits to try again.
 
 A few things to know first:
 
@@ -148,7 +148,7 @@ If a box opens while a layout edit waits, finish the box and try again.
 *File › Open another project…* opens *Your projects*, which lists projects in *~/Documents*, with the ones opened lately first, then by title. It also keeps projects you've opened elsewhere. The project you're in says *open now*. Pick another and press `Enter`: this project is saved and closed, and the other opens right where you left off. If an open EPUB or PDF reading place can't be saved, WrOS refuses to switch projects or open a copy and keeps your current project open until the save works.
 
 - *Import a project…* brings a copy into *~/Documents* from Google Drive, a USB stick or a folder on this laptop. Pick folders with the arrow keys and `Enter`, then pick a project. The copy is checked before it opens; the source stays as it was. Drafts come in here too. *A complete copy on Google Drive* brings back the project and its dated scene copies. It does not restore the timeline. See *Sync & conflicts*.
-  *Keep both* makes an independent project. If the Drive sync marker can't be read, the copy opens in the old format and you can move it later.
+  *Keep both* makes an independent project. It works even if the Drive sync marker can't be read: the copy then opens in the old format and you can move it later. Without *Keep both* the import stops there, so you can try again.
 - *Open a copy…* opens a project from a ZIP archive.
 - *New project…* starts a project of your own.
 - In `Ctrl-K`, type part of a project's name. Every project on the list is there as *Open the project …*.

@@ -82,7 +82,8 @@ remain unavailable.
 If WrOS cannot check the whole project or identify its Drive folder, sync stops.
 If a file changes before WrOS can copy or delete it, sync can skip that file.
 Sync again to compare the versions.
-Drive gets your scenes, notes and the project's other files. Parked copies (*Scene (from WrOS, 2026-12-25).md*, say)
+Drive gets your scenes, notes and the project's other files, but none whose name starts with a dot,
+or that are in a folder like that. Parked copies (*Scene (from WrOS, 2026-12-25).md*, say)
 stay on this laptop until you settle them. An encrypted backup has them too. The book file and the plain
 copies in `typst/` stay on this laptop, because WrOS makes them from those files. If
 those copies are on Drive already, sync leaves them as they are, and you can delete them
@@ -121,8 +122,8 @@ as your files take here. The page says how much that is before you say yes.
   goes first, then Commonplace, then your other projects.
 - It finds the projects in your Documents folder, up to three folders deep, the last few you opened
   and every one it has copied before. It stops looking after 500 projects or 5,000 folders. If you
-  keep a project deeper or somewhere else, or have that many, open it once and it's copied from
-  then on.
+  keep a project deeper, somewhere else or in a folder whose name starts with a dot, or have that
+  many, open it once and it's copied from then on.
 - When you quit or shut down, WrOS tries for up to three minutes to send your last changes.
   Anything left waits for the next run.
 - It waits while the battery is at 20% or less.
@@ -250,7 +251,7 @@ If a missing scene comes back while you compare a copy, WrOS keeps both. Compare
 - `3` **keep both**: the copy becomes a scene of its own, right after the original.
 
 With a shared version to compare, a copy from Google Drive also offers `4` **merge paragraph by paragraph**. A paragraph or spacing change made on only one side is kept as it is, including stanza breaks and blank lines inside fenced blocks. Where both sides changed the same paragraph, you see both versions with the words that differ marked. When both sides changed the same blank-line separator, the Merge box shows whitespace labels (such as line breaks, spaces or tabs) instead of marked words, and the same `1`, `2` and `3` keys apply. Press `1` for yours, `2` for Drive's or `3` for both. `Tab` picks which version the arrow keys scroll; the mouse wheel scrolls the one under the pointer.
-If your last choice couldn't be saved, try it again once you can save. Your earlier choices are still there.
+If your last choice couldn't be saved, try it again once you can save. Your earlier choices are still there. If the scene or the copy changed while you chose, the box closes and you compare them again.
 
 Merging writes the result straight to the scene and moves the untouched Drive copy to the Trash. If either file changed on disk or saving fails, both files stay as they were. If moving the Drive copy to Trash fails, WrOS tries to restore the scene to its earlier text without overwriting a newer outside edit, and keeps the merged text in a copy beside the scene. It then leaves that merge alone until the scene or the Drive copy changes, or you settle it in Conflicts, so copies don't pile up. If rollback cannot run, the scene may keep the merge. If another change arrives at the same moment, WrOS keeps that edit beside the scene and tells you where to find it. Always check the reported message instead of assuming both files stayed unchanged.
 

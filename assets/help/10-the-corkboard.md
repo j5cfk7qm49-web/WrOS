@@ -2,7 +2,7 @@
 
 A corkboard is how a lot of writers plan: every scene on an index card, pinned up in order, so the whole story is in front of you at once. You can see where it sags, move a card to try a scene somewhere else, and jot what each scene is for. WrOS's corkboard is the project's own scenes, so anything you change here changes the project.
 
-`b` in the outline (or *Tools › Revision › Corkboard…*, or *Corkboard* in `Ctrl-K`) lays a part out as index cards, chapter by chapter. It has the whole screen, also when your views are side by side. Along the top is which part you're looking at and how much there is of it. If your scenes have a point of view, the names are up there too, each in its own colour.
+`b` in the outline (or *Tools › Revision › Corkboard…*, or *Corkboard* in `Ctrl-K`) lays a part out as index cards, chapter by chapter. It has the whole screen, also when your views are side by side. Along the top is which part you're looking at and how much there is of it. If your scenes have a point of view, the names are up there too, each in a colour. There are six, so with more names the colours repeat.
 
 If the selected name has no cards left on this board, all names light up again. In a short window, the synopsis follows the cursor while you type.
 
