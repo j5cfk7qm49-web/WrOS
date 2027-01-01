@@ -1108,6 +1108,10 @@ mod tests {
             "So **[[titles/doctor|the good Dr]]**. Finch arrived.",
             "*Dr*. Finch arrived.",
             "[[people/j|J]]. R. Finch arrived.",
+            "J. [[people/finch|Finch]] arrived.",
+            "So J. [[people/r|R]]. Finch arrived.",
+            "J. *Finch* arrived.",
+            "J. O’Brien arrived.",
             "The [[rooms/no|No]]. 7 is free.",
         ] {
             let found = sentences(&[raw.to_owned()], named);
