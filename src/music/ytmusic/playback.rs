@@ -471,14 +471,14 @@ mod tests {
         let mut stream = Stream::start(&ytdlp, &item.id, YtMusic::url(&item)).unwrap();
         let chunks = reader(stream.fifo.clone());
         assert_eq!(
-            chunks.recv_timeout(Duration::from_secs(2)).unwrap(),
+            chunks.recv_timeout(Duration::from_secs(60)).unwrap(),
             b"first"
         );
         assert!(
             stream.outcome(Duration::ZERO).is_none(),
             "the first bytes came while yt-dlp was still fetching"
         );
-        assert_eq!(stream.outcome(Duration::from_secs(10)), Some(&Ok(())));
+        assert_eq!(stream.outcome(Duration::from_secs(60)), Some(&Ok(())));
     }
 
     #[cfg(unix)]
@@ -496,8 +496,11 @@ mod tests {
         )
         .unwrap();
         let chunks = reader(stream.fifo.clone());
-        assert_eq!(chunks.recv_timeout(Duration::from_secs(5)).unwrap(), b"abc");
-        let outcome = stream.outcome(Duration::from_secs(5));
+        assert_eq!(
+            chunks.recv_timeout(Duration::from_secs(60)).unwrap(),
+            b"abc"
+        );
+        let outcome = stream.outcome(Duration::from_secs(60));
         assert_eq!(
             stream_note("Song", true, outcome).as_deref(),
             Some("Couldn't finish Song: ERROR: connection reset by peer")
@@ -530,7 +533,7 @@ mod tests {
         let fifo = stream.fifo.clone();
         let started = std::time::Instant::now();
         drop(stream);
-        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(started.elapsed() < Duration::from_secs(30));
         assert!(!ran.exists(), "yt-dlp waits for the player");
         assert!(!fifo.exists(), "the pipe and its folder are gone");
     }

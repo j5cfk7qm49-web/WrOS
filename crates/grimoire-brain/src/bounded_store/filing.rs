@@ -1353,7 +1353,6 @@ fn verify_path_until(
     }
 }
 
-// None means absent. A symlink is an occupant, never a path to follow.
 fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
     let Some(file) = verify_path(root, path, media)? else {
         return Ok(false);
@@ -1498,22 +1497,15 @@ fn settle_media_detach(
     inode: &Inode,
     media: &Media,
 ) -> Result<()> {
-    clean_detach(
-        folder,
-        private,
-        inode.device,
-        inode.number,
-        media,
-        |entry, changed| {
-            if !changed {
-                match folder.rename_unsynced(entry, folder, name) {
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-                    result => return Ok(result?),
-                }
+    clean_detach(folder, private, inode, media, |entry, changed| {
+        if !changed {
+            match folder.rename_unsynced(entry, folder, name) {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                result => return Ok(result?),
             }
-            keep_replacement(root, folder, entry, &media.sha256)
-        },
-    )?;
+        }
+        keep_replacement(root, folder, entry, &media.sha256)
+    })?;
     Ok(())
 }
 
@@ -1569,8 +1561,7 @@ fn recover_cleanup(
 pub(super) fn retire_detach(
     folder: &Directory<'_>,
     private: &str,
-    device: u64,
-    number: u64,
+    inode: &Inode,
     require_other: bool,
 ) -> io::Result<bool> {
     let mut random = [0u8; 16];
@@ -1590,10 +1581,7 @@ pub(super) fn retire_detach(
     // descriptor-pinned private directory is ever unlinked. A restore may
     // replace any predictable path without redirecting this operation.
     let moved = fs::symlink_metadata(&path)?;
-    let ours = moved.is_file()
-        && moved.dev() == device
-        && moved.ino() == number
-        && (!require_other || moved.nlink() > 1);
+    let ours = inode.is(&moved) && (!require_other || moved.nlink() > 1);
     if ours {
         fs::remove_file(path)?;
     } else {
@@ -1607,8 +1595,7 @@ pub(super) fn retire_detach(
 pub(super) fn clean_detach(
     folder: &Directory<'_>,
     private: &str,
-    device: u64,
-    number: u64,
+    inode: &Inode,
     media: &Media,
     preserve: impl Fn(&str, bool) -> Result<()>,
 ) -> Result<()> {
@@ -1623,13 +1610,12 @@ pub(super) fn clean_detach(
         }
         Err(e) => return Err(e.into()),
     }
-    let matches = |m: &fs::Metadata| m.is_file() && m.dev() == device && m.ino() == number;
     let meta = match fs::symlink_metadata(folder.fd_path().join(private)) {
         Ok(meta) => meta,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    if !matches(&meta) {
+    if !inode.is(&meta) {
         preserve(private, false)?;
     } else {
         let checked = if meta.nlink() == 1 {
@@ -1650,8 +1636,8 @@ pub(super) fn clean_detach(
             .map(File::metadata)
             .transpose()?
             .as_ref()
-            .is_some_and(matches);
-        if !verified || !retire_detach(folder, private, device, number, meta.nlink() > 1)? {
+            .is_some_and(|m| inode.is(m));
+        if !verified || !retire_detach(folder, private, inode, meta.nlink() > 1)? {
             preserve(private, true)?;
         }
     }
@@ -2600,6 +2586,16 @@ mod tests {
     /// one behind for a later version to finish.
     #[test]
     fn an_interrupted_rc36_move_is_finished_on_open() {
+        finish_an_rc36_move(0);
+    }
+
+    /// A disk can have another number after a restart. The files keep theirs.
+    #[test]
+    fn an_interrupted_move_is_finished_when_the_disk_has_another_number() {
+        finish_an_rc36_move(1);
+    }
+
+    fn finish_an_rc36_move(renumbered: u64) {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("Commonplace");
         let cache = temp.path().join("cache");
@@ -2641,7 +2637,7 @@ mod tests {
             hash = media.sha256,
             size = media.size,
             name = media.name,
-            disk = entry.dev(),
+            disk = entry.dev() + renumbered,
             number = entry.ino(),
         );
         let intent = Intent {
@@ -2651,7 +2647,9 @@ mod tests {
             links: Vec::new(),
             moves,
         };
-        assert_eq!(serde_json::to_string(&intent).unwrap(), record);
+        if renumbered == 0 {
+            assert_eq!(serde_json::to_string(&intent).unwrap(), record);
+        }
 
         // The edition was saved, but the file hadn't moved yet.
         let edit = brain
@@ -3804,7 +3802,7 @@ mod tests {
                 fs::write(other, b"restored").unwrap();
             }));
         });
-        assert!(retire_detach(&folder, "detached", inode.device, inode.number, false).unwrap());
+        assert!(retire_detach(&folder, "detached", &inode, false).unwrap());
         assert_eq!(file.metadata().unwrap().nlink(), 0);
         assert_eq!(fs::read(private).unwrap(), b"outside");
         assert_eq!(fs::read(old_slot).unwrap(), b"restored");

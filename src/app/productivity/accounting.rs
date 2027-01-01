@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 /// Every real source editor opts in; App applies disabled/unavailable policy
 /// before routing another input. Programmatic loads never enqueue input.
 pub fn source_editor(text: &str) -> Editor {
-    let mut e = Editor::from_text(text);
+    let mut e = Editor::from_scene(text);
     e.measure_operations(true);
     e
 }
@@ -64,18 +64,36 @@ impl App {
                 .record(source, Mutation { origin, counts });
         }
     }
-    pub fn adopt_measured_source(&mut self, i: usize, text: &str, origin: Origin, counts: Counts) {
+    pub fn adopt_project_replace(
+        &mut self,
+        i: usize,
+        text: &str,
+        step: u64,
+        origin: Origin,
+        counts: Counts,
+    ) -> bool {
         if self.open == Some(i) {
             self.editor
-                .set_text_from_measured_operation(text, origin, counts);
+                .adopt_project_replace(text, step, origin, counts)
         } else if let Some(other) = &mut self.views.other
             && other.open == Some(i)
         {
             other
                 .editor
-                .set_text_from_measured_operation(text, origin, counts);
+                .adopt_project_replace(text, step, origin, counts)
         } else {
+            let node = &self.project.nodes[i];
+            if let Some(history) = self.undo_stash.get_mut(&node.path) {
+                let mut editor = grimoire_core::editor::Editor::from_scene(&node.body);
+                editor.set_history(std::mem::take(history));
+                let adopted = editor.adopt_project_replace(text, step, origin, counts);
+                *history = editor.take_history();
+                if !adopted {
+                    return false;
+                }
+            }
             self.record_source_operation(i, origin, counts);
+            true
         }
     }
     pub fn refresh_productivity_snapshot(&mut self) {
@@ -460,6 +478,10 @@ impl App {
         true
     }
     pub fn tick_productivity(&mut self) {
+        // What's counted waits in memory until its folder is back.
+        if self.away {
+            return;
+        }
         let now = self.productivity.clock.now();
         if self
             .productivity

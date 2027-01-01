@@ -1,7 +1,7 @@
 //! Markdown contextual footnote parser and validator.
 //! Detects `[^label]` inline references and `[^label]: ...` definitions.
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,10 +30,18 @@ pub struct FootnoteAnalysis {
     pub definition_ranges: Vec<(String, Range<usize>)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How much was read to number the lines.
+    static COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
     let mut analysis = FootnoteAnalysis::default();
     let mut visible: Vec<Range<usize>> = Vec::new();
     let mut code = false;
+    // The line of the last definition, and where that was.
+    let (mut line, mut counted) = (1, 0);
     // Preserve source offsets when removing private notes, so a definition
     // inside a non-exported comment cannot satisfy a public reference.
     let mut masked = markdown.as_bytes().to_vec();
@@ -65,14 +73,15 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
                     .map_or("", |at| &raw[at + 2..])
                     .trim()
                     .to_string();
+                #[cfg(test)]
+                COUNTED.set(COUNTED.get() + range.start - counted);
+                let above = &markdown.as_bytes()[counted..range.start];
+                line += above.iter().filter(|b| **b == b'\n').count();
+                counted = range.start;
                 let definition = FootnoteDef {
                     label: label.to_string(),
                     content,
-                    line_number: markdown[..range.start]
-                        .bytes()
-                        .filter(|b| *b == b'\n')
-                        .count()
-                        + 1,
+                    line_number: line,
                 };
                 match analysis.definitions.entry(key) {
                     std::collections::hash_map::Entry::Occupied(entry) => {
@@ -138,12 +147,11 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
             analysis.missing_definitions.push(key);
         }
     }
+    let used: HashSet<String> = (analysis.references.iter())
+        .map(|r| normalize(&r.label))
+        .collect();
     for label in analysis.definitions.keys() {
-        if !analysis
-            .references
-            .iter()
-            .any(|r| normalize(&r.label) == *label)
-        {
+        if !used.contains(label) {
             analysis.unused_definitions.push(label.clone());
         }
     }
@@ -409,5 +417,15 @@ mod source_span_tests {
             .map(|r| &text[r.offset..r.end_offset])
             .collect();
         assert_eq!(spans, ["[^long  label]", "[^missing]"]);
+    }
+
+    #[test]
+    fn lines_are_counted_once_for_all_footnotes() {
+        let text: String = (0..1000).map(|i| format!("[^{i}]: A note.\n\n")).collect();
+        super::COUNTED.set(0);
+        let found = super::analyze_footnotes(&text);
+        assert_eq!(found.definitions["0"].line_number, 1);
+        assert_eq!(found.definitions["999"].line_number, 1999);
+        assert!(super::COUNTED.get() <= text.len());
     }
 }
