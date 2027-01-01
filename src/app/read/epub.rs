@@ -1271,7 +1271,7 @@ mod tests {
         while std::time::Instant::now() < deadline {
             if let Some(book) = &mut app.commonplace.read.epub.book {
                 book.tick();
-                if book.can_request_quote() {
+                if book.settled_for_test() {
                     break;
                 }
             }
@@ -1348,7 +1348,7 @@ mod tests {
             while std::time::Instant::now() < deadline {
                 if let Some(book) = &mut app.commonplace.read.epub.book {
                     book.tick();
-                    if book.can_request_quote() {
+                    if book.settled_for_test() {
                         break;
                     }
                 }

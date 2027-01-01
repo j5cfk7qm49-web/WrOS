@@ -159,6 +159,8 @@ fn an_empty_quotation_stays_one() {
     d.typed("Then ");
     d.key(KeyCode::Esc);
     assert_eq!(shown(&d).trim_end(), "Then It burned.\n\nIt went out.");
+    let block = d.app.editor.face(1).block;
+    assert_eq!(block, grimoire_core::clean::Block::Quote);
 }
 
 /// The same as `a_poem_on_the_right_can_have_a_gap` in

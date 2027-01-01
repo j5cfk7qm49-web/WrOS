@@ -961,8 +961,17 @@ impl Laptop {
         std::io::Read::read_exact(seen.stdout.as_mut().unwrap(), &mut ready).unwrap();
         fs::write(self.at("gate/go"), "").unwrap();
         let done = work.wait_with_output().unwrap();
-        seen.wait().unwrap();
-        !done.status.success()
+        assert!(seen.wait().unwrap().success(), "the watcher failed");
+        // A test that fails by itself is no power cut.
+        let cut = std::os::unix::process::ExitStatusExt::signal(&done.status) == Some(9);
+        assert!(
+            done.status.success() || cut && stop.is_some(),
+            "{:?}\n{}\n{}",
+            done.status,
+            String::from_utf8_lossy(&done.stdout),
+            String::from_utf8_lossy(&done.stderr)
+        );
+        cut
     }
 
     /// Start WrOS again. What a writer finds.

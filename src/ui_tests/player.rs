@@ -544,16 +544,29 @@ impl Player<'_> {
             .inner(ratatui::layout::Margin::new(1, 1));
         let buf = self.desk.term.backend().buffer();
         let mut there = String::new();
+        let mut blank = 0;
         for y in r.y..r.bottom() {
+            let before = there.trim_end().len();
             let mut x = r.x;
             while x < r.right() {
                 there.push_str(buf[(x, y)].symbol());
                 // A wide sign covers the next cell, whatever is left in it.
                 x += crate::text::width(buf[(x, y)].symbol()).max(1) as u16;
             }
+            let empty = there.trim_end().len() == before;
+            blank = if empty { blank + 1 } else { 0 };
         }
         let there = bare(there);
-        if !want.is_empty() && (there.is_empty() || !want.contains(&there)) {
+        // More empty rows at the end than the text has: that's all of it.
+        let empty = |l: &&String| l.trim().is_empty();
+        let ends = blank > e.lines.iter().filter(empty).count();
+        let right = match (e.scroll == 0, ends) {
+            (true, true) => want == there,
+            (true, false) => want.starts_with(&there),
+            (false, true) => want.ends_with(&there),
+            (false, false) => want.contains(&there),
+        };
+        if !want.is_empty() && (there.is_empty() || !right) {
             return fault(
                 "the screen doesn't show the words",
                 format!(

@@ -169,6 +169,7 @@ fn the_story_comes_first_in_a_session() {
         .iter()
         .map(|c| c.path.starts_with("manuscript"))
         .collect();
+    assert!(story.contains(&true), "the scenes are there");
     assert!(story.contains(&false), "the notebook is there too");
     assert!(story.is_sorted_by(|a, b| a >= b), "{story:?}");
 }
