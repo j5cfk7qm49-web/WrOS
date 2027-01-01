@@ -2013,6 +2013,7 @@ mod tests {
             "ab\\\ncd %% ef\\\ngh %% ij\nkl",
             "%%ab%% *cd* %%ef\ngh%% ij **kl** %%mn\nop%%",
             "ab %% cd ef\n\ngh ij",
+            "ab %% cd\nef *gh*\nij",
         ];
         let book = |text: &str| -> String {
             let text = crate::notes::strip_notes(text);
@@ -2027,7 +2028,12 @@ mod tests {
             let mut places = Vec::new();
             for y in 0..was.lines.len() {
                 let face = was.face(y);
-                let stands = |&x: &usize| face.stand(x) == x && x >= face.front;
+                // Between the two signs of a fence that shows is no place for
+                // this: whoever parts one means to.
+                let sign = |k: usize| face.cells.get(k).is_some_and(|c| c.c == '%');
+                let parts =
+                    |x: usize| face.slot(x) > 0 && sign(face.slot(x) - 1) && sign(face.slot(x));
+                let stands = |&x: &usize| face.stand(x) == x && x >= face.front && !parts(x);
                 places.extend((0..=was.line_len(y)).filter(stands).map(|x| (y, x)));
             }
             let mut look = |what: String, now: &str| {
@@ -2059,7 +2065,7 @@ mod tests {
                 for (name, act) in acts {
                     // Who rubs out or parts a sign that shows means to.
                     let (left, right) = (k > 0 && sign(cells.get(k - 1)), sign(cells.get(k)));
-                    if left && right || left && name == "Backspace" || right && name == "Delete" {
+                    if left && name == "Backspace" || right && name == "Delete" {
                         continue;
                     }
                     let mut e = page(text);
@@ -2124,6 +2130,7 @@ mod tests {
     #[test]
     fn what_is_pasted_into_a_note_stays_out_of_the_book() {
         let text = "She left. %%ask Bo%% It rained.";
+        let never_closed = "She left.\nIt rained. %%ask Bo";
         let mut wrong = Vec::new();
         for pasted in [
             "The ship had two masts.\n\n%%see%% It sank in June.",
@@ -2144,6 +2151,17 @@ mod tests {
                     letters(&text) == letters("She left. ask Bo It rained.") + letters(pasted);
                 if book != "She left. It rained." || !whole {
                     wrong.push(format!("{pasted:?} before {at:?}: {text:?}"));
+                }
+            }
+            for x in ["It rained. %%".len(), "It rained. %%ask".len()] {
+                let mut e = page(never_closed);
+                e.place(1, x);
+                e.insert_str(pasted);
+                let text = e.text();
+                let book = crate::notes::strip_notes(&text);
+                let book = book.split_whitespace().collect::<Vec<_>>().join(" ");
+                if book != "She left. It rained." {
+                    wrong.push(format!("{pasted:?} at {x} of the last line: {text:?}"));
                 }
             }
         }

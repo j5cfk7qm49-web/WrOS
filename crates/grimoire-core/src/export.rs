@@ -5365,6 +5365,15 @@ mod tests {
         assert!(out.is_err());
     }
     #[test]
+    fn a_quotation_that_begins_with_a_number_and_a_star_stays_words_in_markdown() {
+        let s = "> 24.  * the rest";
+        assert_eq!(
+            md_paragraphs(s, &Pictures::default()),
+            "> 24\\.  * the rest"
+        );
+    }
+
+    #[test]
     fn r3_text_quoted_list() {
         let s = "> - Outer\n>   - Inner";
         assert_eq!(md_paragraphs(s, &Pictures::default()), s);
