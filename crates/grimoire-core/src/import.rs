@@ -301,6 +301,24 @@ pub fn make_book(root: &Path, draft: &Draft) -> Result<()> {
 thread_local! {static BLOCK_ROLLBACK: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
 #[cfg(test)]
 thread_local! {static WRITE_BEFORE_LAST: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
+/// What the files at `path` say, each under its path. Links aren't followed.
+fn told(path: &Path, out: &mut Vec<(std::path::PathBuf, Vec<u8>)>) -> std::io::Result<()> {
+    use sha2::{Digest, Sha256};
+    let kind = path.symlink_metadata()?;
+    if kind.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            told(&entry?.path(), out)?;
+        }
+    } else if kind.is_file() {
+        let mut hash = Sha256::new();
+        std::io::copy(&mut std::fs::File::open(path)?, &mut hash)?;
+        out.push((path.to_path_buf(), hash.finalize().to_vec()));
+    } else {
+        out.push((path.to_path_buf(), Vec::new()));
+    }
+    Ok(())
+}
+
 /// Everything in `staging` goes into `root`, or nothing does. The manuscript
 /// is the last to go: a folder that has one is a book.
 fn move_in(staging: &Path, root: &Path, preserve: &mut bool) -> Result<()> {
@@ -308,6 +326,13 @@ fn move_in(staging: &Path, root: &Path, preserve: &mut bool) -> Result<()> {
         .map(|e| Ok(e?.file_name()))
         .collect::<std::io::Result<_>>()?;
     names.sort_by_key(|n| n == "manuscript");
+    let whole = || -> std::io::Result<_> {
+        let mut all = Vec::new();
+        told(staging, &mut all)?;
+        all.sort();
+        Ok(all)
+    };
+    let before = whole()?;
     for (i, name) in names.iter().enumerate() {
         #[cfg(test)]
         if i == 1 && BLOCK_ROLLBACK.replace(false) {
@@ -342,6 +367,14 @@ fn move_in(staging: &Path, root: &Path, preserve: &mut bool) -> Result<()> {
                 return Err(e).context(format!(
                     "The import stopped. Some files stayed in place. {}. The rest are in {}.",
                     left.join(", "),
+                    staging.display()
+                ));
+            }
+            // Another program may have written in what was already in place.
+            if i > 0 && whole().ok().as_ref() != Some(&before) {
+                *preserve = true;
+                return Err(e).context(format!(
+                    "The import stopped. The new files changed meanwhile, so they're kept in {}.",
                     staging.display()
                 ));
             }

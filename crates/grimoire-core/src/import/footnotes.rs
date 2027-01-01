@@ -184,10 +184,10 @@ pub(super) fn go_with_their_scenes(draft: &mut Draft) -> Result<()> {
                 }
                 let marks: Vec<Option<Place>> = (pages[from].notes[n].marks.iter())
                     .map(|(label, _)| find(from, label))
-                    // One that can't leave its page stays there.
-                    .map(|found| found.filter(|&(q, n)| q == p || pages[q].notes[n].whole))
                     .collect();
-                wanted[p].extend(marks.iter().flatten());
+                // One that can't leave its page stays there.
+                let comes = |&&(q, n): &&Place| q == p || pages[q].notes[n].whole;
+                wanted[p].extend(marks.iter().flatten().filter(comes));
                 if from == p {
                     pages[from].notes[n].used_here = true;
                     continue;
@@ -223,12 +223,33 @@ pub(super) fn go_with_their_scenes(draft: &mut Draft) -> Result<()> {
                 coming[p].push(moved);
             }
         }
-        // Those that nobody asked for stay, with what they mention.
-        for (p, (page, wanted)) in pages.iter_mut().zip(&mut wanted).enumerate() {
-            let stay = |n: &&mut Note| !n.used_here && !n.used_elsewhere;
-            for note in page.notes.iter_mut().filter(stay) {
-                note.used_here = true;
-                wanted.extend(note.marks.iter().filter_map(|(label, _)| find(p, label)));
+        // Those that nobody asked for stay, with what they mention. First the ones that no other
+        // mentions. Of a few that mention only each other, the first has the rest.
+        let stay: Vec<Place> = (pages.iter().enumerate())
+            .flat_map(|(p, page)| (0..page.notes.len()).map(move |n| (p, n)))
+            .filter(|&(p, n)| !pages[p].notes[n].used_here && !pages[p].notes[n].used_elsewhere)
+            .collect();
+        let mentioned = |p: usize, (from, n): Place| {
+            let marks = pages[from].notes[n].marks.iter();
+            marks
+                .filter_map(move |(label, _)| find(from, label))
+                .filter(move |&place| place != (from, n))
+                .filter(|&(q, n)| q == p || pages[q].notes[n].whole)
+                .collect::<Vec<_>>()
+        };
+        let under: HashSet<Place> = stay.iter().flat_map(|&at| mentioned(at.0, at)).collect();
+        let (under, first): (Vec<_>, Vec<_>) = stay.iter().partition(|at| under.contains(at));
+        let mut has: HashSet<Place> = HashSet::new();
+        for at in first.into_iter().chain(under) {
+            if has.contains(&at) {
+                continue;
+            }
+            wanted[at.0].push_back(at);
+            let mut next = vec![at];
+            while let Some(note) = next.pop() {
+                if has.insert(note) {
+                    next.extend(mentioned(at.0, note));
+                }
             }
         }
         if wanted.iter().all(VecDeque::is_empty) {

@@ -947,7 +947,8 @@ fn printable<'t>(p: &Project, body: &'t str) -> Cow<'t, str> {
 }
 
 /// `text` without the spaces and empty lines around it. A number or a dot
-/// behind a space is no sign of a list, so there one space stays.
+/// behind a space is no sign of a list, and a backslash there goes on in the
+/// next line, so there one space stays.
 fn trimmed(text: &str) -> &str {
     use crate::clean::{Block, Scan};
     let text = text.trim_end();
@@ -956,6 +957,7 @@ fn trimmed(text: &str) -> &str {
     let space = text[..start].chars().next_back().filter(|&c| c != '\n');
     match Scan::default().kind(words).0 {
         Block::Number(_) | Block::Bullet => &text[start - space.map_or(0, char::len_utf8)..],
+        _ if words.starts_with("\\\n") => &text[start - space.map_or(0, char::len_utf8)..],
         _ => words,
     }
 }
@@ -991,7 +993,7 @@ pub(crate) fn prose<'t>(p: &Project, body: &'t str, hyphen: typeset::SpacedHyphe
 /// An export sets alignment once per paragraph. Read later side signs
 /// as formatting too, so they never become words in a continuation.
 fn continuation_words(body: &str) -> Option<String> {
-    if !body.contains("\\\n{.") {
+    if !body.contains("\\\n") || !body.contains("\n{.") {
         return None;
     }
     let lines: Vec<_> = body.split('\n').collect();
@@ -1638,11 +1640,16 @@ fn empty_sign(line: &str, (kind, sign): (crate::clean::Block, usize)) -> bool {
 }
 
 /// The first paragraph of `text`, and what comes after it. That is a line,
-/// and the next one too where a backslash ends it.
-fn paragraph(text: &str) -> (&str, &str) {
+/// and the next one too where it goes on, as on the page.
+fn paragraph<'a>(text: &'a str, mut at: crate::clean::At, source: &[bool]) -> (&'a str, &'a str) {
     let line = |from: usize| text[from..].find('\n').map_or(text.len(), |n| from + n);
     let (mut start, mut end) = (0, line(0));
-    while crate::clean::goes_on(text[start..end].trim(), start > 0) {
+    for next in 1.. {
+        at.scan = at.after(&text[start..end]);
+        if !at.scan.is_continued() {
+            break;
+        }
+        at.source = source.get(next).is_some_and(|&source| source);
         let next = line((end + 1).min(text.len()));
         if end == text.len() || text[end + 1..next].trim().is_empty() {
             // Nothing comes after it, so it says nothing.
@@ -1676,16 +1683,16 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
         let offset = body.len() - rest.trim_start_matches([' ', '\t']).len();
         let coded = code.as_mut().is_some_and(|inside| inside(offset));
         boxed = coded && (boxed || ["```", "~~~"].iter().any(|f| body[offset..].starts_with(f)));
-        let (l, after) = if coded {
-            let end = rest.find('\n').unwrap_or(rest.len());
-            (rest[..end].trim(), &rest[end..])
-        } else {
-            paragraph(rest)
-        };
         let at = crate::clean::At {
             scan: *scan,
             source: source[y],
             ..Default::default()
+        };
+        let (l, after) = if coded {
+            let end = rest.find('\n').unwrap_or(rest.len());
+            (rest[..end].trim(), &rest[end..])
+        } else {
+            paragraph(rest, at, &source[y..])
         };
         let kind = at.kind(lines[y]);
         let count = rest[..rest.len() - after.len()]

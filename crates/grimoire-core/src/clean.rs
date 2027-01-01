@@ -138,7 +138,8 @@ pub(crate) fn protect_number(text: &mut String) -> Option<usize> {
 
 fn number(text: &str) -> Option<(u32, usize)> {
     let dot = number_dot(text)?;
-    text[dot..].starts_with(". ").then_some(())?;
+    // "02." is the writer's own, and a list would show it as "2."
+    (text[dot..].starts_with(". ") && !text.starts_with('0')).then_some(())?;
     Some((text[..dot].parse().ok()?, dot))
 }
 

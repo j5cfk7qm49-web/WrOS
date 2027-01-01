@@ -125,7 +125,8 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
     };
     let name = path.display().to_string();
     let doc = words_part(&xml, &name)?.with_context(|| format!("{name} is empty"))?;
-    let parts = package.parts_of(&main);
+    // Without this list, notes and comments under other names would be gone without a sign.
+    let parts = package.parts_of(&main)?;
     let text = |package: &mut Package, kind: &str| -> Result<String> {
         if let Some(part) = parts.get(kind)
             && let Some(xml) = package.text(part)?
@@ -268,7 +269,9 @@ impl Package {
 
     /// The file with the book in it: its name and its words.
     fn main(&mut self) -> Result<Option<(String, String)>> {
-        let named = self.parts_of("").remove("officeDocument");
+        // A book under the usual name is found without the list.
+        let named = self.parts_of("").unwrap_or_default();
+        let named = named.get("officeDocument").cloned();
         for name in named.into_iter().chain(["word/document.xml".into()]) {
             if let Some(xml) = self.text(&name)? {
                 return Ok(Some((name, xml)));
@@ -278,21 +281,22 @@ impl Package {
     }
 
     /// The files that `name` points at, by their kind: "styles".
-    fn parts_of(&mut self, name: &str) -> HashMap<String, String> {
+    fn parts_of(&mut self, name: &str) -> Result<HashMap<String, String>> {
         let file = name.rsplit('/').next().unwrap_or_default();
         let list = beside(name, &format!("_rels/{file}.rels"));
-        let xml = self.text(&list).ok().flatten().unwrap_or_default();
-        let Ok(doc) = parse(&xml, "") else {
-            return HashMap::new();
+        let Some(xml) = self.text(&list)? else {
+            return Ok(HashMap::new());
         };
-        doc.root_element()
+        let doc = parse(&xml, "the list of parts in this Word file")?;
+        let parts = doc.root_element();
+        Ok(parts
             .children()
             .filter(|r| r.attribute("TargetMode") != Some("External"))
             .filter_map(|r| {
                 let kind = r.attribute("Type")?.rsplit('/').next()?;
                 Some((kind.to_string(), beside(name, r.attribute("Target")?)))
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -547,7 +551,8 @@ impl ListLevel {
     fn read(level: Xml) -> Self {
         Self {
             restart: number(level, "lvlRestart"),
-            start: number(level, "start").unwrap_or(1),
+            // The format's own rule, and Word's.
+            start: number(level, "start").unwrap_or(0),
             text: val(level, "lvlText")
                 .unwrap_or("")
                 .chars()
@@ -570,6 +575,10 @@ struct LevelOverride {
 struct Lists {
     plans: HashMap<String, String>,
     levels: HashMap<(String, u8), ListLevel>,
+    /// The list styles that plans have their levels from, and the plan that
+    /// each style is.
+    styled: HashMap<String, String>,
+    styles: HashMap<String, String>,
     overrides: HashMap<String, [Option<LevelOverride>; 9]>,
 }
 
@@ -600,6 +609,14 @@ impl Lists {
                     let Some(plan) = attr(n, "abstractNumId") else {
                         continue;
                     };
+                    if let Some(style) = val(n, "numStyleLink") {
+                        out.styled
+                            .insert(WordId::canonical(plan), style.to_string());
+                    }
+                    if let Some(style) = val(n, "styleLink") {
+                        out.styles
+                            .insert(style.to_string(), WordId::canonical(plan));
+                    }
                     for level in n.children().filter(|c| word(*c) == "lvl") {
                         let Some(at) = attr(level, "ilvl").and_then(|n| n.parse().ok()) else {
                             continue;
@@ -632,7 +649,10 @@ impl Lists {
             return Some(level);
         }
         let plan = self.plans.get(list)?;
-        self.levels.get(&(plan.clone(), at))
+        self.levels.get(&(plan.clone(), at)).or_else(|| {
+            let plan = self.styles.get(self.styled.get(plan)?)?;
+            self.levels.get(&(plan.clone(), at))
+        })
     }
 
     fn style_level(&self, list: &str, style: &str) -> Option<u8> {

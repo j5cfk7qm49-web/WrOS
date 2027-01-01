@@ -759,11 +759,17 @@ impl Writer<'_> {
     ) {
         let label: String = chars[cell.from..cell.to].iter().collect();
         let label = normalize(label.trim_start_matches("[^").trim_end_matches(']'));
-        let Some((range, start)) = notes.said.get(&label).filter(|_| told.insert(label)) else {
-            // A note that isn't there, or stands under its first number.
+        let Some((range, start)) = notes.said.get(&label) else {
             self.out.typst.push_str("#super[\\*]");
             return;
         };
+        // Print tells it again under each of its numbers.
+        let again = !told.insert(label);
+        if again && self.out.typst.len() > MOST_AGAIN {
+            self.out.typst.push_str("#super[\\*]");
+            return;
+        }
+        let pieces = self.out.pieces.len();
         self.out.typst.push_str("#footnote[");
         for y in range.clone() {
             let first = y == range.start;
@@ -802,8 +808,16 @@ impl Writer<'_> {
             );
         }
         self.out.typst.push(']');
+        if again {
+            // The scene has these words once, and the cursor is where they
+            // are told first.
+            self.out.pieces.truncate(pieces);
+        }
     }
 }
+
+/// How long a chapter can get before notes are told only once.
+const MOST_AGAIN: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct How {
