@@ -6060,6 +6060,12 @@ mod tests {
             let shown = Fingerprint::read(&copy);
             AFTER_COMPARED.set(Some(|copy| fs::write(copy, "The candle.").unwrap()));
             let done = settle_compared(&root, &copy, how, None, shown);
+            // As a scene of its own it takes nobody's place, whatever it says.
+            if let (Settle::KeepBoth, Ok(done)) = (how, &done) {
+                let kept = done.kept.as_ref().unwrap();
+                assert_eq!(fs::read_to_string(kept).unwrap(), "The candle.");
+                continue;
+            }
             assert!(done.is_err(), "{how:?}");
             assert_eq!(fs::read_to_string(&copy).unwrap(), "The candle.", "{how:?}");
             assert!(!scene.exists(), "{how:?}");
