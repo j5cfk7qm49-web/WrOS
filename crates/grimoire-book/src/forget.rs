@@ -630,6 +630,83 @@ mod tests {
         assert_eq!(rare(&root), Vec::<String>::new());
     }
 
+    /// A note and a pin about words that are still there stay as they are, and
+    /// so does what the writer said in any note.
+    #[test]
+    fn notes_and_pins_keep_what_the_project_still_says() {
+        use grimoire_core::pins;
+        use grimoire_core::review_notes::{Anchor, ReviewNotes};
+        for cut in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let mut store = Store::create(&root).unwrap();
+            let page = fs::read_to_string(root.join(WREN)).unwrap();
+            let said = format!("{page}\nThe {RARE} came in. It was late.\n\nThe end was near.\n");
+            put(&root, WREN, &said);
+            let passage = |words: &str| {
+                let start = said.find(words).unwrap();
+                Anchor::capture(&said, start, start + words.len()).unwrap()
+            };
+            let mut notes = ReviewNotes::load(&root).unwrap();
+            for (words, comment) in [
+                (RARE, "Which one?"),
+                ("It was late.", "How late?"),
+                ("end was near", "Too soon."),
+            ] {
+                let about = passage(words);
+                notes
+                    .update(|all| all.add(WREN, about, comment.into()))
+                    .unwrap();
+            }
+            let mut board = pins::Store::load(&root).unwrap();
+            for words in [RARE, "It was late."] {
+                let text = words.to_string();
+                let pinned = board.update(|all| {
+                    let id = all.add(WREN.into())?;
+                    let pin = all.pins.iter_mut().find(|p| p.id == id).unwrap();
+                    pin.anchor = Some(pins::Anchor::Quote { text });
+                    Ok(())
+                });
+                pinned.unwrap();
+            }
+            store.take_in(true).unwrap();
+            put(
+                &root,
+                WREN,
+                &said.replace(&format!("The {RARE} came in. "), ""),
+            );
+            store.take_in(true).unwrap();
+            if cut {
+                let note = Note {
+                    number: store.book.number().0,
+                    keep_drafts: false,
+                    drive: false,
+                };
+                let note = serde_json::to_string(&note).unwrap();
+                put(&root, &format!("{DIR}/{NOTE}"), &note);
+                drop(store);
+                Store::open(&root).unwrap();
+            } else {
+                store.forget(false).unwrap();
+            }
+            assert_eq!(rare(&root), Vec::<String>::new(), "cut off: {cut}");
+            let now = fs::read_to_string(root.join(WREN)).unwrap();
+            let notes = ReviewNotes::load(&root).unwrap().value.notes;
+            let about = |comment: &str| {
+                let note = notes.iter().find(|n| n.current.comment == comment);
+                let (start, end) = note.unwrap().current.anchor.locate(&now)?;
+                Some(now[start..end].to_string())
+            };
+            assert_eq!(about("Which one?"), None);
+            assert_eq!(about("How late?").unwrap(), "It was late.");
+            assert_eq!(about("Too soon.").unwrap(), "end was near");
+            let pins = pins::Store::load(&root).unwrap().state.pins;
+            assert_eq!(pins.len(), 2);
+            assert_eq!(pins[0].anchor, None);
+            assert!(pins[1].anchor.is_some());
+        }
+    }
+
     /// The book has them too, once it took in the folder.
     #[test]
     fn saved_variants_leave_the_book_too() {

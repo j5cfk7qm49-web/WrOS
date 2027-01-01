@@ -1700,6 +1700,25 @@ mod tests {
         );
     }
 
+    #[test]
+    fn reading_places_still_come_after_a_restart_gave_the_disk_another_number() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (library, reader) = (root.join("library"), root.join("reader"));
+        fs::create_dir(&library).unwrap();
+        fs::create_dir(&reader).unwrap();
+        let place = tempfile::NamedTempFile::new_in(&root).unwrap();
+        fs::write(place.path(), "page 3").unwrap();
+        let target = reader.join("a.json");
+        let staged = [(place.into_temp_path(), target.clone())];
+        let (mut places, missing) = stage_reading_places(&library, &staged).unwrap();
+        assert_eq!((places.len(), missing), (1, 0));
+        places[0].parent.0 += 1;
+        resume_reading_places(&library, &mut places);
+        assert_eq!(fs::read(&target).ok().as_deref(), Some(&b"page 3"[..]));
+        assert!(places.is_empty());
+    }
+
     /// Documents is on a drive of its own, and it's out for a moment.
     #[test]
     fn books_still_come_after_the_drive_with_documents_was_out() {

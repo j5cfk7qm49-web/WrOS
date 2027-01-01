@@ -1097,6 +1097,28 @@ mod tests {
         assert!(!after.starts_with("Complete"), "{after}");
     }
 
+    /// Nobody can wait for a stick that never comes back.
+    #[test]
+    fn a_project_that_stays_away_isnt_waited_for_forever() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        red.run();
+        red.says("offline");
+        fs::write(lamp.join("images/lamp.png"), "Another lamp").unwrap();
+        red.run();
+        fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+        fs::remove_dir_all(&lamp).unwrap();
+        for (days, says) in [(29, "Not complete"), (31, "Complete")] {
+            let thing = red.copier.kept.things.get_mut(&lamp).unwrap();
+            thing.behind = Some(Utc::now() - chrono::Duration::days(days));
+            let kept = serde_json::to_vec(&red.copier.kept).unwrap();
+            fs::write(red.dir.path().join("state").join(KEPT), kept).unwrap();
+            assert_eq!(red.run(), None, "{days} days");
+            let line = red.copier.line();
+            assert!(line.starts_with(says), "{days} days: {line}");
+        }
+    }
+
     #[test]
     fn a_failed_check_replaces_complete_until_a_check_succeeds() {
         let mut red = Laptop::new();

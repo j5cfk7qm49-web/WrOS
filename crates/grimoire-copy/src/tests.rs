@@ -645,6 +645,29 @@ fn a_laptop_doesnt_delete_what_another_one_is_just_sending() {
     assert_eq!(blue.unwrap().missing, Vec::<String>::new());
 }
 
+/// The other way round: this one tidies up, and the other copy needs a file
+/// that was there already.
+#[test]
+fn a_laptop_doesnt_delete_what_another_ones_new_copy_needs() {
+    let shelf = StandIn::default();
+    copy(&shelf, &files(&[("map.png", "a map")]), "red", 1);
+    copy(&shelf, &files(&[("map.png", "a better map")]), "red", 2);
+    let dir = tempfile::tempdir().unwrap();
+    let out = outgoing(dir.path(), &files(&[("map.png", "the best map")]), "red", 3);
+    let mut asked = false;
+    send(&shelf, &out, &mut Marks::default(), &mut || {
+        if !std::mem::replace(&mut asked, true) {
+            copy(&shelf, &files(&[("map.png", "a map")]), "blue", 2);
+        }
+        true
+    })
+    .unwrap();
+    assert!(asked);
+    let found = look(&shelf).unwrap().found;
+    let blue = found.iter().find(|f| f.manifest.device.id == "blue");
+    assert_eq!(blue.unwrap().missing, Vec::<String>::new());
+}
+
 #[test]
 fn a_copy_from_before_the_past_was_forgotten_goes() {
     let shelf = StandIn::default();

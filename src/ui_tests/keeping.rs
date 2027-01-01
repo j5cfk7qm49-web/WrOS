@@ -100,6 +100,35 @@ fn ctrl_s_doesnt_say_saved_when_the_words_went_beside_the_scene() {
     assert!(said.contains("changed elsewhere"), "it says {said:?}");
 }
 
+/// The same when the scene is opened again before its words were saved.
+#[test]
+fn opening_a_scene_says_that_its_words_went_beside_it() {
+    let root = book("opened-beside", true);
+    let mut d = Desk::open(root.clone(), 120, 35);
+    let open = |d: &mut Desk, nth: usize| {
+        let app = &mut d.app;
+        let scene = |&row: &usize| {
+            let node = &app.project.nodes[app.visible[row]];
+            node.kind == grimoire_core::project::Kind::Scene
+        };
+        app.sel = (0..app.visible.len()).filter(scene).nth(nth).unwrap();
+        app.focus = Focus::Tree;
+        d.key(KeyCode::Enter);
+        d.app.open.unwrap()
+    };
+    let first = open(&mut d, 0);
+    d.app.focus = Focus::Editor;
+    d.typed("Words about a lantern.");
+    assert_ne!(open(&mut d, 1), first);
+    let scene = d.app.project.nodes[first].path.clone();
+    fs::write(&scene, "Written on the other laptop.\n").unwrap();
+    assert_eq!(open(&mut d, 0), first);
+    let words = d.app.editor.text();
+    assert!(words.contains("Written on the other laptop."), "{words}");
+    let said = d.app.msg.clone();
+    assert!(said.contains("changed elsewhere"), "it says {said:?}");
+}
+
 #[test]
 fn words_are_saved_when_earlier_versions_cant_be_kept() {
     let root = book("no-history", true);
