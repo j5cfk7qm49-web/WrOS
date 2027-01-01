@@ -959,14 +959,22 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     } else {
         keep(state, &mut coming)?;
     }
+    const UNAVAILABLE: &str = "Commonplace can't be opened. Downloads will try again.";
+    // Another library, or what lies there while the drive is out.
+    #[cfg(unix)]
+    let another = |coming: Coming| {
+        if drive_is_out(&coming) {
+            return Err(UNAVAILABLE.into());
+        }
+        retire_media(state, coming, true)
+    };
     #[cfg(unix)]
     if let Some(expected) = coming.folder
         && let Ok(now) = library.symlink_metadata().map(identity)
         && !same_folder(now, expected)
     {
-        return retire_media(state, coming, true);
+        return another(coming);
     }
-    const UNAVAILABLE: &str = "Commonplace can't be opened. Downloads will try again.";
     let (_root, at) = match project_folder(&library, Path::new("")) {
         Ok(held) => held,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !drive_is_out(&coming) => {
@@ -980,7 +988,7 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     let held = _root.metadata().map(identity).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     if (coming.folder).is_some_and(|expected| !same_folder(held, expected)) {
-        return retire_media(state, coming, true);
+        return another(coming);
     }
     let moved = || -> Result<bool, String> {
         #[cfg(unix)]

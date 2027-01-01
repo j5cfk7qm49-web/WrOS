@@ -10,7 +10,7 @@ use crate::books;
 use crate::drive_shelf::DriveShelf;
 use chrono::{DateTime, Local, Utc};
 use grimoire_book::alone::Alone;
-use grimoire_book::convert::has_moved;
+use grimoire_book::convert::{has_moved, moved_to};
 use grimoire_book::store::{had_one, is_there};
 use grimoire_copy::{
     Device, Kind, Marks, Outgoing, Shelf, Source, Trouble, Waiting, brain, explain, send_recording,
@@ -109,13 +109,32 @@ impl Thing {
             return false;
         };
         late.iter().all(|had| {
-            there.iter().any(|(now, _)| {
-                let apart = now.changed - had.changed;
-                // A stick can keep the time in steps of two seconds.
-                now.size == had.size && apart.num_milliseconds().abs() <= 2000
-            })
+            there
+                .iter()
+                .any(|(now, _)| now.size == had.size && same_time(now.changed, had.changed))
         })
     }
+}
+
+/// Is `now` the time `had`, as another drive keeps it? A stick has steps of two
+/// seconds, and others have finer ones. A time between the steps is its own.
+fn same_time(now: DateTime<Utc>, had: DateTime<Utc>) -> bool {
+    let nanos = |t: DateTime<Utc>| {
+        i128::from(t.timestamp()) * 1_000_000_000 + i128::from(t.timestamp_subsec_nanos())
+    };
+    let (now, had) = (nanos(now), nanos(had));
+    let steps = [
+        100,
+        1_000,
+        1_000_000,
+        10_000_000,
+        1_000_000_000,
+        2_000_000_000,
+    ];
+    now == had
+        || steps
+            .iter()
+            .any(|step| now % step == 0 && (now - had).abs() < *step)
 }
 
 /// How a file was.
@@ -448,6 +467,8 @@ impl Copier {
         }
         self.next = Some(Instant::now() + EVERY);
         self.stop = Arc::default();
+        // A new project can have the place of one that was deleted.
+        self.deleted.retain(|root| !root.exists());
         let run = Run {
             shelf: DriveShelf::new(script, env, self.stop.clone())
                 .with_consent(self.state.join(AGREED)),
@@ -719,6 +740,10 @@ impl Run {
             // yet. One that was deleted or has moved isn't behind.
             let all: Vec<(PathBuf, Thing)> = kept.things.clone().into_iter().collect();
             for (root, thing) in &mut kept.things {
+                // The old folder stays when its project is in the new format.
+                if thing.old && has_moved(root) && moved_to(root).is_some() {
+                    thing.let_go();
+                }
                 if root.exists() || !thing.lacks_something() {
                     continue;
                 }

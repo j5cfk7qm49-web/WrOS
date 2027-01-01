@@ -36,7 +36,12 @@ impl Album {
         let held = match known {
             Some((_, held)) => held.clone(),
             None => {
-                let facts = pictures::read(&at).ok().map(|p| p.facts);
+                let facts = match pictures::read(&at) {
+                    Ok(picture) => Some(picture.facts),
+                    // It can't be read now, and nothing is known about it.
+                    Err(e) if e.chain().any(|e| e.is::<std::io::Error>()) => return None,
+                    Err(_) => None,
+                };
                 let held = facts.filter(|f| f.dots() <= MOST_DOTS).map(|facts| {
                     let name = format!("{:016x}.{}", hash_of((file, stamp)), facts.kind.ext());
                     Held { name, facts }
