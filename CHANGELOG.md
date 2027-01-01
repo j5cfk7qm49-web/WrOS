@@ -12,6 +12,8 @@
 - If the power went while a file in the library was moving, the library could refuse to open after the restart. It opens now and finishes the move.
 - On the graphical desk, a keyboard layout you try in *Settings* works at once. Before, the keys changed only at your next sign-in.
 - Delete the scene you have open, and *Edit › Undo* brings it back, just like `Ctrl-Z`. Before, it asked you to open a scene first.
+- Replace a word in the whole project, delete a scene or chapter and undo both: the old word comes back everywhere. Before, a scene that had been in the Trash could keep the new one.
+- If *Project Format* changes in another program while you write in it, your version stands right under it in the outline, and *Settle conflicts…* lists it. Before, WrOS kept your words in a file but never showed it.
 - In Outline, *Edit › Undo* takes back your last change to the list, just like `Ctrl-Z`. Before, it asked you to open a note first.
 - If another program changes a scene right before you press `Ctrl-Z`, WrOS tells you that the change is still there. Before, it said "undid".
 - Empty headings no longer add scene breaks to an export.

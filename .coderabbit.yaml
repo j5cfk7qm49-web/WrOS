@@ -42,10 +42,13 @@ reviews:
           above it, past ordinary paragraphs but not past a heading or scene break, has the number
           before it. "1984. That was the year" is plain text.
         - With formatting shown, one line pasted alone on an empty line becomes a heading, list item
-          or quotation. Typed signs, and lines pasted beside other words, stay as words.
+          or quotation. Typed signs, and one line pasted beside other words, stay as words. Of
+          several pasted lines, the last can keep its sign though words follow it.
         - Chapters and parts can be renamed, moved, deleted and brought back on a network drive.
           Where the drive can't refuse a taken name, WrOS looks right before it renames.
+        - A project has one format page. Of a conflict over it, one version is kept.
         Also on purpose:
+        - WrOS's launcher says which session it is in WROS_SESSION. Other variables don't count.
         - "Forget history" keeps encrypted backups, as the last way back, and the help says so.
         - Inside a paragraph with line breaks, "-" can begin a list and a number never does.
         - Each name in Brain's Library is a hard link to one file, so they share a file system.
