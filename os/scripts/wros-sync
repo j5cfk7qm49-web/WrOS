@@ -36,6 +36,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unicodedata
 import uuid
@@ -837,39 +838,53 @@ class Service:
             raise CopyTrouble('offline', 'The upload disappeared before it could be saved.')
         return {}
 
-    def copy_duplicates(self, at, staged, size, sha256, room):
+    def copy_duplicates(self, at, staged, size, sha256):
+        """Is a good one among the files of this name? Then it's in `staged`."""
         # A lookup by name can always pick the same broken object. List the
         # folder instead. cat writes matching files consecutively in any order.
+        # Each goes over the one before it: there may be no room for two.
         folder, _, leaf = at.rpartition('/')
         if not re.fullmatch(r'[A-Za-z0-9_.-]+', leaf):
-            return
-        with staged.open('w+b') as stream:
-            self.copy_rclone('cat', folder, '--max-depth', '1', '--include', '/' + leaf,
-                             '--min-size', f'{size}b', '--max-size', f'{size}b',
-                             '--max-transfer', f'{room}b', '--cutoff-mode', 'hard',
-                             size=size, stdout=stream)
-            stream.seek(0)
-            while True:
-                digest = hashlib.sha256()
-                left = size
-                while left:
-                    block = stream.read(min(left, 1024 * 1024))
-                    if not block:
-                        return
-                    digest.update(block)
-                    left -= len(block)
-                if digest.hexdigest() == sha256:
-                    start = stream.tell() - size
-                    if start:
-                        with staged.open('r+b') as out:
-                            stream.seek(start)
-                            while out.tell() < size:
-                                block = stream.read(min(size - out.tell(), 1024 * 1024))
-                                if not block:
-                                    return
-                                out.write(block)
-                    stream.truncate(size)
-                    return
+            return False
+        reading, writing = os.pipe()
+        found, failed = [], []
+
+        def take():
+            try:
+                with os.fdopen(reading, 'rb') as stream, staged.open('wb') as out:
+                    while True:
+                        digest, left = hashlib.sha256(), size
+                        out.seek(0)
+                        while left:
+                            block = stream.read(min(left, 1024 * 1024))
+                            if not block:
+                                return
+                            digest.update(block)
+                            out.write(block)
+                            left -= len(block)
+                        if digest.hexdigest() == sha256:
+                            found.append(True)
+                            return
+            except OSError as error:
+                failed.append(error)
+
+        taking = threading.Thread(target=take)
+        taking.start()
+        trouble = None
+        try:
+            with os.fdopen(writing, 'wb') as stream:
+                self.copy_rclone('cat', folder, '--max-depth', '1', '--include', '/' + leaf,
+                                 '--min-size', f'{size}b', '--max-size', f'{size}b', size=size, stdout=stream)
+        except CopyTrouble as error:
+            # Nobody reads on once the good one is here, and rclone calls that an error.
+            trouble = error
+        finally:
+            taking.join()
+        if failed:
+            raise failed[0]
+        if trouble and not found:
+            raise trouble
+        return bool(found)
 
     def copy_get(self, name, path, size=0, sha256=None):
         at = copy_name(name)
@@ -890,14 +905,19 @@ class Service:
             raise CopyTrouble('here', 'There is not enough free space on this laptop.')
         with tempfile.TemporaryDirectory(prefix='.wros-copy-', dir=parent) as temp:
             staged = Path(temp) / 'download'
-            found = self.copy_rclone('copyto', at, str(staged), '--max-transfer', f'{room}b',
-                                     '--cutoff-mode', 'hard', size=size)
+            try:
+                found = self.copy_rclone('copyto', at, str(staged), '--max-transfer', f'{room}b',
+                                         '--cutoff-mode', 'hard', size=size)
+            except CopyTrouble as trouble:
+                # There is room for the right one, so what it found is another.
+                if not (trouble.kind == 'here' and sha256 and size > 0
+                        and self.copy_duplicates(at, staged, size, sha256)):
+                    raise
+                found = True
             if found is None or not stat.S_ISREG(staged.lstat().st_mode):
                 raise CopyTrouble('missing', 'It is not on Google Drive any more.')
             if sha256 and (staged.stat().st_size != size or digests(staged)[1] != sha256):
-                if size > 0:
-                    self.copy_duplicates(at, staged, size, sha256, room)
-                if staged.stat().st_size != size or digests(staged)[1] != sha256:
+                if not size or not self.copy_duplicates(at, staged, size, sha256):
                     raise CopyTrouble('missing', 'No file with that name matches the copy.')
             publish_new(staged, pinned)
         return {}

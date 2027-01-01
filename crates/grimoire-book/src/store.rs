@@ -802,8 +802,10 @@ impl Store {
         let writing = self.storage_path().join(WRITING);
         let noted = self.note_write(&there, &want, &had, &folders)?;
         // Somebody may type between the look and the write. Their words win.
+        // And a copy of the project that came in its place says the same.
         let root = self.root.clone();
         let still = |at: &str| -> Result<()> {
+            self.check_there()?;
             let now = bytes_at(&root.join(at)).with_context(|| format!("reading {at}"))?;
             if now.as_deref() != there.get(at).map(|t| t.as_bytes()) {
                 bail!("{at} was changed just now");
@@ -835,6 +837,7 @@ impl Store {
             done.push(at.clone());
         }
         for at in had.difference(&folders) {
+            self.check_there()?;
             put_folder(&self.root, at, &folders)?;
         }
         self.look()?;
