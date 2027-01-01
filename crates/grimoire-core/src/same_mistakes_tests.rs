@@ -226,6 +226,9 @@ fn a_scene_keeps_its_chapter_when_the_power_goes_during_a_rename() {
         for entry in fs::read_dir(to.parent().unwrap()).unwrap().flatten() {
             let name = entry.file_name().into_string().unwrap();
             if entry.path() != to && !name.starts_with(".wros-pouring-") {
+                // The program that made the note is no more.
+                let me = format!(".wros-displaced-{}-", std::process::id());
+                let name = name.replace(&me, &format!(".wros-displaced-{GONE}-"));
                 let copy = left.path().join("manuscript/01-One").join(name);
                 fs::copy(entry.path(), copy).unwrap();
             }

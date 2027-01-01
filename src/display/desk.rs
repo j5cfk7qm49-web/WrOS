@@ -2761,6 +2761,17 @@ mod tests {
         assert!(desk.between_bars);
     }
 
+    /// Where the first menu's title is on the bar.
+    fn a_menus_title(app: &App) -> ratatui::layout::Rect {
+        let mut bar = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 1)).unwrap();
+        bar.draw(|f| crate::ui::draw_top_bar(f, app)).unwrap();
+        let hits = app.bar_hits.borrow();
+        let title = |hit: &crate::app::overlays::BarHit| {
+            matches!(hit, crate::app::overlays::BarHit::Title(_))
+        };
+        hits.iter().find(|(_, hit)| title(hit)).unwrap().0
+    }
+
     /// One view over the whole screen, and a second screen with nothing on it.
     #[test]
     fn the_other_screens_bars_work_while_one_view_is_in_focus() {
@@ -2800,9 +2811,7 @@ mod tests {
             ..Desk::default()
         };
         desk.tick_state(&mut app);
-        let mut bar = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 1)).unwrap();
-        bar.draw(|f| crate::ui::draw_top_bar(f, &app)).unwrap();
-        let title = app.bar_hits.borrow()[0].0;
+        let title = a_menus_title(&app);
         desk.draw(&mut primary, &mut app);
         let click = WindowEvent::PointerButton {
             window: top,
@@ -2839,6 +2848,7 @@ mod tests {
             companions: vec![companion],
             ..Desk::default()
         };
+        let title = a_menus_title(&app);
         desk.draw(&mut primary, &mut app);
         let write = wayland(&desk.companions[0]).unwrap().id;
         let height = app.edit_height;
@@ -2851,7 +2861,6 @@ mod tests {
         desk.input(&mut primary, &mut app, InputEvent::Wayland(scroll));
         assert_eq!(app.edit_height, height);
         // Its first line is its own. The menus are on the bar above it.
-        let title = app.bar_hits.borrow()[0].0;
         let click = WindowEvent::PointerButton {
             window: write,
             cell: CellPos {
