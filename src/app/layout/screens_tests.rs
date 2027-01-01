@@ -94,6 +94,23 @@ fn one_view_alone_can_change_screens() {
     assert_eq!((desk.mode, desk.pending), (Mode::Solo, true));
 }
 
+#[test]
+fn a_second_view_opens_on_the_screen_where_the_first_went() {
+    for open in [Command::OpenBeside(Read), Command::OpenBelow(Read)] {
+        let mut desk = State {
+            mode: Mode::Solo,
+            saved: None,
+            ..state()
+        };
+        desk.command(Command::ToScreen, Write);
+        assert_eq!(desk.command(open, Write), None);
+        assert_eq!(layout(&desk).views(), [Write, Read]);
+        assert_eq!(layout(&desk).screen_of(Write), Some("HDMI-A-1"));
+        assert_eq!(layout(&desk).screen_of(Read), Some("HDMI-A-1"));
+        assert_eq!(desk.mode, Mode::Pair);
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn r5_transferring_a_view_uses_its_new_screen_for_directional_focus() {

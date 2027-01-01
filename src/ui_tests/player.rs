@@ -1137,6 +1137,9 @@ impl Player<'_> {
         let mut after = before.clone();
         let moved = pulled_out(&mut after.book, i);
         let after = self.landed(after, moved)?;
+        if after.book == before.book {
+            return fault("it stays where it is, and nothing says why", row.title);
+        }
         let now = after.book.iter().position(|r| r.id == row.id).unwrap_or(i);
         if up && now >= i && after.book[now].depth == row.depth || !up && now < i {
             return fault(

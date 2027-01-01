@@ -981,6 +981,14 @@ mod tests {
     }
 
     #[test]
+    fn a_link_before_an_unfinished_one_is_still_a_link() {
+        assert_eq!(
+            said(&["Ask Dr. [[draft. notes|*]] [[unfinished"]),
+            ["Ask Dr. [[unfinished"]
+        );
+    }
+
+    #[test]
     fn r4_app_fullwidth_decimals_stay_in_the_sentence() {
         assert_eq!(
             said(&["価格は３．１４円。次はどうする？"]),

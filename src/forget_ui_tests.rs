@@ -63,6 +63,75 @@ fn r5_forget_confirmation_takes_a_question_mark() {
     assert_eq!(forget::count(&root), 1);
 }
 
+/// On a small screen the name and the keys stay, and the arrows bring up the
+/// rest of what goes and what stays.
+#[test]
+fn all_of_the_forget_box_can_be_read_on_a_small_screen() {
+    let mut d = talkative("forget-small");
+    fs::write(d.app.project.root.join(".grimoire/sync.json"), "{}").unwrap();
+    d.resize(50, 16);
+    d.app.open_forget();
+    d.typed(&"a long name ".repeat(8));
+    d.typed("zebra");
+    d.draw();
+    let mut seen = String::new();
+    for _ in 0..40 {
+        let screen = d.screen();
+        assert!(screen.contains("zebra"), "{screen}");
+        assert!(screen.contains("esc keep it"), "{screen}");
+        seen += &screen;
+        d.key(KeyCode::Down);
+    }
+    for words in ["undone", "Goes: ", "Stays: ", "30", "longer"] {
+        assert!(seen.contains(words), "{words}\n{seen}");
+    }
+    // One step up moves at once.
+    let end = d.screen();
+    d.key(KeyCode::Up);
+    assert_ne!(d.screen(), end);
+}
+
+/// What has to be typed is the folder's name, so all of it has to be there.
+#[test]
+fn a_long_folder_name_can_be_read_before_it_is_typed() {
+    let mut d = Desk::open(book("delete-long", true), 80, 24);
+    let name = format!("{}Zebra", "A Title That Goes On ".repeat(5));
+    d.app.overlay = Overlay::DeleteBook {
+        root: PathBuf::from("/tmp").join(&name),
+        yes: true,
+        typed: name.replace("Zebra", "Zeb"),
+        back: 0,
+    };
+    d.draw();
+    let screen = d.screen();
+    assert!(screen.contains("Zebra"), "{screen}");
+    assert!(screen.contains("On Zeb█"), "{screen}");
+}
+
+/// The way out always shows, and that there is more.
+#[test]
+fn a_long_list_of_what_comes_first_leaves_room_for_the_keys() {
+    use crate::app::overlays::new_format::NewFormat;
+    let mut d = Desk::open(book("first-long", true), 80, 24);
+    let one = |n| grimoire_book::convert::Unsettled {
+        what: format!(
+            "manuscript/01-Part One/{n:02}-A Long Chapter Name/01-A Scene With A Name That Goes On Much Longer Than The Names Most Writers Give.md"
+        ),
+        why: "was changed here and on Google Drive".into(),
+    };
+    let all: Vec<_> = (0..12).map(one).collect();
+    for overlay in [
+        Overlay::Forget(crate::app::overlays::forget::Forget::First(all.clone())),
+        Overlay::NewFormat(NewFormat::Ask(all)),
+    ] {
+        d.app.overlay = overlay;
+        d.draw();
+        let screen = d.screen();
+        assert!(screen.contains("esc close"), "{screen}");
+        assert!(screen.contains("and more"), "{screen}");
+    }
+}
+
 #[test]
 fn history_is_forgotten_only_after_the_name_is_typed() {
     let mut d = talkative("forget");

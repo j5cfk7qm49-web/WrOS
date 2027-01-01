@@ -1089,10 +1089,12 @@ fn an_older_export_is_there_until_the_new_one_is() {
     };
     l.disk_like = "exfat";
     let old = l.at("laptop/home/Documents/The Lamp/exports/the-lamp.epub");
-    assert!(old.is_file());
+    let before = fs::read(&old).unwrap();
     assert!(l.work(Some(("renameat2 exports/.~lock.the-lamp.epub", 2))));
+    assert!(!old.exists(), "it stopped too early or too late");
     l.look();
-    assert!(old.is_file(), "neither the old one nor the new one");
+    let now = fs::read(&old).expect("neither the old one nor the new one");
+    assert!(now == before, "{} bytes of {}", now.len(), before.len());
 }
 
 /// Moving a scene on a drive that has no careful rename and no second names
@@ -1113,7 +1115,8 @@ fn an_unidentified_empty_claim_never_hides_the_previous_scene() {
     assert!(
         scenes
             .iter()
-            .any(|s| s["text"].as_str().unwrap().contains("lamp201 went out202.")),
+            .any(|s| s["trash"] == false
+                && s["text"].as_str().unwrap().contains("lamp201 went out202.")),
         "{scenes:?}"
     );
 }
@@ -1136,6 +1139,7 @@ fn a_move_stopped_before_linking_keeps_rope_in_storm() {
         assert!(
             scenes.iter().any(|s| s["folder"] == "Storm"
                 && s["title"] == "Rope"
+                && s["trash"] == false
                 && s["text"].as_str().unwrap().contains("rope501 held502")),
             "{call}: {scenes:?}"
         );
@@ -1156,6 +1160,8 @@ fn a_move_stopped_before_the_copy_begins_keeps_the_scene_in_the_chapter() {
             .unwrap();
         assert!(
             scenes.iter().any(|s| s["title"] == "Tide"
+                && s["folder"] == "Harbour"
+                && s["trash"] == false
                 && s["text"].as_str().unwrap().contains("tide301 came in302")),
             "{call}: {scenes:?}"
         );

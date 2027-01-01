@@ -144,10 +144,7 @@ impl App {
                     Choice::SyncNow => self.request_sync_run(false),
                     Choice::SyncConfirmDeletes => self.request_sync_run(true),
                     Choice::CopiesAgree(yes) => self.agree_to_copies(yes),
-                    Choice::CopiesNow => {
-                        self.deck.shell.backup.copies.now();
-                        self.tick_copies();
-                    }
+                    Choice::CopiesNow => self.copy_now(),
                     Choice::BringBackLook => self.look_for_copies(),
                     Choice::BringBack(n) => self.bring_back(n),
                     Choice::BringBackStop => self.deck.shell.backup.back.cancel(),

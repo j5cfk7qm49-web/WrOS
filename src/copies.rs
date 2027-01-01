@@ -1176,6 +1176,89 @@ mod tests {
         }
     }
 
+    /// The files that couldn't be read are gone with their project, or they're
+    /// counted where it is now.
+    #[test]
+    fn files_that_cant_be_copied_arent_counted_after_their_project_went() {
+        for moved in [true, false] {
+            let mut red = Laptop::new();
+            let lamp = red.project("The Lamp");
+            red.project("Tides");
+            let shut = lamp.join("images/shut.png");
+            fs::write(&shut, "nobody can read it").unwrap();
+            fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+            let old = red.documents().join("Old");
+            fs::create_dir_all(old.join("manuscript")).unwrap();
+            fs::write(old.join("manuscript/01-Oil.md"), "Oil.\n").unwrap();
+            fs::write(old.join("novel.toml"), "title = \"Old\"\n").unwrap();
+            red.run();
+            let line = red.copier.line();
+            assert!(line.contains("1 file can't be copied"), "{line}");
+            assert!(line.contains("in the old format"), "{line}");
+            fs::remove_dir_all(&old).unwrap();
+            red.copier.deleted(&old);
+            if moved {
+                fs::rename(&lamp, red.documents().join("The Old Lamp")).unwrap();
+            } else {
+                fs::remove_dir_all(&lamp).unwrap();
+                red.copier.deleted(&lamp);
+            }
+            red.run();
+            let line = red.copier.line();
+            assert!(!line.contains("old format"), "{line}");
+            assert_eq!(line.contains("1 file can't be copied"), moved, "{line}");
+            assert!(!line.contains("2 files"), "{line}");
+            assert_eq!(line.starts_with("Complete"), !moved, "{line}");
+        }
+    }
+
+    /// The last thing the writer did before it moved was to delete a scene.
+    #[test]
+    fn a_project_that_moved_after_a_deletion_isnt_behind() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        let extra = lamp.join("manuscript/01-The-Harbour/02-Oil.md");
+        fs::write(&extra, "Oil.\n").unwrap();
+        red.run();
+        fs::remove_file(extra).unwrap();
+        red.says("offline");
+        red.run();
+        assert!(red.copier.line().starts_with("Not complete: The Lamp"));
+        fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+        fs::rename(&lamp, red.documents().join("The Old Lamp")).unwrap();
+        red.run();
+        let line = red.copier.line();
+        assert!(line.starts_with("Complete"), "{line}");
+    }
+
+    /// An older copy of its folder isn't the project that went away with words
+    /// that weren't copied.
+    #[test]
+    fn an_older_copy_of_a_project_isnt_where_it_moved() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        let spare = red.dir.path().join("The Lamp");
+        let done = std::process::Command::new("cp")
+            .arg("-a")
+            .args([&lamp, &spare])
+            .status();
+        assert!(done.unwrap().success());
+        red.run();
+        fs::write(
+            lamp.join("manuscript/01-The-Harbour/01-Lamp.md"),
+            "It went out.\n",
+        )
+        .unwrap();
+        red.says("offline");
+        red.run();
+        fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+        fs::rename(&lamp, red.dir.path().join("away")).unwrap();
+        fs::rename(&spare, red.documents().join("A Spare Lamp")).unwrap();
+        red.run();
+        let line = red.copier.line();
+        assert!(line.starts_with("Not complete: The Lamp"), "{line}");
+    }
+
     /// Nobody can wait for a stick that never comes back.
     #[test]
     fn a_project_that_stays_away_isnt_waited_for_forever() {

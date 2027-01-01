@@ -557,6 +557,24 @@ fn r3_box_number() {
     assert_eq!(d.app.project.meta.ebook.series_number, Some(3.0));
 }
 
+/// The settings say what they said, so there's nothing to save. The cover
+/// still isn't in the project.
+#[test]
+fn a_cover_that_cant_come_is_named_when_nothing_else_changed() {
+    if !shelf_home("boxes::a_cover_that_cant_come_is_named_when_nothing_else_changed") {
+        return;
+    }
+    let mut d = box_desk();
+    let dir = tempfile::tempdir().unwrap();
+    let cover = dir.path().join("cover.png");
+    fs::write(&cover, "no picture").unwrap();
+    d.app.project.meta.ebook.cover = cover.to_string_lossy().into();
+    d.app.open_ebook(None);
+    d.key(KeyCode::Esc);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert!(d.app.msg.contains("isn't a JPEG or a PNG"), "{}", d.app.msg);
+}
+
 #[test]
 fn r3_box_goal() {
     if !shelf_home("boxes::r3_box_goal") {

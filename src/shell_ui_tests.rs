@@ -5564,6 +5564,37 @@ fn a_second_edit_before_retrying_quit_gets_a_final_copy() {
     assert!(desk.app.try_quit());
     let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
     assert!(asked.contains("/book-"), "{asked}");
+    let words = words_in_the_copy(&desk, dir);
+    assert!(
+        words.contains("A lamp.") && words.contains("A wick."),
+        "{words}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn copy_everything_now_takes_the_words_just_typed() {
+    if !shelf_home("shell_ui_tests::copy_everything_now_takes_the_words_just_typed") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-typed", true), 120, 60);
+    let drive = copy_stub(&mut desk);
+    desk.app.focus = Focus::Editor;
+    desk.typed("A lamp. ");
+    desk.app.agree_to_copies(true);
+    wait_copies(&mut desk);
+    let words = words_in_the_copy(&desk, drive.path());
+    assert!(words.contains("A lamp."), "{words}");
+    desk.typed("A wick. ");
+    desk.app.copy_now();
+    wait_copies(&mut desk);
+    let words = words_in_the_copy(&desk, drive.path());
+    assert!(words.contains("A wick."), "{words}");
+}
+
+/// What the open scene says in the newest copy on Google Drive.
+#[cfg(target_os = "linux")]
+fn words_in_the_copy(desk: &Desk, dir: &std::path::Path) -> String {
     let (script, env) = crate::drive_shelf::tests::drive(dir);
     let shelf = crate::drive_shelf::DriveShelf::new(script, env, Default::default());
     let copy = grimoire_copy::look(&shelf)
@@ -5580,11 +5611,7 @@ fn a_second_edit_before_retrying_quit_gets_a_final_copy() {
         .path
         .strip_prefix(&desk.app.project.root)
         .unwrap();
-    let words = std::fs::read_to_string(restored.join(scene)).unwrap();
-    assert!(
-        words.contains("A lamp.") && words.contains("A wick."),
-        "{words}"
-    );
+    std::fs::read_to_string(restored.join(scene)).unwrap()
 }
 
 #[cfg(target_os = "linux")]
@@ -5608,27 +5635,7 @@ fn quitting_copies_the_last_words_first() {
     assert!(desk.app.try_quit());
     let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
     assert!(asked.contains("/book-"), "{asked}");
-    let (script, env) = crate::drive_shelf::tests::drive(dir);
-    let shelf = crate::drive_shelf::DriveShelf::new(script, env, Default::default());
-    let copy = grimoire_copy::look(&shelf)
-        .unwrap()
-        .found
-        .remove(0)
-        .manifest;
-    let tmp = tempfile::tempdir().unwrap();
-    let got = tmp.path().join("got");
-    let restored = tmp.path().join("restored");
-    grimoire_copy::fetch(&shelf, &copy, &got, &mut |_| true).unwrap();
-    grimoire_copy::unfold(&got, &restored).unwrap();
-    let scene = desk.app.project.nodes[desk.app.open.unwrap()]
-        .path
-        .strip_prefix(&desk.app.project.root)
-        .unwrap();
-    assert!(
-        std::fs::read_to_string(restored.join(scene))
-            .unwrap()
-            .contains("Zanzibar.")
-    );
+    assert!(words_in_the_copy(&desk, dir).contains("Zanzibar."));
     // Drive that can't be reached doesn't keep anyone here.
     let said = r#"{"ok":true,"data":{"trouble":"offline","why":"Why."}}"#;
     std::fs::write(dir.join("says"), said).unwrap();

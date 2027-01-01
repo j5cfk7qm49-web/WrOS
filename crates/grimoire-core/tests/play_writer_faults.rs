@@ -880,13 +880,19 @@ fn r8_a_heading_that_begins_with_a_dash_stays_one() {
 }
 
 /// What a cut leaves of an item can be nothing but stars, which shows as a scene
-/// break. What's typed or pasted there comes before all of it.
+/// break. What's typed or pasted there comes before them, and behind the sign.
 #[test]
 fn r8_words_pasted_over_an_item_come_before_the_stars_it_leaves() {
     let mut e = page("ab\n• 10 * *");
     choose(&mut e, (0, 0), (1, 2));
     e.delete_selection();
-    assert_eq!((e.cy, e.cx), (0, 0), "{:?}", e.lines);
+    e.insert_str("x");
+    assert_eq!(
+        shown(&e),
+        [(Block::Bullet, "x * *".into())],
+        "{:?}",
+        e.lines
+    );
 }
 
 /// Italics next to bold, parted behind a quote that opens.
@@ -912,4 +918,53 @@ fn r8_a_typed_dot_alone_in_italics_shows_no_stars() {
     go(&mut e, 0, 3);
     e.backspace();
     assert_eq!(shown(&e), [(Block::Bullet, "• ".into())], "{:?}", e.lines);
+}
+
+/// The same, and several lines are pasted over what was cut. The heading showed
+/// its signs as words.
+#[test]
+fn several_lines_pasted_over_the_end_of_a_heading_or_an_item_keep_its_form() {
+    for (raw, block, first) in [
+        ("## - w1\nw2", Block::Heading(2), "- a"),
+        ("• * w1\nw2", Block::Bullet, "* a"),
+    ] {
+        let mut e = page(raw);
+        choose(&mut e, (0, 2), (1, 2));
+        e.replace_selection_with("a\nb");
+        assert_eq!(
+            shown(&e),
+            [(block, first.into()), text("b")],
+            "{:?}",
+            e.lines
+        );
+    }
+}
+
+/// Lines are cut up to the stars at the end of a heading. Its sign was pasted
+/// into the words of the last line.
+#[test]
+fn lines_pasted_over_a_heading_that_keeps_only_stars_leave_its_sign_alone() {
+    let mut e = page("one\n## w1**");
+    choose(&mut e, (0, 0), (1, 2));
+    e.replace_selection_with("a\nb\nc");
+    assert_eq!(
+        shown(&e),
+        [(Block::Heading(2), "a".into()), text("b"), text("c**")],
+        "{:?}",
+        e.lines
+    );
+}
+
+/// Nothing is left of an item, its sign included, and it doesn't come back with
+/// what's pasted there. Whole lines pasted before its stars stand alone.
+#[test]
+fn lines_pasted_over_a_whole_item_dont_bring_its_sign_back() {
+    let mut e = page("{.center} one\n• ");
+    choose(&mut e, (0, 0), (1, 0));
+    e.replace_selection_with("a\nb");
+    assert_eq!(shown(&e), [text("a"), text("b")], "{:?}", e.lines);
+    let mut e = page("one\n• w1* *");
+    choose(&mut e, (0, 0), (1, 2));
+    e.replace_selection_with("a\n");
+    assert_eq!(shown(&e), [text("a"), text("• * *")], "{:?}", e.lines);
 }

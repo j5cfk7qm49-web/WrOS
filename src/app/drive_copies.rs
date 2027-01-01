@@ -25,6 +25,11 @@ impl App {
         self.tick_copies();
     }
 
+    pub(crate) fn copy_now(&mut self) {
+        self.deck.shell.backup.copies.now();
+        self.tick_copies();
+    }
+
     /// Take in a run that ended, and start one when it's time.
     pub(crate) fn tick_copies(&mut self) {
         let busy = self.changing_project_files();

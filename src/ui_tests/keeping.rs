@@ -763,6 +763,35 @@ fn confirm_book_replace(d: &mut Desk) {
     d.key(KeyCode::Char('y'));
 }
 
+/// The history couldn't be written when the words were saved. It can now, and
+/// nothing has been typed since.
+#[test]
+fn the_words_of_before_go_into_the_history_as_soon_as_it_has_room() {
+    let root = book("history-later", true);
+    let scene = first_scene(&root);
+    fs::write(&scene, "as it was this morning").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    let h = grimoire_core::history::dir_for(&root, &scene);
+    fs::create_dir_all(h.parent().unwrap()).unwrap();
+    fs::write(&h, "blocked").unwrap();
+    d.key(KeyCode::Tab);
+    d.ctrl('a');
+    d.typed("other words");
+    assert!(d.app.commit_saves(), "{}", d.app.msg);
+    assert!(d.app.msg.contains("earlier versions"), "{}", d.app.msg);
+    assert!(fs::read_to_string(&scene).unwrap().contains("other words"));
+    fs::remove_file(&h).unwrap();
+    assert!(d.app.commit_saves(), "{}", d.app.msg);
+    let kept = fs::read_dir(&h).into_iter().flatten().flatten();
+    let kept: Vec<_> = kept
+        .filter_map(|e| fs::read_to_string(e.path()).ok())
+        .collect();
+    assert!(
+        kept.iter().any(|t| t.contains("as it was this morning")),
+        "{kept:?}"
+    );
+}
+
 #[test]
 fn review_bulk_replace_requires_every_before_copy() {
     let root = book("history-replace", true);
@@ -778,6 +807,9 @@ fn review_bulk_replace_requires_every_before_copy() {
     assert_eq!(d.app.project.dirty_count(), 0);
     assert_eq!(d.app.editor.text(), "oldname");
     assert!(d.app.msg.contains("history"));
+    for path in [&scene, &other] {
+        assert_eq!(fs::read_to_string(path).unwrap(), "oldname");
+    }
 }
 
 #[test]

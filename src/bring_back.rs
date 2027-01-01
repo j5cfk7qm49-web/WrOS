@@ -1760,6 +1760,33 @@ mod tests {
         );
     }
 
+    /// The same, and something lies in the folder that the drive is put on.
+    #[test]
+    fn books_still_come_after_the_drive_was_out_over_a_folder_with_files() {
+        let (mut red, at) = waiting_for_lamps();
+        let list = red.dir.path().join("state").join(COMING);
+        let mut kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        let disk = kept["folder"][0].as_u64().unwrap();
+        kept["folder"][0] = (disk + 1).into();
+        fs::write(&list, serde_json::to_vec(&kept).unwrap()).unwrap();
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        let out = red.dir.path().join("the drive, in a pocket");
+        fs::rename(red.documents(), &out).unwrap();
+        let under = at.parent().unwrap();
+        fs::create_dir(under).unwrap();
+        fs::write(under.join("shopping.txt"), "Oil").unwrap();
+        let said = red.media();
+        fs::remove_dir_all(under).unwrap();
+        fs::rename(&out, under).unwrap();
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        assert_eq!(
+            red.back.still_there().map(|(files, _)| files),
+            Some(1),
+            "the book is on Drive, and WrOS stopped asking for it: {said:?}"
+        );
+    }
+
     #[test]
     fn a_damaged_book_is_given_up_and_a_deleted_library_wants_none() {
         let mut red = laptop(Laptop::commonplace);

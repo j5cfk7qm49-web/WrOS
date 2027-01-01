@@ -19031,6 +19031,24 @@ fn r5_quit_with_the_project_away_still_saves_an_outline_draft() {
     );
     d.draw();
     assert!(d.shows("The cistern has a second gate."));
+    drop(d);
+    let cache = library.path().join("cache");
+    let mut store = grimoire_brain::bounded_store::PagedBrain::open_library(
+        &library.path().join("Commonplace"),
+        &cache,
+    )
+    .unwrap();
+    let (mut all, mut under) = (Vec::new(), vec![None]);
+    while let Some(parent) = under.pop() {
+        for row in store.children(parent, 0, 200).unwrap() {
+            under.push(Some(row.id));
+            all.push(row.body);
+        }
+    }
+    assert!(
+        all.iter().any(|t| t == "The cistern has a second gate."),
+        "{all:?}"
+    );
 }
 
 #[test]
