@@ -1525,12 +1525,14 @@ impl Player<'_> {
         self.desk.run(Action::InsertFootnote);
         let said = &self.desk.app.msg;
         if said.starts_with("Footnote not inserted") {
-            // There's no place for one in a note or a link.
+            // There's no place for one in a note or a link, and with a colon
+            // behind it, it would say what the footnote is.
+            let defines = k == 0 && was[y].letters.first().is_some_and(|l| l.c == ':');
             let beside = [k.checked_sub(1), Some(k)].into_iter().flatten();
             let mut beside = beside.filter_map(|k| was[y].letters.get(k));
             use grimoire_core::clean::Kind;
             if said.contains("inside markup")
-                && beside.any(|l| matches!(l.kind, Kind::Note | Kind::Link))
+                && (defines || beside.any(|l| matches!(l.kind, Kind::Note | Kind::Link)))
             {
                 return Ok(());
             }

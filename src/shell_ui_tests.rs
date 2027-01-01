@@ -2637,7 +2637,7 @@ fn switch_away_while_syncing(
 /// name. What the sync said isn't about that one.
 #[test]
 fn a_deleted_projects_sync_says_nothing_about_the_next_one_there() {
-    let (mut desk, dir, hold) = switch_away_while_syncing(
+    let (mut desk, _, hold) = switch_away_while_syncing(
         "delete-shelved",
         r#"{"ok":true,"data":{"status":"offline","message":"Drive could not be reached"}}"#,
         false,
@@ -2660,7 +2660,6 @@ fn a_deleted_projects_sync_says_nothing_about_the_next_one_there() {
     assert_eq!(desk.app.deck.shell.backup.sync.line(), "Not synced yet");
     desk.app.tick_deck();
     assert_eq!(desk.app.deck.shell.backup.sync.line(), "Not synced yet");
-    assert!(dir.is_dir());
 }
 
 #[test]

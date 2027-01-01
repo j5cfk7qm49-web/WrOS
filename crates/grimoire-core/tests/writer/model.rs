@@ -880,6 +880,16 @@ impl Edit {
         }
         if end == 0 {
             let mut new = lines[0].0.clone();
+            // A comment's signs would end the one they are pasted into.
+            let noted = |l: &Letter| l.kind == Kind::Note;
+            if k > 0 && noted(&old.letters[k - 1]) && old.letters.get(k).is_some_and(noted) {
+                while let Some(i) = (new.letters)
+                    .array_windows()
+                    .position(|[a, b]| (a.c, b.c) == ('%', '%'))
+                {
+                    new.letters.drain(i..i + 2);
+                }
+            }
             // Plain words take on the look of the place.
             for l in &mut new.letters {
                 l.look = l.look.filter(|look| *look != [false; 2]);
