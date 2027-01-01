@@ -1071,6 +1071,15 @@ impl App {
     pub(crate) fn outline_store_for_test(&mut self) -> Option<&mut PagedBrain> {
         self.commonplace.store.as_mut()
     }
+
+    /// As after a write that failed.
+    pub(crate) fn outline_store_is_gone_for_test(&mut self) {
+        self.commonplace.store = None;
+    }
+
+    pub(crate) fn details_cant_be_read_for_test(&mut self, cant: bool) {
+        super::inspector::CANT_READ.set(cant);
+    }
 }
 
 #[cfg(test)]

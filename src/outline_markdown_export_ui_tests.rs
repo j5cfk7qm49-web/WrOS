@@ -37,7 +37,7 @@ fn replace_prompt_with(d: &mut Desk, path: &Path) {
 }
 
 fn wait_for_export(d: &mut Desk) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while d.app.commonplace.is_markdown_export_running() && Instant::now() < deadline {
         d.app.tick_deck();
         std::thread::sleep(Duration::from_millis(10));

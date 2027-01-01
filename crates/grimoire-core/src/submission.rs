@@ -35,9 +35,9 @@
 //! couldn't see.
 
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Deserializer};
 use std::path::Path;
 
+use crate::novel_toml::{items, words};
 use crate::typeset::SpacedHyphen;
 
 /// The contact block on a novel's title page.
@@ -152,15 +152,13 @@ impl Manuscript {
         self.format == Format::Modern
     }
 
-    /// One line for a dialog: "Modern · Letter · double · Chapter One".
+    /// One line for a box: "Times New Roman · US Letter · double-spaced".
     pub fn summary(&self) -> String {
-        format!(
-            "{} · {} · {} · {}",
-            self.format.label(),
-            self.paper.label(),
-            self.spacing.label(),
-            self.chapter_heading.label()
-        )
+        let font = match self.format {
+            Format::Modern => "Times New Roman",
+            Format::Classic => "Courier",
+        };
+        format!("{font} · {} · {}", self.paper.label(), self.spacing.label())
     }
 }
 
@@ -324,45 +322,21 @@ impl Choice for SpacedHyphen {
 
 // ── reading ──────────────────────────────────────────────────────────
 
-fn string(v: &toml::Value, key: &str) -> String {
-    v.get(key)
-        .and_then(|x| x.as_str())
-        .map(str::to_string)
-        .unwrap_or_default()
-}
-
-/// A list of lines, or one string with its lines in it.
-fn lines(v: &toml::Value, key: &str) -> Vec<String> {
-    match v.get(key) {
-        Some(toml::Value::Array(a)) => a
-            .iter()
-            .filter_map(|x| x.as_str())
-            .map(str::to_string)
-            .collect(),
-        Some(toml::Value::String(s)) => s.lines().map(str::to_string).collect(),
-        _ => Vec::new(),
-    }
-}
-
 fn choice<C: Choice + Default>(v: &toml::Value, key: &str) -> C {
-    v.get(key)
-        .and_then(|x| match x {
-            toml::Value::String(s) => C::from_key(s),
-            toml::Value::Float(f) => C::from_key(&f.to_string()),
-            toml::Value::Integer(i) => C::from_key(&i.to_string()),
-            _ => None,
-        })
+    words(v, key)
+        .and_then(|key| C::from_key(&key))
         .unwrap_or_default()
 }
 
 impl Contact {
     pub fn from_value(v: &toml::Value) -> Contact {
+        let one = |key| words(v, key).unwrap_or_default();
         Contact {
-            legal_name: string(v, "legal_name"),
-            address: lines(v, "address"),
-            phone: string(v, "phone"),
-            email: string(v, "email"),
-            agent: lines(v, "agent"),
+            legal_name: one("legal_name"),
+            address: items(v, "address", '\n'),
+            phone: one("phone"),
+            email: one("email"),
+            agent: items(v, "agent", '\n'),
         }
     }
 }
@@ -376,23 +350,10 @@ impl Manuscript {
             chapter_heading: choice(v, "chapter_heading"),
             first_paragraph: choice(v, "first_paragraph"),
             ending: choice(v, "ending"),
-            header_keyword: string(v, "header_keyword"),
+            header_keyword: words(v, "header_keyword").unwrap_or_default(),
             spaced_hyphen: choice(v, "spaced_hyphen"),
         }
     }
-}
-
-/// For `ProjectMeta`: read the table however it's written, never failing.
-pub fn lenient_contact<'de, D: Deserializer<'de>>(d: D) -> Result<Contact, D::Error> {
-    Ok(toml::Value::deserialize(d)
-        .map(|v| Contact::from_value(&v))
-        .unwrap_or_default())
-}
-
-pub fn lenient_manuscript<'de, D: Deserializer<'de>>(d: D) -> Result<Manuscript, D::Error> {
-    Ok(toml::Value::deserialize(d)
-        .map(|v| Manuscript::from_value(&v))
-        .unwrap_or_default())
 }
 
 // ── writing ──────────────────────────────────────────────────────────
@@ -601,50 +562,10 @@ fn put_table(old: &str, name: &str, table: &str) -> Result<String> {
     Ok(out)
 }
 
-/// Replace one top-level `key = …` line (before the first table), or add it
-/// there.
-fn put_key(old: &str, key: &str, value: &str) -> Result<String> {
-    if has_ambiguous_multiline_header(old) {
-        bail!(
-            "settings contain a header-like line inside a multiline string, so nothing was changed"
-        );
-    }
-    let line = format!("{key} = {value}");
-    let mut out = String::new();
-    let mut done = false;
-    let mut in_table = false;
-    for l in old.lines() {
-        let t = l.trim_start();
-        if t.starts_with('[') {
-            if !done {
-                out.push_str(&line);
-                out.push_str("\n\n");
-                done = true;
-            }
-            in_table = true;
-        }
-        if !in_table && t.starts_with(key) && t[key.len()..].trim_start().starts_with('=') {
-            if !done {
-                out.push_str(&line);
-                out.push('\n');
-                done = true;
-            }
-            continue;
-        }
-        out.push_str(l);
-        out.push('\n');
-    }
-    if !done {
-        out.push_str(&line);
-        out.push('\n');
-    }
-    Ok(out)
-}
-
 /// The project's settings file (project.toml, or novel.toml before rc22), its name, and what
 /// it says. Refuses when it exists but can't be read, or doesn't read as TOML: rewriting
 /// settings it couldn't see would lose them.
-fn settings_text(root: &Path) -> Result<(std::path::PathBuf, String, String)> {
+pub(crate) fn settings_text(root: &Path) -> Result<(std::path::PathBuf, String, String)> {
     let path = crate::project_files::path(root, crate::project_files::FileKind::Settings);
     let name = path
         .file_name()
@@ -663,8 +584,15 @@ fn settings_text(root: &Path) -> Result<(std::path::PathBuf, String, String)> {
             });
         }
     };
-    if !old.trim().is_empty() && toml::from_str::<toml::Table>(&old).is_err() {
-        bail!("{name} doesn't read as settings right now, so it wasn't changed");
+    if let Err(e) = old.parse::<toml::Table>() {
+        let line = e
+            .span()
+            .and_then(|s| old.get(..s.start))
+            .map_or(1, |above| above.matches('\n').count() + 1);
+        bail!(
+            "{name} has a mistake in line {line}, so it wasn't changed. \
+             Put that line right in a text editor and try again."
+        );
     }
     Ok((path, name, old))
 }
@@ -672,11 +600,17 @@ fn settings_text(root: &Path) -> Result<(std::path::PathBuf, String, String)> {
 /// Save the byline, the contact block and the manuscript look to the project's settings.
 pub fn save(root: &Path, byline: &str, contact: &Contact, look: &Manuscript) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "author", &quoted(byline.trim()))?;
+    let text = crate::novel_toml::put(
+        &old,
+        &name,
+        "",
+        "author",
+        Some(&toml::Value::from(byline.trim())),
+    )?;
     let text = put_table(&text, "contact", &contact_table(contact))?;
     let text = put_table(&text, "manuscript", &manuscript_table(look))?;
     verify_only_keys_changed(&old, &text, &name, &["author", "contact", "manuscript"])?;
-    crate::atomic::write_text(&path, &text)
+    crate::novel_toml::save_read_settings(&path, &old, &text)
 }
 
 /// Save the paper's heading and export profile alongside the existing settings.
@@ -687,10 +621,12 @@ pub fn save_mla(
     seen: Option<crate::sync::Fingerprint>,
 ) -> Result<()> {
     let (path, name, old) = settings_text(root)?;
-    let profile = put_key(
+    let profile = crate::novel_toml::put(
         &old,
+        &name,
+        "",
         "export_profile",
-        if enabled { "\"mla-9\"" } else { "\"\"" },
+        Some(&toml::Value::from(if enabled { "mla-9" } else { "" })),
     )?;
     let details = format!("[mla]\n{}", toml::to_string(details)?);
     let text = put_table(&profile, "mla", &details)?;
@@ -703,21 +639,13 @@ pub fn save_mla(
     }
 }
 
-/// Write the project's goal and a day's into its settings, leaving everything else in them as
-/// it was.
-pub fn save_goals(root: &Path, book: usize, day: usize) -> Result<()> {
-    let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "target_words", &book.to_string())?;
-    let text = put_key(&text, "daily_target", &day.to_string())?;
-    verify_only_keys_changed(&old, &text, &name, &["target_words", "daily_target"])?;
-    crate::atomic::write_text(&path, &text)
+/// Write what the project calls its largest division.
+pub(crate) fn save_part_label(root: &Path, word: &str) -> Result<()> {
+    crate::novel_toml::change(root, &[("", "part_label", Some(word.into()))])
 }
 
 pub fn save_outline_tag(root: &Path, tag: &str) -> Result<()> {
-    let (path, name, old) = settings_text(root)?;
-    let text = put_key(&old, "outline_tag", &quoted(tag))?;
-    verify_only_keys_changed(&old, &text, &name, &["outline_tag"])?;
-    crate::atomic::write_text(&path, &text)
+    crate::novel_toml::change(root, &[("", "outline_tag", Some(tag.into()))])
 }
 
 #[cfg(test)]

@@ -51,6 +51,17 @@ class UnifontPreview(unittest.TestCase):
                 want = (180, 197, 214) if row & (0x80 >> x) else (48, 48, 48)
                 self.assertEqual(image.getpixel((32 + x, y)), want, (x, y))
 
+    def test_the_large_w_is_the_small_one_three_times_the_size_over_a_bar(self):
+        rows = [[[chr(0xE200 + 6 * y + x), "LightCyan", None, 0] for x in range(6)] for y in range(4)]
+        frame = {"theme": "Grimoire", "console": False, "w": 6, "h": 4, "rows": rows}
+        image = preview.paint(frame, preview.load_glyphs())
+        for y in range(64):
+            for x in range(48):
+                tile = 3 <= x < 45 and 3 <= y < 45 and W_TILE[(y - 3) // 3 + 1] & (0x4000 >> ((x - 3) // 3))
+                bar = 6 <= x < 42 and 55 <= y < 61
+                want = (0, 255, 255) if tile or bar else (13, 13, 16)
+                self.assertEqual(image.getpixel((x, y)), want, (x, y))
+
 
 if __name__ == "__main__":
     unittest.main()
