@@ -50,7 +50,8 @@ page view does show the whole chapter.
 All of them reach Word, EPUB, the paperback, Markdown and the MLA paper. *Edit › Format ›* and `Ctrl-K` have them all.
 `Ctrl-Alt-1` to `3` make a heading and `Ctrl-Alt-0` plain text (*proposal*).
 
-A line that begins with a hyphen can be dialogue, so it stays as written. A numbered list starts with `1. `.
+A line typed with a hyphen first can be dialogue, so it stays as written. With formatting shown, one line
+pasted alone on an empty line is read as Markdown: `- eggs` becomes an item. A numbered list starts with `1. `.
 Only the next number continues it. Ordinary paragraphs, pictures and quotations can stand between items.
 A heading, a scene break or the start of a scene starts the count afresh. The number of digits does not matter.
 `24. December was cold` and `1984. That was the year` stay paragraphs wherever they do not continue a list.
