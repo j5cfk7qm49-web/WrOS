@@ -2,13 +2,300 @@
 
 ## Next release
 
+- Chapter and part titles keep punctuation and emoji, just like scene titles.
+- With formatting shown, paste `# A heading`, `- an item` or `> a quotation` on an empty line to give it that form. It works for one line as well as several.
+- Replacing a name keeps a raised apostrophe like ʼ.
+- Signing in again right after you sign out no longer gets stuck while the sound shuts down.
+- A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted. If a name there differs only in capitals or accents, the note gets a number.
+- A new chapter beside scenes that are in no chapter goes into your project. Before, it could land outside it, where the outline doesn't show it.
+- If the power went while a file in the library was moving, the library could refuse to open after the restart. It opens now and finishes the move.
+- On the graphical desk, a keyboard layout you try in *Settings* works at once. Before, the keys changed only at your next sign-in.
+- Delete the scene you have open, and *Edit › Undo* brings it back, just like `Ctrl-Z`. Before, it asked you to open a scene first.
+- In Outline, *Edit › Undo* takes back your last change to the list, just like `Ctrl-Z`. Before, it asked you to open a note first.
+- If another program changes a scene right before you press `Ctrl-Z`, WrOS tells you that the change is still there. Before, it said "undid".
+- Empty headings no longer add scene breaks to an export.
+- Cut the end of a long scene and you see the text above it, not an empty page.
+- A file you name like *Letter (from Dad)* now goes to Google Drive and into your project's history too. *Letter (from Ada, June 1944)* isn't taken for a second version of *Letter* any more.
+- A new scene or a moved outline section never writes over what another program saved at the same moment.
+- If another program changed a scene and your words went beside it, `Ctrl-S` and opening the scene say so.
+  Before, `Ctrl-S` said "saved".
+- A project whose folder ends in a quote mark opens again the next time. A title with quote marks shows them
+  in the list of projects.
+- If the power goes while a scratchpad note becomes a scene, or while a Story Spark is saved, you can do it again.
+
+- Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
+- Read aloud keeps a name like J. Smith at the start of a sentence in one piece, also when part of it is a link.
+- Changing Jellyfin or Plex tracks keeps music paused.
+- Percent signs in inline code stay as written. They can't hide a private note's warning.
+- Fixing a name keeps its possessive ending.
+- If a file gets in the way while an outline move is being undone, WrOS keeps both files and says
+  where to find them.
+- A scene or note that moves keeps its history and its pins, however it moves and even if the power
+  goes halfway. Renaming a note leaves the history of a folder with the same name alone.
+- Two windows rearranging the same project each wait their turn. Each move keeps the right scene.
+- WrOS leaves a linked scene in place if a move would point it at different words.
+- Notebook links can use titles and aliases that end in `.md`. Alias lists keep their remarks and
+  save names like `24` as text.
+- Project settings can start with a Unicode byte order mark. You can still save your byline,
+  paper details and outline tag.
+- Importing a Word draft keeps its symbols and list numbers, including in headings.
+- Importing a Markdown draft keeps the lines in a block of code together. Its footnotes go with the
+  scenes that have their marks. A synopsis at the top of the draft goes to Notes.
+- If a reload finds a scene file WrOS can't read, it keeps your unsaved words for recovery.
+- If your project folder goes away, try the rename, move or delete again once it returns.
+- The installed license page tells you where to find the notices and which
+  files are only in the source tree.
+
+- **Formatting shows while you type.** Italics are italic, bold is bold and a heading looks like one.
+  The stars and signs are out of sight, and a citation reads *(Rao 42)*. To see the signs as before,
+  set *Settings › Writing › Editor › Formatting while typing* to *signs*. Nothing changes in your
+  files.
+- **Headings, lists, quotations and alignment** are in *Edit › Format ›* and `Ctrl-K`. `Shift-Enter`
+  goes on in a new line of the same paragraph. RC36 opens these, but prints the signs for alignment
+  and for a new line as they are in the file. Word, EPUB, paperback, Markdown and MLA exports all
+  have them. In an MLA paper each line is a paragraph now, as on the page.
+- **Numbered lists start at 1** and count on past paragraphs, pictures and quotations. A heading
+  or scene break starts the count afresh. Dates like *24. December* stay as written unless they
+  continue the list. Removing an item counts the rest again.
+- **PDFs need nothing installed.** The manuscript's PDF and the paperback's are made by Typst, which
+  is part of WrOS, instead of LibreOffice. They can look slightly different from before: lines and
+  pages may break elsewhere. If the paperback's font is missing, WrOS tells you which font
+  it used instead.
+- **Write on the page.** *View › Writing view › Page* (`Ctrl-P`) shows the chapter as it will print,
+  and you type, click, select and undo right on it. *Page beside* (`Ctrl-Alt-P`) puts it next to the
+  text, where it follows you. A table or a formula can't be changed there: `Enter` opens it in the
+  source. The page needs the desk. The text console has text only.
+- **Pictures in a scene.** *Edit › Format › Insert picture…* puts a JPEG or a PNG after the
+  paragraph you're in, with words under it. You see it while you write on the desk, and every export prints it: Word,
+  PDF, MLA paper, paperback and EPUB. Markdown keeps the line that names the file. A line that names
+  a picture used to print as it was typed, and does so in RC36.
+- **Two new choices for writing**, in *Settings › Writing › Editor*. *Headings while typing* can be
+  bold as now, in big letters or in the book's font. *Outline while writing* can put the outline away
+  while you write, so the chapter has the screen, with a line above it that says where you are.
+- **The source of a scene**, as Typst, is in *View › Writing view ›*. It's the same text with the
+  same Undo, in colour, and it says which line can't be read. *Open a scene beside…* and *Choose
+  second document…* moved into that group too.
+- **A note's details stand beside the outline.** In Outline, `i` opens them at the right: fields and
+  tags, links, backlinks and the other places the note sits. The list doesn't move, and the details
+  follow you from note to note. Press the number before a link to open it, or click it. On a small
+  window they take the list's place, as before.
+- **The corkboard is new.** It has the whole screen, room for three lines about what happens on each
+  card, and a bar for the scene's word target. The names of who tells each scene are along the top:
+  click one, or press `p`, to light that person's scenes. `[` and `]` also turn to the whole project
+  on one board. `i` opens a scene's details. Cards take clicks, and `Ctrl-Z` takes back what you
+  wrote on one or did to it.
+- **Scene details** says what each row is for, and works with the mouse. A title page or a dedication
+  has its own: whether it goes into the finished book.
+- **Writing sessions bring a scene back.** Open a session, then a scene in it: `Enter` brings it back
+  as it was then, `b` as it was before. WrOS finds the scene if you've renamed or moved it since,
+  and puts it back if it's gone. The words you have now go into its history first.
+- **Exporting has new boxes.** *Export for readers* shows what to make, what goes in and how it looks
+  on one page, and `t` goes to the TKs that are left. The paperback's look and the ebook's cover,
+  description and ISBN have boxes of their own, so you no longer need to edit `project.toml` for
+  them. They are in the export box, in *Settings › Writing › Manuscript* and in `Ctrl-K`. RC36 reads
+  what they save.
+- **A welcome page** greets you the first time WrOS starts, with a few ways to begin. A project is
+  ready behind it as before, and any key but `↑`, `↓`, `Enter` and `F1` goes straight through. `F1` opens the help. *Welcome
+  page* in `Ctrl-K` brings it back. On a USB stick it comes after the question about installing.
+- **New project** is one box: a name, the shape it starts in and what its big pieces are called,
+  with the outline you'll get drawn beside them. There are four new shapes: **Poetry**, **Memoir**,
+  **Non-fiction** and **Article**. `←` `→` change the shape now, where `Tab` did before. An empty
+  name starts *Untitled*. RC36 opens projects of the new shapes, but calls a new poem a chapter.
+- **Goals can have a date.** *Goals…* takes a day you'd like to be done by, written the way you'd
+  say it (`March 1`, `12 weeks`), and works out the words a day from it. RC36 ignores the date and
+  keeps it in the file. *Progress…* shows this week, roughly when you'll be done, and how long each
+  chapter is beside the others.
+- `Ctrl-Z` takes back a change made in *Scene details*, too.
+- **WrOS now builds on Grimoire 0.10.1.** Its look, menu and keys stay as they were. These are the
+  fixes you may notice.
+
+  Your words:
+  - If a project's drive is pulled out or its folder is moved while it's open, the project stays on
+    the screen and you can keep writing. What you write is kept on the laptop, saved once the folder
+    is back, or offered when you open the project again.
+  - If another program saves your project settings or an export at the same moment,
+    WrOS keeps that change and tells you to try again.
+  - An export you or an editor has written in is no longer replaced. The next export puts it aside
+    under a new name, and says where it is.
+  - Export checks all your chapters before it numbers them, even when you choose just one part.
+  - If only Word can read part of a draft, WrOS tells you instead of leaving those words out.
+  - When you bring in a Word file, chapter numbers can carry on across parts. An ornament
+    alone in a heading still separates scenes.
+  - Read aloud keeps pairs of initials together and leaves closing quotes with their sentence.
+  - WrOS checks that your writing activity is saved before it installs an update.
+  - A sample export no longer replaces the whole book's EPUB and Markdown files.
+  - If WrOS can't keep a safe copy of unsaved words, it says so and stays open. Before, it could say
+    they were safe.
+  - Settling a conflict asks again if either version changed while you were choosing. That goes
+    for a missing scene that turns up again, too.
+  - Replacing across the project says how many scenes were saved and how many weren't. So does
+    fixing links after a rename.
+  - WrOS notices when another program replaces a scene and keeps its size and date.
+  - If another program empties a scene you have open, your words stay on the page.
+  - Scene history works on USB sticks, and says when it can't keep an earlier version.
+  - Private files stay private when they're saved.
+
+  In exports and the outline:
+  - A scene that starts with a `---` line shows and exports all its words.
+  - `compile: false # not yet` leaves a scene out, as it should.
+  - `[[Links]]` print as their words, without brackets or paths, and are read aloud that way too.
+  - Gaps between the verses of a quoted poem stay.
+  - Files without numbers sort 1, 2, 10. If your project has some, look at the order before you
+    export.
+  - *Letter 2* beside *Letter* is a scene of its own, not a sync copy.
+  - Titles keep `:`, `?` and a leading number, like *24 Hours Later* or *0.5 Miles*.
+  - A scene in an old text encoding is named instead of being exported with damaged letters.
+
+  Bringing in a draft:
+  - Word endnotes come in as footnotes, and comments as notes to yourself. Text boxes and moved text
+    come in once. A missing footnote no longer refuses the whole draft.
+  - A Word title styled as Heading 9 no longer hides chapters named in plain text.
+  - A draft that stops halfway leaves nothing that looks like a finished project.
+
+  Smaller things:
+  - Author details keep every line of an address and of an agent.
+  - Lines pasted into a box stay apart.
+  - Search finds straight and curly quotes alike, and *Don* no longer counts as a word in *Don't*.
+  - Replacing a word everywhere is quicker when it comes up often in one long paragraph.
+  - Pause and Next answer at once while a track from Jellyfin or Plex is still downloading.
+  - Reading aloud no longer runs a whole page of Chinese or Japanese together as one sentence, or
+    stops at the initials in *J. R. Finch*.
+  - When WrOS can't read the latest details in a PDF, it leaves them blank instead of showing old ones.
+  - If a save fails while you merge a conflict, you can try the last choice again.
+  - `grimoire export --pdf` fails when no PDF was made.
+
+  If you go back to rc36, it doesn't know about words kept while a project was away. They wait on
+  the laptop until you're on this version again.
+- **Projects have a new format.** Your scenes and notes are still ordinary files in an ordinary
+  folder. Behind them, WrOS now keeps one book file that knows each chapter and paragraph. It also
+  keeps a plain Typst copy of every chapter, so your words can be read without WrOS. Change one of
+  those copies in another program and WrOS asks before it takes the change in. Your dictionary,
+  pins and settings stay as they are when it does. The book file and the copies stay on the laptop.
+  Google Drive sync and the project's history leave them out, because they have your scenes and
+  notes already. When you import a project from Drive, WrOS makes them again.
+
+  New projects start this way. An older one moves when you say so, from *Project › This project ›
+  Where this project is kept…*. WrOS makes a new project beside the old one, compares every word,
+  and leaves the old one as it was. Move each project once, on one laptop. The old one stops
+  syncing with Google Drive.
+
+  If you go back to RC36, it opens a new project and shows your scenes and notes, but it doesn't
+  know the book file or the plain copies. What you write there is taken in when you're back on RC37.
+
+  If a newer WrOS saved the book file, an older one from RC37 on leaves it alone and asks you to
+  update. What you write meanwhile is saved in the project's folder.
+- **You can make a project forget its past.** *Project › This project › Forget history…* clears old
+  versions here and keeps every word the project says now. Keep project sync on until Drive
+  confirms the cleanup. If sync is off, WrOS waits until you turn it back on. WrOS lists what goes
+  and what stays, and you type the folder's name to say yes. Encrypted backups keep the old words.
+- **WrOS can keep a copy of your projects and Commonplace on Google Drive.** It includes each
+  project in the new format with its dated scene copies, and all of Commonplace with its
+  books, PDFs and recordings. Bringing back a complete copy does not restore the timeline.
+  Only project sync sends the timeline to Drive. Projects in the old format stay out until you move them to the new one.
+  A project outside your Documents folder joins when you open it.
+  Turn it on in Settings › Backups and accounts › Backups. WrOS checks for changes every ten
+  minutes. When you quit or shut down, it tries for up to three minutes to send your last changes.
+  Anything left waits for the next run. On another laptop, *Bring back from Google Drive* gets a
+  project or Commonplace back, and never writes over anything that is there.
+
+  This copy is **not encrypted**: whoever can open your Google account can read it. The encrypted
+  backups work as before. RC36 leaves the copy on Drive alone, and doesn't bring it up to date.
+- If you undo a change while Google Drive sync is waiting to start, WrOS gives your save
+  time to go into history before it replaces the file.
+- **The graphical desk has one set of bars.** The menu bar and the status bars run across the whole
+  screen, however many views are open, and the tiles show which views you can see. A menu, a small
+  panel or the search for a source opens over everything, so a narrow view no longer cuts it off.
+- **Views can share a place, as tabs or as a stack.** Press Ctrl-Alt-T to change the views of a split
+  to tabs, to a stack and back. If you go back to RC36, it shows only the view that was in front.
+- **Help, the tutorial, Music and your pins can stay open beside the page.** Open them from
+  *View › Open a view*. Each works as its box does and keeps its place while you write. With Help
+  open there, F1 goes to it.
+- **The second editor (F11) has a view of its own on the graphical desk,** and so do the project
+  notes (*Outline beside Write*). They were squeezed into Write before. RC36 can't read a saved
+  arrangement if the part it reads has a view it doesn't know. It opens Write alone and leaves
+  the file.
+- **Two screens.** Super+Ctrl+Tab takes the view you're in to your other screen. WrOS remembers an
+  arrangement for each set of screens.
+- **Four desks.** Super+Ctrl+Shift+2 takes the view you're in to a second desk. Super+Ctrl+1
+  brings you back if desk 1 still has a view. If it's empty, Super+Ctrl+Shift+1 takes your view there.
+  Each project remembers its desks. If RC36 can read an arrangement and saves it again, it forgets
+  the tabs, extra desks and which view was on which screen.
+- **The paperback sets quotes and dashes right in every scene.** A scene with a footnote kept them as
+  you typed them.
+- **The help covers every page of Settings:** when the lid closes, a nearly empty battery, your
+  password, Wi-Fi at school, setting up backups and Drive sync, and installing an update. Press `F1`
+  there.
+- **The guide to backups is where the help says it is.** The help named a page that you couldn't open on
+  the laptop. The documents for people who build WrOS no longer come with it.
+- **Menus and pop-up boxes have no shadow any more.** The page around them stays as it is.
+- **WrOS draws its writing screen one way now** (#270). The two test screens nobody was meant to
+  write in are gone: the one that drew straight to the display, and the OpenGL window. The graphical
+  desk and the plain console stay as they were. If your settings still name one of the old screens,
+  WrOS opens the desk, or the console if the desk can't start.
+
+- **A footnote in an essay's PDF starts on the page of its number** (#313). It could start at the
+  foot of the page before, when the line with the number had just moved to the next one. A quotation
+  with a long footnote could also lose the line where the page turns. Export the essay again to put
+  it right: your project and the Word file were never touched by this.
 - **The screen no longer turns blue at sign-in and after an unlock** (#196, #201). Clearing the
   window filled it with navy blue, and any part with nothing drawn on it stayed blue until
   something redrew it. It clears to black now. The colour changes in rc35 and rc36 weren't the
   cause.
+- **WrOS tries to sync even with a box open when you close the terminal.** A box such as
+  Settings could make WrOS skip that last try.
+- **Letters typed just before a keyboard is unplugged stay.** On a slow moment, the last few could go
+  missing when no other keyboard was connected.
 - **Menus keep up with the pointer** (#297). WrOS redrew the screen after every small movement,
   so the highlight trailed behind on slower laptops. It now catches up with all the movements
   that are waiting, then redraws once.
+
+- **WrOS says when the laptop didn't sleep** (#298). It stays on and locked, with your writing
+  behind the lock, and you see a line about it after you unlock. While the lid is shut or the
+  battery is nearly empty, it asks for sleep again every half minute. Before, a refused sleep
+  closed the writing session, and one that failed later wasn't tried again.
+
+- **Closing a terminal gives Drive sync time to finish** (#296). WrOS saves your words here
+  and tries to sync in the background for up to ten minutes. If you're offline or time runs out,
+  WrOS tries again when you next open the project.
+
+- **The sign-in logo is the size it was meant to be** (#193). The lock screen has the same one now.
+  Small screens keep the small row beside the clock.
+
+- **You can type your password before the screen is back on.** Letters typed while the screen
+  comes back on after a sleep no longer go missing (#315).
+
+- **The time shows once at sign-in and on the lock screen.** The small grey time above the large one
+  is gone.
+
+- **Pins:** a pin you had set to show only on the old Dashboard now shows beside your writing. The
+  Dashboard is gone, so those pins were only in the Pinboard.
+- **Percent signs in a block of source hide nothing.** Between two lines of three backticks, `%%` is
+  part of the source. Before, it could pair up with a note further down, and an export left out
+  everything between the two.
+- **Renaming is more careful.** If another program puts a file under the new name at the same moment,
+  that file stays and WrOS says the name is taken. If a scene's conflict copy can't get the new
+  name, WrOS tells you which one kept its old name.
+- **A remark after a setting** in `settings.toml`, like `icons = true # for the desk`, no longer
+  switches that setting back to its default.
+- **Closing a project no longer waits for its turn at Google Drive** when Drive is still busy with
+  the project's history. What wasn't sent goes the next time you open the project.
+- **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first
+  even in a narrow pane (#234). An edited PDF shows its newest title and author (#246). If WrOS
+  can't read the new details, it leaves the old ones out.
+- **When you add a PDF**, WrOS skips titles and authors hidden in comments in the file. It no longer misses
+  them in the few PDFs that write their lengths with a plus sign.
+- **Your notes on a PDF stay safe.** If you edit a PDF just as LibreOffice finishes it,
+  the next export keeps your changes in a separate file.
+- **A finished PDF shows up with the right export.** If you tried to export again while it was
+  still being made, it could turn up in the second list of results.
+- **The prose dashboard** now counts a sentence that ends in a single letter followed by `?` or `!`.
+  Voice comparisons still count sentences the way they did when you saved your profile.
+- **Outline help** now gives the right key for note details. Press a small `i`.
+- **The corkboard** no longer saves what you type on the wrong card if the scenes change order.
+- **After an export**, you can scroll to see every file and message on a short screen.
+- **Turning on writing sessions** waits until WrOS can save your changes.
+- **Writing sessions** no longer show a file moved out of the draft as a new scene.
+  If a version cannot be read, you stay in the list and see why.
 
 ## 0.1.0~rc36 · Books and PDFs beside your draft, and notes that connect
 
@@ -363,11 +650,11 @@
   uncover it in a bright room. Check that the brightness follows within a
   few seconds, then dim it by hand once and check that WrOS keeps your level
   for that light. `~/.local/share/wluma/eDP-1-proxy.yaml` lists dark, dim,
-  normal and bright, and `journalctl -b | grep wluma` shows each level it learns.
+  normal and bright, with the levels it has learned.
 - Restart the laptop and watch the sign-in screen: it should show its normal
   colours from the first moment, and again after you sign out. If it is still
   blue at first, send `journalctl -b -u wros-display` and
-  `journalctl -b -t wros-reset-gamma`.
+  `journalctl -b -t wros-reset-gamma`. The first is empty on a normal start.
 
 
 ## 0.1.0~rc35 · Fixes from the rc34 trial
