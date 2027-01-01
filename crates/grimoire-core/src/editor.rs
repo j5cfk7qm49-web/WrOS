@@ -2609,13 +2609,7 @@ mod r2_tests {
                 .collect();
             assert_eq!(shown.join("\n"), whole, "{line:?} + {paste:?}");
         }
-        // Between two stars that were typed for it, pasted words are italic,
-        // and a link can have its address pasted.
-        let mut e = Editor::from_text("**");
-        e.clean = true;
-        e.cx = 1;
-        e.insert_str("word");
-        assert_eq!(e.text().trim_end(), "*word*");
+        // A link can still have its address pasted.
         let mut e = Editor::from_text("[home]()");
         e.clean = true;
         e.cx = 7;

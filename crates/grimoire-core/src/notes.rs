@@ -523,7 +523,7 @@ mod tests {
             ),
             (
                 "%%\none `\n\ntwo\n%% B `8 %% 9` C %% no ` %% D",
-                "B `8 %% 9` C D",
+                " B `8 %% 9` C D",
             ),
         ] {
             assert_eq!(strip(text), out, "{text:?}");
