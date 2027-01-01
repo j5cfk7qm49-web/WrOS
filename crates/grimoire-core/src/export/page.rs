@@ -221,7 +221,12 @@ fn counted(p: &Project, chapter: usize) -> (Option<usize>, usize) {
                 }
                 here
             }
-            Section::Scene => false,
+            Section::Scene => {
+                if n.compile {
+                    *pages += n.words().div_ceil(PAGE_WORDS);
+                }
+                false
+            }
         }
     }
     let (mut number, mut pages) = (0, 0);

@@ -307,6 +307,8 @@ pub fn merge_into(
     let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut directories = Vec::new();
     let mut conflicts = HashMap::new();
+    // What is here already, so that nothing of it is copied.
+    let mut here = Vec::new();
     for entry in &entries {
         let from = source.join(&entry.path);
         let to = local.join(&entry.path);
@@ -323,6 +325,7 @@ pub fn merge_into(
             ensure!(meta.is_file(), "not a regular file: {}", to.display());
             let incoming = fingerprint(&from, cancel)?;
             if incoming == fingerprint(&to, cancel)? {
+                here.push((from, incoming));
                 continue;
             }
             if entry.path.extension().and_then(|ext| ext.to_str()) != Some("md") {
@@ -349,6 +352,7 @@ pub fn merge_into(
                 }
             }
             if already_here {
+                here.push((from, incoming));
                 continue;
             }
             let base = merge_copy_name(stem, source_label, when);
@@ -395,6 +399,13 @@ pub fn merge_into(
     verify_entries(source, &entries, true, false, cancel)?;
     for (i, (from, _)) in copies.iter().enumerate() {
         verify_file(from, &staging.0.join(i.to_string()), cancel)?;
+    }
+    for (from, seen) in &here {
+        ensure!(
+            fingerprint(from, cancel)? == *seen,
+            "source changed while copying {}",
+            from.display()
+        );
     }
     // Nothing local changes until every incoming file is checked. Roll back only
     // the files and directories created by this merge if publication is interrupted.

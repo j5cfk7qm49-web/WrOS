@@ -783,6 +783,7 @@ impl<'a> LayoutBuilder<'a> {
                             if let BlockKind::ListItem {
                                 item: earlier,
                                 depth: d,
+                                continued,
                                 ..
                             } = other.kind
                                 && d == *depth
@@ -791,6 +792,9 @@ impl<'a> LayoutBuilder<'a> {
                                     break;
                                 }
                                 first = other;
+                                if !continued {
+                                    break;
+                                }
                             }
                         }
                     }

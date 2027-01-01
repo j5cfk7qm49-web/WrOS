@@ -391,6 +391,8 @@ fn pictures_of(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Pictures> 
         }
     }
     let scenes = b.pieces.iter().flat_map(|piece| match piece {
+        // A paper reads its own, above.
+        _ if p.meta.uses_mla() => &[][..],
         Piece::Part { .. } => &[][..],
         Piece::Chapter { scenes, .. } => &scenes[..],
         Piece::Scene(scene) => std::slice::from_ref(scene),
@@ -1641,12 +1643,22 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
     // Whether an empty line stands above this one.
     let mut gap = false;
     let mut rest = body;
-    let mut code = body
-        .contains("![")
+    let mut code = ["```", "~~~"]
+        .iter()
+        .any(|fence| body.contains(fence))
         .then(|| footnote_source::in_code(body, false));
+    // Whether this line is in a box of code, and not in one that is quoted.
+    let mut boxed = false;
     while !rest.is_empty() {
         let offset = body.len() - rest.trim_start_matches([' ', '\t']).len();
-        let (l, after) = paragraph(rest);
+        let coded = code.as_mut().is_some_and(|inside| inside(offset));
+        boxed = coded && (boxed || ["```", "~~~"].iter().any(|f| body[offset..].starts_with(f)));
+        let (l, after) = if boxed {
+            let end = rest.find('\n').unwrap_or(rest.len());
+            (rest[..end].trim(), &rest[end..])
+        } else {
+            paragraph(rest)
+        };
         let at = crate::clean::At {
             scan: *scan,
             source: source[y],
@@ -1666,13 +1678,18 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
         }
         y += count;
         rest = after.strip_prefix('\n').unwrap_or(after);
-        if l.is_empty() || side_alone(l) || empty_sign(l, kind) {
+        if l.is_empty() || !boxed && (side_alone(l) || empty_sign(l, kind)) {
             gap = true;
+            continue;
+        }
+        if boxed {
+            gap = false;
+            out.push(Block::Para(l));
             continue;
         }
         let (side, mark, words) = signs(l, kind);
         let block = if let Some(found) = alone(words) {
-            if code.as_mut().is_some_and(|inside| inside(offset)) {
+            if coded {
                 Block::Para(l)
             } else {
                 Block::Picture(found, l)

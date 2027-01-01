@@ -1044,8 +1044,10 @@ impl<'a, 'i> Reader<'a, 'i> {
                 }
                 read if alone => {
                     self.out.push(Block::Para(read.marked));
-                    self.out.extend(read.comments.into_iter().map(Block::Para));
-                    self.references(read.notes, false);
+                    let comments = read.comments.into_iter();
+                    self.out
+                        .extend(comments.map(|comment| Block::HeadingNote(comment, vec![])));
+                    self.references(read.notes, true);
                 }
                 read if !read.text.is_empty() => {
                     para.push(read.text);

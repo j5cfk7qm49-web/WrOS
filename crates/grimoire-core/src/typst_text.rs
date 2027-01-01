@@ -808,6 +808,19 @@ fn shown(piece: &str, whole_scene: bool, scan: Scan) -> (String, Option<String>)
     (source(piece), None)
 }
 
+/// The signs a line starts with and what stands after them, as far as
+/// `marker` has to see. A bracket that closes here ends the line as well.
+fn line_start(text: &str) -> String {
+    let signs = (text.bytes())
+        .take_while(|b| *b == b'=' || b.is_ascii_digit())
+        .count();
+    let space = r"\u{20}";
+    let after = text[signs..].char_indices().nth(1 + space.len());
+    let start = &text[..after.map_or(text.len(), |(n, _)| signs + n)];
+    let line = start.split([']', '\n']).next().unwrap_or_default();
+    line.replacen(space, " ", 1)
+}
+
 /// The shield of a list or a heading can be left in the middle of a paragraph
 /// by typing before it in Source. Source also trims the indentation of blank
 /// verse lines.
@@ -830,12 +843,10 @@ fn source_without_redundant_signs(piece: &str) -> String {
         }
         let end = *at + node.len();
         let leaf = &piece[*at..end];
-        // A bracket that closes here ends the line as well.
-        let line = piece[*at..].split([']', '\n']).next().unwrap_or_default();
         if node.kind() == SyntaxKind::Escape
             && leaf.len() == 2
             && *has_words
-            && marker(&line[1..].replacen(r"\u{20}", " ", 1))
+            && marker(&line_start(&piece[*at + 1..]))
         {
             out.push_str(&leaf[1..]);
         } else {
