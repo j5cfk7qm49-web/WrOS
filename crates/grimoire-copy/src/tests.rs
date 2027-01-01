@@ -623,6 +623,28 @@ fn devices_and_other_peoples_files_are_left_alone() {
     assert!(mine.iter().all(|at| names.contains(at)), "{names:?}");
 }
 
+/// Two laptops have the same project, and both make copies. While one is still
+/// sending, the other finishes and tidies up.
+#[test]
+fn a_laptop_doesnt_delete_what_another_one_is_just_sending() {
+    let shelf = StandIn::default();
+    let dir = tempfile::tempdir().unwrap();
+    let out = outgoing(dir.path(), &lamp(), "blue", 1);
+    let mut asked = 0;
+    let sent = send(&shelf, &out, &mut Marks::default(), &mut || {
+        asked += 1;
+        if asked == 2 {
+            copy(&shelf, &files(&[(BOOK, "Wren slept.")]), "red", 2);
+        }
+        true
+    })
+    .unwrap();
+    assert!(asked > 1 && sent.waiting.is_empty());
+    let found = look(&shelf).unwrap().found;
+    let blue = found.iter().find(|f| f.manifest.device.id == "blue");
+    assert_eq!(blue.unwrap().missing, Vec::<String>::new());
+}
+
 #[test]
 fn a_copy_from_before_the_past_was_forgotten_goes() {
     let shelf = StandIn::default();

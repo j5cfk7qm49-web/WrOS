@@ -262,6 +262,29 @@ pub fn typed_path(books_home: &Path, typed: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    /// A folder can be called that, and WrOS opens it the first time.
+    #[test]
+    fn a_project_whose_folder_ends_in_a_quote_mark_is_opened_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("state.toml");
+        let root = dir.path().join("The \"Lamp\"");
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
+        remember(&state, &root);
+        assert_eq!(last(&state), Some(root));
+    }
+
+    /// The list of projects shows it right, by another way of reading it.
+    #[test]
+    fn a_title_with_quote_marks_is_shown_as_it_was_typed() {
+        let dir = tempfile::tempdir().unwrap();
+        let typed = "The \"Lamp\"";
+        let root = dir.path().join("Lamp");
+        let novel = grimoire_core::project::Template::Novel;
+        novel.scaffold(&root, Some(typed)).unwrap();
+        assert_eq!(grimoire_core::projects_shelf::title_of(&root), typed);
+        assert_eq!(title(&root), typed);
+    }
+
     #[test]
     fn the_newest_book_leads_and_gone_ones_drop_out() {
         let dir = std::env::temp_dir().join(format!("grimoire-books-{}", std::process::id()));

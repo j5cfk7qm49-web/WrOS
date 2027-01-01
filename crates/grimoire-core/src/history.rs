@@ -927,6 +927,26 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// As many keep it in Obsidian: `Ada.md` is the note about Ada, and the
+    /// folder `Ada` beside it holds what belongs to her.
+    #[test]
+    fn a_note_and_the_folder_of_the_same_name_each_keep_their_own_history() {
+        let r = root("folder-note");
+        let people = r.join("characters");
+        let (ada, letter) = (people.join("Ada.md"), people.join("Ada/Letter.md"));
+        let wren = people.join("Wren.md");
+        snapshot(&r, &ada, "Ada keeps the lamp.\n", None).unwrap();
+        snapshot(&r, &letter, "Dear Ada, first draft.\n", None).unwrap();
+        // The note gets another name, as the app does it. The letter stays.
+        follow_all(&r, &[(ada, wren.clone())]);
+        assert_eq!(versions(&r, &wren).len(), 1);
+        assert_eq!(
+            versions(&r, &letter).len(),
+            1,
+            "the letter's earlier versions went away with the note"
+        );
+    }
+
     /// Replace across the book, restore and undo can all keep a version within
     /// one second. The last one is the newest.
     #[test]

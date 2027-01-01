@@ -1,0 +1,298 @@
+//! Kinds of fault that had been found before, each in a place that was passed by.
+#![allow(clippy::unwrap_used)]
+
+use crate::project::{self, Kind, Project};
+use crate::{atomic, recovery};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// No program has this number, so what it began is a thing of the past.
+const GONE: &str = "999999999";
+
+fn book(scenes: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("project.toml"), "title = \"The Lamp\"\n").unwrap();
+    for (at, words) in scenes {
+        let path = d.path().join(at);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, words).unwrap();
+    }
+    d
+}
+
+/// Every scene's file and words, as the outline has them.
+fn outline(root: &Path) -> Vec<(String, String)> {
+    let p = Project::load(root).unwrap();
+    let scenes = p.nodes.iter().filter(|n| n.kind == Kind::Scene);
+    scenes
+        .map(|n| {
+            let at = n.path.strip_prefix(root).unwrap();
+            (at.to_string_lossy().into_owned(), n.body.clone())
+        })
+        .collect()
+}
+
+/// As the app does it when a project opens.
+fn open(root: &Path) -> Project {
+    project::restore_stranded(root);
+    let p = Project::load(root).unwrap();
+    recovery::adopt_interrupted_saves(&p);
+    Project::load(root).unwrap()
+}
+
+/// A receipt, as the program that was stopped left it.
+#[cfg(target_os = "linux")]
+fn left_behind(receipt: PathBuf) {
+    let name = receipt.file_name().unwrap().to_str().unwrap();
+    let name = name.replacen(&std::process::id().to_string(), GONE, 1);
+    fs::rename(&receipt, receipt.with_file_name(name)).unwrap();
+}
+
+/// exFAT and FAT have no numbers for their files. Linux makes them up each
+/// time the stick is plugged in, so nothing has the one it had.
+#[cfg(target_os = "linux")]
+fn plug_in_again(dir: &Path) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            plug_in_again(&path);
+        } else {
+            let new = path.with_extension("again");
+            fs::copy(&path, &new).unwrap();
+            fs::rename(new, path).unwrap();
+        }
+    }
+}
+
+/// The stick is pulled out while WrOS swaps the old words for the new by hand.
+#[cfg(target_os = "linux")]
+fn stopped_in_a_save(root: &Path) -> PathBuf {
+    let scene = root.join("manuscript/01-One/01-Tide.md");
+    let old = scene.with_file_name(format!(".~lock.01-Tide.md.{GONE}.1.tmp"));
+    let new = scene.with_file_name(format!(".~lock.01-Tide.md.{GONE}.0.tmp"));
+    fs::write(new, "The tide went out again.\n").unwrap();
+    left_behind(atomic::record_displacement(&scene, &old).unwrap().unwrap());
+    fs::rename(&scene, old).unwrap();
+    scene
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scene_is_in_its_chapter_once_the_stick_is_plugged_in_again() {
+    for again in [false, true] {
+        let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+        let scene = stopped_in_a_save(d.path());
+        if again {
+            plug_in_again(d.path());
+        }
+        let p = open(d.path());
+        assert!(
+            p.nodes.iter().any(|n| n.path == scene),
+            "plugged in again: {again}, and the outline has {:?}",
+            outline(d.path())
+        );
+    }
+}
+
+/// A drive with neither links nor a careful rename: the words are written into
+/// the new name, and the power goes halfway.
+#[cfg(target_os = "linux")]
+fn stopped_in_a_copy(root: &Path) -> PathBuf {
+    let scene = root.join("manuscript/01-One/01-Tide.md");
+    let whole = scene.with_file_name(format!(".~lock.01-Tide.md.{GONE}.0.tmp"));
+    fs::write(&whole, "The tide went out, and nobody came.\n").unwrap();
+    fs::write(&scene, "The tide went out").unwrap();
+    // `atomic::record_pour`'s own words.
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    let which = |p: &Path| fs::metadata(p).map(|m| (m.dev(), m.ino())).unwrap();
+    let receipt = serde_json::json!({
+        "from": whole.canonicalize().unwrap().as_os_str().as_bytes(),
+        "to": b"01-Tide.md",
+        "source": which(&whole),
+        "target": which(&scene),
+    });
+    let receipt = receipt.to_string();
+    let log = scene.with_file_name(format!(".wros-pouring-{GONE}-aB3dEf"));
+    fs::write(log, receipt).unwrap();
+    scene
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scene_is_whole_once_its_stick_is_plugged_in_again() {
+    for again in [false, true] {
+        let d = book(&[("manuscript/01-One/02-Wren.md", "Wren woke.\n")]);
+        let scene = stopped_in_a_copy(d.path());
+        if again {
+            plug_in_again(d.path());
+        }
+        open(d.path());
+        assert_eq!(
+            fs::read_to_string(scene).unwrap(),
+            "The tide went out, and nobody came.\n",
+            "plugged in again: {again}"
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scene_is_whole_when_the_project_is_somewhere_else_by_then() {
+    for elsewhere in [false, true] {
+        let d = book(&[("manuscript/01-One/02-Wren.md", "Wren woke.\n")]);
+        let scene = stopped_in_a_copy(d.path());
+        let new = tempfile::tempdir().unwrap();
+        let (root, scene) = if elsewhere {
+            let root = new.path().join("The Lamp");
+            fs::rename(d.path(), &root).unwrap();
+            let scene = root.join(scene.strip_prefix(d.path()).unwrap());
+            (root, scene)
+        } else {
+            (d.path().to_owned(), scene)
+        };
+        open(&root);
+        assert_eq!(
+            fs::read_to_string(scene).unwrap(),
+            "The tide went out, and nobody came.\n",
+            "the project has moved: {elsewhere}"
+        );
+    }
+}
+
+/// `Letter (from Dad).md` is the writer's own already. So is this.
+#[test]
+fn a_scene_named_for_a_letter_from_ada_in_june_is_the_writers_own() {
+    let d = book(&[
+        ("manuscript/01-One/01-Letter (from Dad).md", "Dear Wren.\n"),
+        (
+            "manuscript/01-One/02-Letter (from Ada, June 1944).md",
+            "The lamp is out.\n",
+        ),
+    ]);
+    let p = Project::load(d.path()).unwrap();
+    for n in p.nodes.iter().filter(|n| n.kind == Kind::Scene) {
+        assert_eq!(n.copy_of, None, "{}", n.path.display());
+    }
+}
+
+/// A scene another program put at the new scene's name in the same moment.
+#[test]
+fn a_new_scene_never_takes_the_place_of_one_that_came_just_now() {
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    crate::sync::BEFORE_PUBLISH.with(|cb| {
+        cb.set(Some(|p| {
+            fs::write(p, "Written on the other laptop.\n").unwrap()
+        }))
+    });
+    let made = project::create(&d.path().join("manuscript/01-One"), "Wren", false);
+    crate::sync::BEFORE_PUBLISH.take();
+    assert!(
+        outline(d.path())
+            .iter()
+            .any(|(_, words)| words.contains("Written on the other laptop.")),
+        "create said {made:?}, and the outline has {:?}",
+        outline(d.path())
+    );
+}
+
+/// "Never two names that differ only by capitals or accents": a Mac, Windows
+/// and Google Drive's own program have room for one of them.
+#[test]
+fn a_note_comes_back_from_the_trash_beside_no_name_that_clashes() {
+    let d = book(&[("notes/Wren.md", "She keeps the lamp.\n")]);
+    let notes = d.path().join("notes");
+    let went = project::trash(d.path(), &notes.join("Wren.md")).unwrap();
+    fs::write(notes.join("wren.md"), "The bird.\n").unwrap();
+    let back = project::restore(d.path(), &went).unwrap();
+    let name = back.file_name().unwrap().to_str().unwrap();
+    assert_eq!(crate::names::clash(&notes, name, Some(&back)), None);
+}
+
+/// Nothing can be given a history on such a drive. It shouldn't fill up with
+/// hidden copies nobody is shown either.
+#[test]
+fn a_drive_that_cant_keep_history_isnt_filled_with_hidden_copies() {
+    use crate::history;
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    let scene = d.path().join("manuscript/01-One/01-Tide.md");
+    let _back = atomic::drive::that_cant(atomic::drive::Cant {
+        claim: true,
+        link: true,
+        ..Default::default()
+    });
+    for minute in 0..20 {
+        let words = format!("The tide went out {minute} times.\n");
+        let _ = history::snapshot(d.path(), &scene, &words, Some(history::GAP));
+    }
+    let kept = fs::read_dir(history::dir_for(d.path(), &scene))
+        .unwrap()
+        .count();
+    assert!(
+        kept <= 1,
+        "{kept} files, and the history has {}",
+        history::versions(d.path(), &scene).len()
+    );
+}
+
+/// Every other change to the project's settings file looks once more before it
+/// saves. Moving a section in the outline is one too.
+#[test]
+fn moving_a_section_keeps_settings_that_came_just_now() {
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    crate::sync::BEFORE_PUBLISH.with(|cb| {
+        cb.set(Some(|p| {
+            fs::write(p, "title = \"The Lamp\"\nauthor = \"Ada Reed\"\n").unwrap()
+        }))
+    });
+    let said = project::save_section_order(d.path(), &[project::Area::Notes]);
+    crate::sync::BEFORE_PUBLISH.take();
+    let now = fs::read_to_string(d.path().join("project.toml")).unwrap();
+    assert!(now.contains("Ada Reed"), "it said {said:?}, and has {now}");
+}
+
+/// A Word draft's footnotes come along into the scene that has them. In a
+/// Markdown one they usually stand together at the end.
+#[test]
+fn a_footnote_at_the_end_of_a_markdown_draft_goes_with_its_scene() {
+    let d = tempfile::tempdir().unwrap();
+    let draft = d.path().join("lamp.md");
+    let text = "# Chapter One\n\nThe tide[^1] went out.\n\n\
+                # Chapter Two\n\nWren woke.\n\n[^1]: It was a low one.\n";
+    fs::write(&draft, text).unwrap();
+    let draft = crate::import::read(&draft).unwrap();
+    let chapters = &draft.shape.parts[0].chapters;
+    let bodies: Vec<&str> = (chapters.iter().flat_map(|c| &c.scenes))
+        .map(|s| &*s.body)
+        .collect();
+    assert!(
+        bodies[0].contains("[^1]: It was a low one."),
+        "the scenes are {bodies:?}"
+    );
+}
+
+/// "every word lands somewhere", says the help.
+#[test]
+fn the_synopsis_of_a_markdown_draft_lands_somewhere() {
+    let d = tempfile::tempdir().unwrap();
+    let draft = d.path().join("lamp.md");
+    let text = "---\ntitle: The Lamp\nsynopsis: Wren keeps a lamp for the ships.\n---\n\n\
+                # Chapter One\n\nThe tide went out.\n";
+    fs::write(&draft, text).unwrap();
+    let draft = crate::import::read(&draft).unwrap();
+    let all = format!("{draft:?}");
+    assert!(all.contains("Wren keeps a lamp for the ships."), "{all}");
+}
+
+/// The power goes after the scene has its new name, and before its dated
+/// copies have it too. Words that waited for recovery are found again then.
+#[test]
+fn a_renamed_scene_keeps_its_dated_copies_when_the_power_goes() {
+    use crate::history;
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    let scene = d.path().join("manuscript/01-One/01-Tide.md");
+    history::snapshot(d.path(), &scene, "The tide was high.\n", None).unwrap();
+    // The app calls `history::follow_all` once this is done.
+    let new = project::rename(&scene, "Ebb").unwrap();
+    open(d.path());
+    assert_eq!(history::versions(d.path(), &new).len(), 1);
+}

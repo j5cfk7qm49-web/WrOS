@@ -83,6 +83,23 @@ fn block(root: &Path, name: &str) -> PathBuf {
     dir
 }
 
+/// Another program saved the scene a moment ago. Its version is the scene now,
+/// and the words typed here are beside it.
+#[test]
+fn ctrl_s_doesnt_say_saved_when_the_words_went_beside_the_scene() {
+    let root = book("saved-beside", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Tab);
+    d.typed("Words about a lantern.");
+    fs::write(&scene, "Written on the other laptop.\n").unwrap();
+    d.app.save();
+    let words = d.app.editor.text();
+    assert!(words.contains("Written on the other laptop."), "{words}");
+    let said = d.app.msg.clone();
+    assert!(said.contains("changed elsewhere"), "it says {said:?}");
+}
+
 #[test]
 fn words_are_saved_when_earlier_versions_cant_be_kept() {
     let root = book("no-history", true);

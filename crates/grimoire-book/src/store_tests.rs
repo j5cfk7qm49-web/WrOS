@@ -598,6 +598,30 @@ fn a_copy_changed_while_a_new_one_is_written_is_offered() {
     assert_eq!(edited[0].typst, theirs);
 }
 
+/// The copy is written before the note that says so. The power goes in
+/// between, and the scene changes before WrOS takes it in again.
+#[test]
+fn a_copy_wros_wrote_before_a_power_cut_isnt_somebodys_work() {
+    for cut in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        let seen = fs::read(book_file(&root, SEEN)).unwrap();
+        change(&root, WREN, "the *old* lamp", "the new lamp");
+        store.take_in(true).unwrap();
+        drop(store);
+        if cut {
+            fs::write(book_file(&root, SEEN), seen).unwrap();
+        }
+        change(&root, WREN, "the new lamp", "both lamps");
+        let mut store = Store::open(&root).unwrap();
+        store.take_in(true).unwrap();
+        assert_eq!(store.edited_copies().unwrap(), [], "power cut: {cut}");
+        let copy = fs::read_to_string(root.join(HARBOUR)).unwrap();
+        assert!(copy.contains("both lamps"), "power cut: {cut}");
+    }
+}
+
 #[test]
 fn a_copy_goes_when_its_text_goes() {
     let dir = tempfile::tempdir().unwrap();

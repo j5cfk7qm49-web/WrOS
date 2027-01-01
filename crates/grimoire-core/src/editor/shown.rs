@@ -1149,6 +1149,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clean::Kind;
     use crate::clean::{BOLD, ITALIC};
 
     #[test]
@@ -1973,5 +1974,265 @@ mod tests {
             while e.undo() {}
             assert_eq!(e.text(), start, "seed {seed}");
         });
+    }
+
+    /// Ada wrote a note to herself over two lines, in the middle of her text.
+    /// She goes back into its first line and presses Enter there.
+    #[test]
+    fn enter_in_a_note_over_two_lines_changes_nothing_in_the_book() {
+        let text = "She left. %% ask Bo\nabout the year %% Then it rained.\n\n\
+                    It rained all week.\n\n%% check %% Then it stopped.";
+        let book = |e: &Editor| {
+            let text = crate::notes::strip_notes(&e.text()).replace('\\', "");
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let want = "She left. Then it rained. It rained all week. Then it stopped.";
+        assert_eq!(book(&page(text)), want);
+        for shift in [false, true] {
+            let mut e = page(text);
+            e.place(0, "She left. %% ask ".len());
+            if shift {
+                e.line_break()
+            } else {
+                e.newline()
+            }
+            assert_eq!(book(&e), want, "the page is now {:?}", e.text());
+        }
+    }
+
+    /// Every letter is in these pages once, so each can be followed. Some
+    /// stand in a note that goes on over lines. Whatever a writer does at
+    /// whatever place, what's in the book stays there, and what's private too.
+    #[test]
+    fn nothing_moves_between_the_book_and_a_note_over_several_lines() {
+        let pages = [
+            "ab %% cd ef\ngh ij %% kl mn\n\nop %% qr %% st",
+            "ab *cd* %%ef\n\ngh ij\n\nkl%% *mn* op\n%%qr%%st",
+            "- ab %%cd\n- ef gh\nij%% kl\n> mn",
+            "%%\nab cd\n%% ef",
+            "ab\\\ncd %% ef\\\ngh %% ij\nkl",
+            "%%ab%% *cd* %%ef\ngh%% ij **kl** %%mn\nop%%",
+            "ab %% cd ef\n\ngh ij",
+        ];
+        let book = |text: &str| -> String {
+            let text = crate::notes::strip_notes(text);
+            text.chars()
+                .filter(|c| c.is_alphabetic() || *c == '%')
+                .collect()
+        };
+        let mut wrong = Vec::new();
+        for text in pages {
+            let was = page(text);
+            let public = book(text);
+            let mut places = Vec::new();
+            for y in 0..was.lines.len() {
+                let face = was.face(y);
+                let stands = |&x: &usize| face.stand(x) == x && x >= face.front;
+                places.extend((0..=was.line_len(y)).filter(stands).map(|x| (y, x)));
+            }
+            let mut look = |what: String, now: &str| {
+                let after = book(now);
+                let moved = now.chars().filter(|c| {
+                    text.contains(*c)
+                        && c.is_alphabetic()
+                        && public.contains(*c) != after.contains(*c)
+                });
+                let moved: String = moved.collect();
+                if !moved.is_empty() || after.contains('%') {
+                    wrong.push(format!("{text:?}\n  {what}: {now:?} moved {moved:?}"));
+                }
+            };
+            type Act = fn(&mut Editor);
+            let acts: [(&str, Act); 7] = [
+                ("Enter", |e| e.newline()),
+                ("Shift+Enter", |e| e.line_break()),
+                ("a letter", |e| e.insert('Z')),
+                ("a word", |e| e.insert_str("XY")),
+                ("paragraphs", |e| e.insert_str("XY\n\nWZ")),
+                ("Backspace", |e| e.backspace()),
+                ("Delete", |e| e.delete()),
+            ];
+            for &(y, x) in &places {
+                let cells = was.face(y).cells;
+                let sign = |c: Option<&clean::Cell>| c.is_some_and(|c| c.c == '%');
+                let k = was.face(y).slot(x);
+                for (name, act) in acts {
+                    // Who rubs out or parts a sign that shows means to.
+                    let (left, right) = (k > 0 && sign(cells.get(k - 1)), sign(cells.get(k)));
+                    if left && right || left && name == "Backspace" || right && name == "Delete" {
+                        continue;
+                    }
+                    let mut e = page(text);
+                    e.place(y, x);
+                    act(&mut e);
+                    look(format!("{name} at {y} {x}"), &e.text());
+                }
+            }
+            for (n, &from) in places.iter().enumerate() {
+                for &to in &places[n + 1..] {
+                    let face = was.face(from.0);
+                    if from.0 == to.0
+                        && face.cells[face.between(from.1, to.1)]
+                            .iter()
+                            .any(|c| c.c == '%')
+                    {
+                        continue;
+                    }
+                    let mut e = page(text);
+                    e.select(from, to);
+                    let cut = e.selected_text_for_cut().unwrap_or_default();
+                    look(format!("copied {from:?} to {to:?}"), &cut);
+                    e.replace_selection_with("");
+                    look(format!("cut {from:?} to {to:?}"), &e.text());
+                    let mut e = page(text);
+                    e.select(from, to);
+                    e.toggle_look(1);
+                    look(format!("bold {from:?} to {to:?}"), &e.text());
+                }
+            }
+        }
+        let some = wrong.iter().take(12).cloned().collect::<Vec<_>>();
+        assert!(
+            wrong.is_empty(),
+            "{} times:\n{}",
+            wrong.len(),
+            some.join("\n")
+        );
+    }
+
+    /// The page reads a note the way the book does, over lines too.
+    #[test]
+    fn a_note_over_several_lines_shows_as_one() {
+        let e = page("She left. %%ask Bo\nabout\nthe year%% Then it rained.");
+        let seen = |y: usize, kind: Kind| -> String {
+            let cells = e.face(y).cells;
+            cells
+                .iter()
+                .filter(|c| c.kind == kind)
+                .map(|c| c.c)
+                .collect()
+        };
+        assert_eq!(seen(0, Kind::Word), "She left. ");
+        assert_eq!(seen(0, Kind::Note), "ask Bo");
+        assert_eq!(seen(1, Kind::Note), "about");
+        assert_eq!(seen(2, Kind::Note), "the year");
+        assert_eq!(seen(2, Kind::Word), " Then it rained.");
+    }
+
+    /// Ada pastes research into a note to herself. It has a note of its own,
+    /// and ends with a percent sign.
+    #[test]
+    fn what_is_pasted_into_a_note_stays_out_of_the_book() {
+        let text = "She left. %%ask Bo%% It rained.";
+        let mut wrong = Vec::new();
+        for pasted in [
+            "The ship had two masts.\n\n%%see%% It sank in June.",
+            "one %%two%% three",
+            "up 50%",
+            "% of it",
+            "up 50%\nup 60%",
+        ] {
+            for at in ["ask", " Bo", "%% It"] {
+                let mut e = page(text);
+                e.place(0, text.find(at).unwrap());
+                e.insert_str(pasted);
+                let text = e.text();
+                let book = crate::notes::strip_notes(&text);
+                let book = book.split_whitespace().collect::<Vec<_>>().join(" ");
+                let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+                let whole =
+                    letters(&text) == letters("She left. ask Bo It rained.") + letters(pasted);
+                if book != "She left. It rained." || !whole {
+                    wrong.push(format!("{pasted:?} before {at:?}: {text:?}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// A link's words are only words. What can't stand among them goes beside
+    /// the link, which stays one.
+    #[test]
+    fn what_is_pasted_into_a_link_leaves_it_a_link() {
+        let text = "See [the lighthouse](https://example.org) there.";
+        let mut wrong = Vec::new();
+        for pasted in [
+            "%%a note%%",
+            "[@reed]",
+            "[1]",
+            "x](y",
+            "[old](https://a.org)",
+        ] {
+            let mut e = page(text);
+            e.place(0, text.find("lighthouse").unwrap());
+            e.insert_str(pasted);
+            let face = e.face(0);
+            let words = face.cells.iter().filter(|c| c.kind == Kind::Link);
+            let words: String = words.map(|c| c.c).collect();
+            if !words.contains("lighthouse") || !e.text().contains("](https://example.org)") {
+                wrong.push(format!("{pasted:?}: {:?}", e.text()));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// Another program left a lone backslash at the end of a line, and a note
+    /// or a footnote begins the next one. Ada joins the two.
+    #[test]
+    fn what_is_joined_behind_a_backslash_stays_what_it_was() {
+        let mut wrong = Vec::new();
+        for next in ["%%ask Bo%% It", "[^1] It", "*ask* It", "[a](b) It"] {
+            let kinds = |line: &Line| -> Vec<(Kind, Look)> {
+                let cells = line
+                    .cells
+                    .iter()
+                    .filter(|c| c.c.is_alphabetic() || c.kind.whole());
+                cells.map(|c| (c.kind, c.look)).collect()
+            };
+            let want = kinds(&page(next).face(0));
+            for first in ["\\", "- \\", "left.\n\\", "left. \\\\\\"] {
+                let y = first.lines().count() - 1;
+                let mut e = page(&format!("{first}\n{next}"));
+                e.place(y, e.line_len(y));
+                e.delete();
+                let now = kinds(&e.face(y));
+                if !now.ends_with(&want) {
+                    wrong.push(format!("{first:?} and {next:?}: {:?}", e.text()));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The page after `words` were cut and pasted in front of `before`.
+    fn cut_and_pasted(text: &str, words: &str, before: &str) -> Editor {
+        let mut e = page(text);
+        let at = |e: &Editor, word: &str| e.text().find(word).unwrap();
+        let from = at(&e, words);
+        e.select((0, from), (0, from + words.len()));
+        let cut = e.selected_text_for_cut().unwrap();
+        e.delete_selection();
+        let to = at(&e, before);
+        e.place(0, to);
+        e.insert_str(&cut);
+        e
+    }
+
+    /// Ada puts the words of a note to herself in another order.
+    #[test]
+    fn words_cut_and_pasted_inside_a_note_stay_out_of_the_book() {
+        let e = cut_and_pasted("She left. %% ask Bo about Ada %%", "about ", "ask");
+        let text = e.text();
+        let book = crate::notes::strip_notes(&text);
+        assert_eq!(book.trim(), "She left.", "the page is now {text:?}");
+    }
+
+    /// And the words of a link.
+    #[test]
+    fn words_cut_and_pasted_inside_a_link_leave_it_a_link() {
+        let text = "See [the old lighthouse](https://example.org/lamp) now.";
+        let e = cut_and_pasted(text, "old ", "the");
+        let shown: String = e.face(0).letters().into_iter().collect();
+        assert_eq!(shown, "See old the lighthouse now.", "{:?}", e.text());
     }
 }

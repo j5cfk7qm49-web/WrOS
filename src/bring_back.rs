@@ -1677,6 +1677,45 @@ mod tests {
         assert_eq!(red.names(), all);
     }
 
+    /// The laptop was switched off and on. Nobody touched the folder, and the
+    /// system gave its disk another number, as Linux may at every start.
+    #[test]
+    fn books_still_come_after_a_restart_gave_the_disk_another_number() {
+        let (mut red, at) = waiting_for_lamps();
+        let list = red.dir.path().join("state").join(COMING);
+        let mut kept: serde_json::Value =
+            serde_json::from_slice(&fs::read(&list).unwrap()).unwrap();
+        let disk = kept["folder"][0].as_u64().unwrap();
+        kept["folder"][0] = (disk + 1).into();
+        fs::write(&list, serde_json::to_vec(&kept).unwrap()).unwrap();
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        assert_eq!(red.back.still_there().map(|(files, _)| files), Some(1));
+
+        let said = red.media();
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        let sum = grimoire_copy::Mark::of_bytes(b"pages about lamps").sha256;
+        assert!(
+            at.join("files").join(&sum).is_file() || red.back.still_there().is_some(),
+            "the book is on Drive, and WrOS stopped asking for it: {said:?}"
+        );
+    }
+
+    /// Documents is on a drive of its own, and it's out for a moment.
+    #[test]
+    fn books_still_come_after_the_drive_with_documents_was_out() {
+        let (mut red, at) = waiting_for_lamps();
+        let out = red.dir.path().join("the drive, in a pocket");
+        fs::rename(red.documents(), &out).unwrap();
+        let said = red.media();
+        fs::rename(&out, at.parent().unwrap()).unwrap();
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        assert_eq!(
+            red.back.still_there().map(|(files, _)| files),
+            Some(1),
+            "the book is on Drive, and WrOS stopped asking for it: {said:?}"
+        );
+    }
+
     #[test]
     fn a_damaged_book_is_given_up_and_a_deleted_library_wants_none() {
         let mut red = laptop(Laptop::commonplace);
