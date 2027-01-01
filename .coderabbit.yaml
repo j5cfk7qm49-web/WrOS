@@ -23,6 +23,31 @@ reviews:
     - "!nixos/firmware/*.txt"
     - "!**/*.lock"
   path_instructions:
+    - path: "**"
+      instructions: |
+        Decided by the owner. Report code that doesn't do this, not the decision itself:
+        - WrOS runs only on Linux (NixOS, x86_64). Code for Windows and macOS only has to compile.
+        - WrOS says "project" where Grimoire, which it is a fork of, says "book".
+        - Sway is the desk, and the plain console is the fallback. There is no other renderer.
+        - Typst makes the PDFs and paperbacks. No PDF is made if Typst says it left words out.
+        - An edit made elsewhere to a project's plain `.typ` copy is offered, never taken silently.
+        - Moving a project to the new format keeps its old folder until the owner deletes it.
+        - "Forget history" clears everything WrOS controls and lists what it can't reach.
+        - The copy on Google Drive isn't encrypted, and the help has to say so plainly.
+        - WrOS may close while a project's folder is away: its words are kept on the computer.
+        - Importing the same thing again makes a second copy, with no question first.
+        - Chapters and parts keep their name exactly as typed. Only the folder's name on disk is tidied.
+        - A numbered list begins only with "1. ". A higher number is an item only if the last item
+          above it, past ordinary paragraphs but not past a heading or scene break, has the number
+          before it. "1984. That was the year" is plain text.
+        - With formatting shown, one line pasted alone on an empty line becomes a heading, list item
+          or quotation. Typed signs, and lines pasted beside other words, stay as words.
+        What matters most, in this order: words a writer could lose, a book file or Drive copy that
+        can't be opened again, a laptop that can't start, sign in, lock or sleep, then the rest.
+    - path: "site/**"
+      instructions: |
+        Grimoire's own site, kept as it came. WrOS neither changes nor publishes it. Report only
+        that a pull request changes something here.
     - path: "{nixos/scripts/**,os/scripts/**,os/helpers/**,crates/wros-sys/**,crates/wros-greeter/**,crates/wros-boot/**}"
       instructions: |
         This code runs as root, as the wros-keys account, or before login. Review it line by line.
@@ -48,5 +73,51 @@ reviews:
         message, a default, a setting, a command) updates the help in assets/help in the same
         pull request. Flag any that doesn't. Files that also exist upstream are shared
         (docs/UPSTREAM.md): bug fixes and small local changes only, never restructuring.
+    - path: "**"
+      instructions: |
+        # Facts for reviewing the RC37 draft
+
+        How this review is made: the checkout is the whole finished draft. The base is the same draft with only some
+        files as they were on `development`. So the base doesn't compile by itself, and other files that belong to the
+        same change are in the checkout but not in the diff. Read them there before saying that something is missing.
+
+        For RC37 only, decided by the owner:
+
+        - RC37 will run on one laptop. A project is converted to the new book file once, on that laptop. Converting on several
+          devices, mixed versions on one Drive folder, and "both devices online" are out of RC37.
+        - The phone app (`apps/mobile`) isn't part of RC37. Report nothing about it.
+        - `ureq` stays on 3.5 for now: 3.6 needs cmake and a C build.
+
+        Put `[facts read]` at the end of every finding's title, so that we know this file reached you.
+    - path: "nixos/pkgs/rust-packages.nix"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `nixos/pkgs/rust-packages.nix:257` Do the driven tests explicitly select a software renderer that works without the removed Mesa environment? The suite still supplies Sway at ...
+          Checked: tests/driven.rs:863-864 explicitly chooses the headless backend and pixman renderer. nixos/pkgs/rust-packages.nix:257-264 brings packaged sway, not the removed app renderer. The separate driven sandbox test was outside the changed-test run.
+        - `nixos/pkgs/rust-packages.nix:52` Can the boot package still build after removing the `tests/colour_process.rs` stand-in at nixos/pkgs/rust-packages.nix:52? If the root `Cargo.toml` still requires that ...
+          Checked: Cargo.toml:131 still needs the driven target alone. nixos/pkgs/rust-packages.nix:50-60 provides the stand-in. The reduced wros-boot derivation built offline without colour_process.rs.
+    - path: "nixos/tests/book-timeline.nix"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `nixos/tests/book-timeline.nix:158` Can the test still proceed if the expected screen at `nixos/tests/book-timeline.nix:158` contains `Resume writing`? The previous pattern accepted that text. If ...
+          Checked: nixos/tests/book-timeline.nix:40,158 matches the first login screen with the regex in encrypted-disk.nix:196-197. It accepts the welcome text in src/app/overlays/welcome.rs:68 or GRIMOIRE. Resume writing is no longer emitted. VM test not run here.
+    - path: "nixos/tests/desk-two-screens.nix"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `nixos/tests/desk-two-screens.nix:99` Wait for the command palette and its results before sending more keys.
+          Checked: The app finishes each key before it reads the next: Ctrl-K opens the palette, a letter changes the query, and Enter filters by that query itself (src/app/overlays/command.rs:6-45). Keys can't arrive in the editor in between, however slow the machine is.
+    - path: "nixos/tests/encrypted-disk.nix"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `nixos/tests/encrypted-disk.nix:292` Does each installed VM open the disk named by `target_vm.name`? The sole image copy now uses that name at nixos/tests/encrypted-disk.nix:292-293. If the generated QEMU ...
+          Checked: MkInstalledNode sets system.name to the machine's name (nixos/tests/encrypted-disk.nix:51), which is the file qemu-vm.nix opens. The VM tests that boot this disk pass.
 chat:
   auto_reply: true
