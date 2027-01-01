@@ -840,16 +840,24 @@ impl<H: Hands> Page<'_, H> {
         // As it was typed and as it was read again from its file are two, and
         // differ only in the line break at the end.
         let bare = |text: &str| text.trim_end_matches('\n').to_string();
-        if found.is_none() {
-            let same = |&i: &usize| bare(&past[i].0) == bare(&raw);
+        let same = |&i: &usize| bare(&past[i].0) == bare(&raw);
+        // The nearer one is meant, also when a further one has the same end.
+        let nearer = match found {
+            Some(found) if back => (found + 1..=at).any(|i| same(&i)),
+            Some(found) => (at..found).any(|i| same(&i)),
+            None => true,
+        };
+        if nearer {
             let again = if back {
                 (0..=at).rev().find(same)
             } else {
                 (at..past.len()).find(same)
             };
-            if let Some(again) = again {
+            let page = seen(self.hands.editor());
+            let same_page = found.is_none_or(|i| past[i].1 == page);
+            if let Some(again) = again.filter(|_| same_page) {
                 self.scene.at = again;
-                self.scene.now = seen(self.hands.editor());
+                self.scene.now = page;
                 self.scene.past[again] = (raw, self.scene.now.clone());
                 return Ok(());
             }
