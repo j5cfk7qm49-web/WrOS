@@ -12,6 +12,11 @@ Tools for going back over a draft.
 
 ## Read aloud
 
+Read aloud keeps pairs of initials together. A sentence can end with a single letter, as in “She chose plan B.” You can jump straight to the next sentence.
+
+Read aloud keeps decimals and numbers like “No. 7” together. This also works with digits in other scripts and when the number is a link.
+Start in a scene with something to read. When reading a chapter or manuscript, WrOS skips later scenes with nothing to say.
+
 Hearing your prose catches what the eye skips: the missing word, the sentence that runs out of breath, the rhythm that's off. *Tools › Read aloud* (or `Ctrl-K` › *Read aloud from here*) reads the scene out loud from the sentence you're on, and highlights each sentence as it goes.
 
 - `Space` pauses, and `Space` again goes on.
@@ -21,7 +26,7 @@ Hearing your prose catches what the eye skips: the missing word, the sentence th
 - `-` and `+` slow down or speed up by a tenth, from 0.5× to 2.0×. The bottom line shows the current speed, and WrOS remembers it for next time.
 - With Read chapter aloud or Read manuscript aloud, `n` and `p` move between queued scenes.
 
-Notes (`%% … %%`) are never read out, and neither are the `*` and `_` around italics.
+Notes (`%% … %%`) are never read out, and neither are the `*` and `_` around italics. A `[[link]]` is read as its words.
 
 ### The voice
 

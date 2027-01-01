@@ -1182,7 +1182,6 @@ fn verified_inode(
     Ok(Some(file))
 }
 
-// None means absent. A symlink is an occupant, never a path to follow.
 fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
     Ok(verified_inode(root, path, media, inode)?.is_some())
 }

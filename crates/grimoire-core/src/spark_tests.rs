@@ -9,7 +9,7 @@ impl Fixture {
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(p.join("manuscript")).unwrap();
         Self(p)
     }
     fn engine(&self, seed: u64) -> Engine<'static> {
@@ -451,6 +451,28 @@ fn failed_export_prepares_one_receipt_and_retry_does_not_duplicate() {
     assert_eq!(e.state().exports.len(), 1);
     assert_eq!(e.state().exports[0].phase, Phase::Ready);
 }
+/// The drive can only fill a new file in place, and it's full in the middle.
+#[cfg(unix)]
+#[test]
+fn a_spark_half_written_can_be_saved_again() {
+    use crate::atomic::drive::{Cant, FILL_AT, that_cant};
+    let d = Fixture::new("half-written");
+    let mut e = d.engine(6);
+    let r = e.generate(Mode::Combined, &now()).unwrap();
+    let full =
+        d.0.join(export_path(&r.id, ExportKind::Save, None).unwrap());
+    let _cant = that_cant(Cant {
+        claim: true,
+        link: true,
+        ..Default::default()
+    });
+    FILL_AT.set(Some(full.clone()));
+    assert!(e.export(ExportKind::Save, None).is_err());
+    assert!(!full.exists());
+    e.export(ExportKind::Save, None).unwrap();
+    assert!(fs::read_to_string(&full).unwrap().contains("license MIT"));
+    assert_eq!(e.state().exports.len(), 1);
+}
 #[test]
 fn prepared_matching_file_resumes_but_conflicting_original_is_never_overwritten() {
     let d = Fixture::new("prepared");
@@ -546,6 +568,7 @@ fn metadata_and_generated_source_aliases_cannot_escape_or_replace_originals() {
     use std::os::unix::fs::symlink;
     let d = Fixture::new("alias");
     let outside = Fixture::new("outside");
+    fs::remove_dir(outside.0.join("manuscript")).unwrap();
     let mut e = d.engine(4);
     e.generate(Mode::Plot, &now()).unwrap();
     fs::create_dir_all(d.0.join("notes")).unwrap();
