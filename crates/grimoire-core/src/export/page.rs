@@ -153,11 +153,12 @@ pub fn chapter(
                 .map(|n| {
                     let lines: Vec<_> = n.body.lines().map(str::to_string).collect();
                     let notes = Notes::of(&lines);
+                    let ends = clean::fence_ends(&lines);
                     let mut y = 0;
                     let mut count = 0usize;
                     while y < lines.len() {
                         if !notes.lines.contains(&y) {
-                            if let Some(end) = clean::fence_end(&lines, y) {
+                            if let Some(end) = ends[y] {
                                 y = end;
                             } else if w.picture(&lines[y]).is_some() {
                                 count += 1;
@@ -368,14 +369,15 @@ impl Writer<'_> {
         let empty = [String::new()];
         let lines = if lines.is_empty() { &empty[..] } else { lines };
         let paragraphs = clean::paragraphs(lines);
+        let ends = clean::fence_ends(lines);
         while y < lines.len() {
             let text = &lines[y];
             if notes.lines.contains(&y) {
                 y += 1;
                 continue;
             }
-            if let Some(end) = clean::fence_end(lines, y) {
-                self.locked(scene, y, lines);
+            if let Some(end) = ends[y] {
+                self.locked(scene, y, lines, end);
                 y = end + 1;
                 continue;
             }
@@ -529,8 +531,7 @@ impl Writer<'_> {
         );
     }
 
-    fn locked(&mut self, scene: usize, y: usize, lines: &[String]) {
-        let end = clean::fence_end(lines, y).unwrap_or(y);
+    fn locked(&mut self, scene: usize, y: usize, lines: &[String], end: usize) {
         let first = lines.get(y + 1).filter(|_| end > y + 1);
         let what = first.map_or("", |l| l.trim());
         let mut said: String = what.chars().take(48).collect();

@@ -193,7 +193,8 @@ pub(crate) fn without_stamp(name: &str) -> &str {
     }
     match rest.split_once('-') {
         Some((count, rest))
-            if (count.len() == 1 && number(count))
+            // A single `1` is never that count, but the start of a name.
+            if matches!(count.as_bytes(), [b'2'..=b'9'])
                 || count.strip_prefix('#').is_some_and(number) =>
         {
             rest

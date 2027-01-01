@@ -77,6 +77,9 @@ struct Lost {
     number: Option<u32>,
     /// How many empty lines below no longer belong to the paragraph.
     breaks: usize,
+    /// A heading or an item with nothing but signs left in it, which is read as
+    /// a scene break.
+    sign: bool,
 }
 
 pub struct Editor {

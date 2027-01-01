@@ -179,18 +179,29 @@ impl<'a> Entry<'a> {
         })
     }
 
+    /// The sign of a text over several lines, and that text. It can also be
+    /// the first thing under the key.
+    fn block(&self) -> Option<(&'a str, &'a str)> {
+        if !self.value.is_empty() {
+            return is_block_sign(self.value).then_some((self.value, self.under));
+        }
+        let (line, below) = first_under(self.under)?;
+        let sign = apart(line).0;
+        is_block_sign(sign).then_some((sign, below))
+    }
+
     /// Comments interleaved with a value belong to the writer. A hash at
     /// the content indentation of a block scalar is instead part of its text.
     fn comments(&self) -> String {
         let indent = |s: &str| s.len() - s.trim_start_matches(' ').len();
-        let block = is_block_sign(self.value).then(|| {
-            self.value
-                .bytes()
+        let block = self.block();
+        let mut above = block.map_or(0, |(_, text)| self.under.len() - text.len());
+        let block = block.map(|(sign, text)| {
+            sign.bytes()
                 .find(|b| matches!(b, b'1'..=b'9'))
                 .map(|b| usize::from(b - b'0'))
                 .or_else(|| {
-                    self.under
-                        .lines()
+                    text.lines()
                         .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
                         .map(indent)
                 })
@@ -199,11 +210,23 @@ impl<'a> Entry<'a> {
         });
         self.under_with_quotes()
             .filter(|(l, quoted)| {
-                !*quoted && l.trim_start().starts_with('#') && block.is_none_or(|b| indent(l) < b)
+                let inside = above == 0 && block.is_some_and(|b| indent(l) >= b);
+                above = above.saturating_sub(l.len());
+                !*quoted && l.trim_start().starts_with('#') && !inside
             })
             .map(|(line, _)| line)
             .collect()
     }
+}
+
+/// The first line that says something, and what is below it.
+fn first_under(under: &str) -> Option<(&str, &str)> {
+    let mut at = 0;
+    under.split_inclusive('\n').find_map(|line| {
+        at += line.len();
+        let words = line.trim();
+        (!words.is_empty() && !words.starts_with('#')).then(|| (line, &under[at..]))
+    })
 }
 
 fn open_quote(text: &str) -> Option<char> {
@@ -238,7 +261,14 @@ fn entry<'a>(front: &'a str, key: &str) -> Option<Entry<'a>> {
     }
     let (value, below, at) = found?;
     let under = &front[below..at.end];
-    let (value, remark) = apart(value);
+    let (value, mut remark) = apart(value);
+    if value.is_empty() && remark.is_empty() {
+        // The one of a block sign under its key.
+        let sign = first_under(under).map(|(line, _)| apart(line.trim_end()));
+        remark = sign
+            .filter(|(s, _)| is_block_sign(s))
+            .map_or("", |(_, r)| r);
+    }
     Some(Entry {
         value,
         remark,
@@ -292,8 +322,8 @@ fn is_yes_or_no(word: &str) -> bool {
 pub fn get(front: &str, key: &str) -> Option<String> {
     let entry = entry(front, key)?;
     let value = entry.value;
-    let text = if is_block_sign(value) {
-        under_sign(&entry)
+    let text = if let Some((_, text)) = entry.block() {
+        in_one(text)
     } else if value.starts_with('[') {
         list_items(&entry).join(", ")
     } else if let Some(items) = items_under(&entry) {
@@ -324,8 +354,8 @@ fn list_items(entry: &Entry<'_>) -> Vec<String> {
         return items;
     }
     let lines = || lines_of(entry);
-    let mut text = if is_block_sign(entry.value) {
-        under_sign(entry)
+    let mut text = if let Some((_, text)) = entry.block() {
+        in_one(text)
     } else {
         joined(entry)
     };
@@ -422,8 +452,8 @@ fn items_under(entry: &Entry<'_>) -> Option<Vec<String>> {
 }
 
 /// What's under `|` or `>`. All of it is text, whatever it starts with.
-fn under_sign(entry: &Entry) -> String {
-    let lines = entry.under.lines().map(str::trim);
+fn in_one(text: &str) -> String {
+    let lines = text.lines().map(str::trim);
     lines
         .filter(|l| !l.is_empty())
         .collect::<Vec<_>>()
@@ -565,7 +595,9 @@ pub(crate) fn besides_title(raw: &str) -> Option<String> {
     let mut said = String::new();
     while let Some(line) = lines.next() {
         let bare = key_of(line).is_some_and(|(_, value)| value.trim().is_empty());
-        if bare && !lines.peek().is_some_and(|next| hangs(next)) || line.trim() == "status: draft" {
+        if bare && !lines.peek().is_some_and(|next| hangs(next))
+            || line.trim_end() == "status: draft"
+        {
             continue;
         }
         said.push_str(line);

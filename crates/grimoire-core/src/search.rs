@@ -733,9 +733,10 @@ fn capitalised_words(line: &str) -> Vec<(usize, usize, String)> {
             }
             let piece = (i + 1..).take_while(|k| letter(*k)).map(|k| chars[k]);
             let piece: String = piece.collect();
-            if end.is_none() && ENDINGS.contains(&piece.to_lowercase().as_str()) {
-                end = Some(i);
-            }
+            // Only what nothing but endings come after is one.
+            end = ENDINGS
+                .contains(&piece.to_lowercase().as_str())
+                .then(|| end.unwrap_or(i));
             i += 1;
         }
         let end = end.unwrap_or(i);

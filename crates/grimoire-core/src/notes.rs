@@ -14,7 +14,7 @@
 //! On disk they are kept exactly as typed.
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,11 +55,11 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
     }
     let mut out = Vec::new();
     let mut from = 0;
-    let mut endless = Vec::new();
+    let mut closers = None;
     let mut old = Old::No;
     let mut left = Some(MOST_READ_AGAIN);
     while let Some(a) = text[from..].find("%%").map(|i| from + i) {
-        if !voice_v1 && let Some(end) = source_end(text, from, a, &mut endless) {
+        if !voice_v1 && let Some(end) = source_end(text, from, a, &mut closers) {
             from = end;
             continue;
         }
@@ -187,10 +187,29 @@ fn without_notes(part: &str, start: usize, notes: &[(usize, usize)]) -> String {
     String::from_utf8(bytes).unwrap_or_default()
 }
 
+/// Where the lines with nothing but backticks begin, by how many they have.
+fn fences_alone(text: &str) -> HashMap<usize, Vec<usize>> {
+    #[cfg(test)]
+    READ.set(READ.get() + text.len());
+    let mut all: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut at = 0;
+    for line in text.split('\n') {
+        if line.len() >= 3 && line.bytes().all(|b| b == b'`') {
+            all.entry(line.len()).or_default().push(at);
+        }
+        at += line.len() + 1;
+    }
+    all
+}
+
 /// The end of the first block of source that begins between `from` and `to`, by
-/// the rule of [`crate::clean::fence_end`]. `endless` has the lengths of fences
-/// that are known to have no end further on.
-fn source_end(text: &str, from: usize, to: usize, endless: &mut Vec<usize>) -> Option<usize> {
+/// the rule of [`crate::clean::fence_ends`].
+fn source_end(
+    text: &str,
+    from: usize,
+    to: usize,
+    closers: &mut Option<HashMap<usize, Vec<usize>>>,
+) -> Option<usize> {
     if !text[from..to].contains("```") {
         return None;
     }
@@ -202,18 +221,14 @@ fn source_end(text: &str, from: usize, to: usize, endless: &mut Vec<usize>) -> O
         let line = text[at..].split('\n').next().unwrap_or_default();
         let next = at + line.len() + 1;
         let ticks = line.bytes().take_while(|&b| b == b'`').count();
-        if ticks >= 3 && !line[ticks..].contains('`') && !endless.contains(&ticks) {
-            let mut end = next;
-            for later in text.get(next..).unwrap_or_default().split('\n') {
-                #[cfg(test)]
-                READ.set(READ.get() + later.len());
-                end += later.len();
-                if later == &line[..ticks] {
-                    return Some(end);
-                }
-                end += 1;
+        if ticks >= 3 && !line[ticks..].contains('`') {
+            let all = closers
+                .get_or_insert_with(|| fences_alone(text))
+                .get(&ticks);
+            let below = all.and_then(|all| all.get(all.partition_point(|&at| at < next)));
+            if let Some(end) = below {
+                return Some(end + ticks);
             }
-            endless.push(ticks);
         }
         at = next;
     }

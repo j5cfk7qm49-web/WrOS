@@ -30,6 +30,8 @@ pub fn alone(line: &str) -> Option<Alone<'_>> {
     let good = !words.contains(NOT_IN_WORDS)
         && !file.is_empty()
         && !file.contains(|c: char| c.is_whitespace() || "()<>\\".contains(c))
+        // Those would begin a comment.
+        && !file.contains("%%")
         && !file.contains("://");
     good.then_some(Alone { words, file })
 }

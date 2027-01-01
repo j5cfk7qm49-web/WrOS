@@ -350,8 +350,9 @@ pub(crate) fn fence(line: &str) -> usize {
     }
 }
 
-/// Find the next matching closer for each opener in one pass from the end.
-pub(crate) fn source_lines<T: AsRef<str>>(lines: &[T]) -> Vec<bool> {
+/// For each line that opens a fence of three backticks, the last one of it, if
+/// it ends. What stands in between is source. One pass from the end finds all.
+pub(crate) fn fence_ends<T: AsRef<str>>(lines: &[T]) -> Vec<Option<usize>> {
     let mut found = std::collections::HashMap::new();
     let mut ends = Vec::with_capacity(lines.len());
     for (y, text) in lines.iter().enumerate().rev() {
@@ -367,10 +368,17 @@ pub(crate) fn source_lines<T: AsRef<str>>(lines: &[T]) -> Vec<bool> {
             None
         });
     }
+    ends.reverse();
+    ends
+}
+
+/// Is a line source?
+pub(crate) fn source_lines<T: AsRef<str>>(lines: &[T]) -> Vec<bool> {
+    let ends = fence_ends(lines);
     let mut source = vec![false; lines.len()];
     let mut y = 0;
     while y < lines.len() {
-        if let Some(end) = ends[lines.len() - 1 - y] {
+        if let Some(end) = ends[y] {
             source[y..=end].fill(true);
             y = end;
         }
@@ -441,21 +449,6 @@ pub struct Line {
     wraps: Vec<Wrap>,
     /// After each mark, what the letters look like from there.
     looks: Vec<(usize, Look)>,
-}
-
-/// The last line of the fence of three backticks that opens in line `y`, if one
-/// does and it ends. What stands in it is source.
-pub fn fence_end(lines: &[String], y: usize) -> Option<usize> {
-    let line = lines.get(y)?;
-    let ticks = fence(line);
-    if ticks == 0 {
-        return None;
-    }
-    (y + 1..lines.len()).find(|&n| {
-        #[cfg(test)]
-        PARAGRAPH_READS.set(PARAGRAPH_READS.get() + 1);
-        lines[n] == line[..ticks]
-    })
 }
 
 /// Is there nothing in a line that the page shows another way?
@@ -1212,7 +1205,21 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
     if line.goes_on && (!want.is_empty() || can_carry_break("", at.scan)) {
         made.push('\\');
     }
-    let x = Line::read(&made, kept).place(gone.start);
+    let read = Line::read(&made, kept);
+    // With only signs left the page can show them all, and then there are more.
+    let x = if read.cells.len() == want.len() {
+        read.place(gone.start)
+    } else {
+        let before = build(
+            &raw(&chars, 0, line.front),
+            &[Part {
+                of: &line,
+                chars: &chars,
+                cells: &want[..gone.start],
+            }],
+        );
+        before.chars().count().min(read.len)
+    };
     Changed::at(made, x, look, kept)
 }
 

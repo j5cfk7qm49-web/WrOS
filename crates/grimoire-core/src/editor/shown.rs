@@ -63,9 +63,10 @@ impl Editor {
     /// undo. False inside a note to yourself, where it would be out of sight.
     pub fn insert_paragraph(&mut self, new: &str) -> bool {
         let mut at = 0;
+        let ends = clean::fence_ends(&self.lines);
         loop {
             // A fence is one block, wherever in it the cursor is.
-            let fence = clean::fence_end(&self.lines, at);
+            let fence = ends.get(at).copied().flatten();
             let end = fence.unwrap_or(at);
             if end >= self.cy {
                 at = end;
@@ -358,6 +359,17 @@ impl Editor {
         (one, two)
     }
 
+    /// Words that come into what a cut left of a heading or an item go into
+    /// one, and not into the scene break it was read as meanwhile.
+    fn sign_again(&self, now: &mut clean::Changed) {
+        let start = Side::of(&now.line).0.sign().len();
+        let kept = |line: &str| line.get(start..).is_some_and(|rest| rest.starts_with('\\'));
+        if self.lost.sign && self.cx > start && kept(&now.line) && !kept(&self.lines[self.cy]) {
+            now.line.remove(start);
+            now.x -= 1;
+        }
+    }
+
     fn take(&mut self, now: clean::Changed, form: Form) {
         self.cx = now.x;
         self.write_line(self.cy, now.line, form);
@@ -384,7 +396,7 @@ impl Editor {
         } else {
             ch.encode_utf8(&mut typed)
         };
-        let now = clean::insert_sides(
+        let mut now = clean::insert_sides(
             clean::insert,
             (&self.lines[self.cy], self.cx),
             typed,
@@ -392,6 +404,7 @@ impl Editor {
             self.at(self.cy),
             self.sides.as_ref(),
         );
+        self.sign_again(&mut now);
         self.take(now, Form::Read);
         true
     }
@@ -653,7 +666,7 @@ impl Editor {
                 last.insert_str(0, "%%");
             }
             last.insert_str(0, &signs);
-            (from.1, to.1) = (first.chars().count(), signs.len());
+            (from.1, to.1) = (first.chars().count(), signs.chars().count());
             a.noted.on = starts.1 && ends.1;
             b.noted.from = a.noted.on;
         }
@@ -744,7 +757,16 @@ impl Editor {
             Block::Number(n) if whole && self.at(from.0).scan.is_continued() => Some(n),
             _ => None,
         };
-        self.lost = Lost { number, breaks };
+        let sign = matches!(
+            if whole { was } else { line.block },
+            Block::Heading(_) | Block::Bullet
+        ) && !self.at(from.0).scan.is_continued()
+            && self.face(from.0).block == Block::Text;
+        self.lost = Lost {
+            number,
+            breaks,
+            sign,
+        };
         self.look = now.look;
         self.sides = sides.filter(|_| !noted).map(|(left, right)| {
             // The form of the first paragraph went with it.
@@ -787,7 +809,7 @@ impl Editor {
                 self.hist.last = Some((Edit::Whole, Instant::now()));
                 return true;
             }
-            let now = clean::insert_sides(
+            let mut now = clean::insert_sides(
                 clean::insert_pasted,
                 (&self.lines[self.cy], self.cx),
                 part,
@@ -795,6 +817,7 @@ impl Editor {
                 self.at(self.cy),
                 self.sides.as_ref(),
             );
+            self.sign_again(&mut now);
             self.take(now, Form::Read);
             self.hist.last = Some((Edit::Whole, Instant::now()));
             return true;

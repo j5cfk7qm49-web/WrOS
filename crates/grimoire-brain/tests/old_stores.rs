@@ -22,6 +22,8 @@
 //! WROS_CARRY_ON=/tmp/updated cargo test -p grimoire-brain --features runtime --locked \
 //!     --test old_stores -- --ignored carry_on_with_old_stores
 //! # With the code of the version to go back to:
+//! # (If it has no such test yet, copy this file, `tests/fixtures/old-stores/` and what
+//! # `Cargo.toml` says for it there first.)
 //! WROS_OLD_STORES=/tmp/updated cargo test -p grimoire-brain --features runtime --locked \
 //!     --test old_stores
 //! ```
