@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
     sync::OnceLock,
 };
@@ -1085,13 +1085,8 @@ impl<'a> Engine<'a> {
                     bail!("Prepared corpus content changed; preserved");
                 }
                 fs::create_dir_all(full.parent().context("missing Spark export directory")?)?;
-                let mut file = fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&full)
+                crate::atomic::write_new(&full, text.as_bytes())
                     .context("Spark target exists; not overwritten")?;
-                file.write_all(text.as_bytes())?;
-                file.sync_all()?;
             }
             Err(e) => return Err(e.into()),
         }

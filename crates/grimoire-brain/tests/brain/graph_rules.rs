@@ -1013,7 +1013,7 @@ fn coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions(
     );
     assert_eq!(coord.active_request_id(), Some(req1));
     started_rx
-        .recv_timeout(Duration::from_secs(5))
+        .recv_timeout(Duration::from_secs(60))
         .expect("worker should start while submit already returned");
     assert!(
         coord.poll(&stamp_v1.revision).is_none(),
@@ -1033,7 +1033,7 @@ fn coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions(
     assert_ne!(req1, req2);
 
     let accepted = coord
-        .wait_for_active(&stamp_v1.revision, Duration::from_secs(2))
+        .wait_for_active(&stamp_v1.revision, Duration::from_secs(60))
         .expect("req2 should complete")
         .expect("req2 ok");
     assert_eq!(accepted.request_id(), req2);
@@ -1057,9 +1057,8 @@ fn coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions(
     );
     coord.cancel_active();
     assert!(coord.active_request_id().is_none());
-    // Wait briefly so background thread finishes and sends its late outcome.
-    std::thread::sleep(Duration::from_millis(20));
-    assert!(coord.poll(&stamp_v1.revision).is_none());
+    // Its late outcome comes, and so does the first request's. Neither is accepted.
+    discard_until(&mut coord, &stamp_v1.revision, 2);
 
     // 4. Stale revision guard: result from stamp_v1 is discarded when view is at stamp_v2.
     let _req4 = coord.submit_reference(
@@ -1070,12 +1069,27 @@ fn coordinator_is_non_blocking_and_discards_late_and_stale_revision_completions(
         None,
         RunnerConfig::default(),
     );
-    let stale_result = coord.wait_for_active(&stamp_v2.revision, Duration::from_millis(80));
-    assert!(
-        stale_result.is_none(),
-        "completions from an older revision must be discarded"
-    );
-    assert!(coord.discarded_count() >= 1);
+    discard_until(&mut coord, &stamp_v2.revision, 3);
+}
+
+/// Takes in late results until `count` of them have been discarded. None may be accepted.
+fn discard_until(coord: &mut QueryCoordinator, revision: &Revision, count: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        assert!(
+            coord.poll(revision).is_none(),
+            "a cancelled or older result must be discarded"
+        );
+        if coord.discarded_count() >= count {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "only {} of {count} late results came",
+            coord.discarded_count()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 #[test]

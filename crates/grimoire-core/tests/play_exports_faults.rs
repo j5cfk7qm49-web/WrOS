@@ -1,0 +1,115 @@
+//! What the random projects of `play_exports.rs` found, each in its fewest
+//! steps. Every test here fails until its fault is fixed.
+#![cfg(test)]
+
+use grimoire_core::clean::{Block, Side};
+use grimoire_core::editor::Editor;
+use grimoire_core::export::{ExportOptions, export};
+use grimoire_core::import;
+use grimoire_core::project::Project;
+use std::io::Read as _;
+use std::path::{Path, PathBuf};
+
+/// A project with that one scene, and its file of that kind.
+fn exported(home: &Path, scene: &str, kind: &str) -> PathBuf {
+    let chapter = home.join("book/manuscript/01-Rain");
+    std::fs::create_dir_all(&chapter).unwrap();
+    std::fs::write(chapter.join("01-Scene.md"), scene).unwrap();
+    let options = ExportOptions {
+        docx: kind == "docx",
+        epub: kind == "epub",
+        markdown: kind == "md",
+        ..ExportOptions::default()
+    };
+    let project = Project::load(&home.join("book")).unwrap();
+    let files = export(&project, &options).unwrap().files;
+    let mut files = files.into_iter();
+    files
+        .find(|f| f.extension().is_some_and(|e| e == kind))
+        .unwrap()
+}
+
+/// The paragraphs of a Word file.
+fn paragraphs(file: &Path) -> Vec<String> {
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(file).unwrap()).unwrap();
+    let mut xml = String::new();
+    let mut part = zip.by_name("word/document.xml").unwrap();
+    part.read_to_string(&mut xml).unwrap();
+    let doc = roxmltree::Document::parse(&xml).unwrap();
+    let all = doc.descendants().filter(|n| n.tag_name().name() == "p");
+    let words = |p: roxmltree::Node| -> String {
+        let runs = p.descendants().filter(|n| n.tag_name().name() == "t");
+        runs.filter_map(|t| t.text()).collect()
+    };
+    all.map(words).collect()
+}
+
+fn write(e: &mut Editor, words: &str) {
+    for c in words.chars() {
+        e.insert(c);
+    }
+}
+
+/// A poem is a quotation, set to the right, with an empty line between two
+/// verses. Export panics, whatever it goes out as. In the app that's a crash.
+#[test]
+fn a_poem_on_the_right_can_have_a_gap() {
+    let mut e = Editor::from_scene("");
+    e.clean = true;
+    write(&mut e, "The lamp is out");
+    e.newline();
+    e.newline();
+    write(&mut e, "The sea is in");
+    e.select_all();
+    e.set_paragraph(Some(Side::Right), Some(Block::Quote));
+    let home = tempfile::tempdir().unwrap();
+    let file = exported(home.path(), &e.text(), "docx");
+    let words = paragraphs(&file).join(" ");
+    assert!(words.contains("The lamp is out"), "{words}");
+    assert!(words.contains("The sea is in"), "{words}");
+}
+
+/// `Shift-Enter` at the end of a line, and `Delete` there, bring up a line that
+/// is set to the right. The page shows it on the right. Word gets its sign as
+/// words: `{.right} two`.
+#[test]
+fn word_shows_no_sign_after_a_line_break() {
+    let mut e = Editor::from_scene("one\n{.right} two");
+    e.clean = true;
+    e.place(0, 3);
+    e.line_break();
+    e.delete();
+    let home = tempfile::tempdir().unwrap();
+    let words = paragraphs(&exported(home.path(), &e.text(), "docx"));
+    assert!(!words.iter().any(|w| w.contains('{')), "{words:#?}");
+}
+
+/// A paragraph ends with two spaces, and somewhere in the scene is a footnote.
+/// In Word it's one paragraph with the next one, and if that is set in the
+/// middle its sign is printed.
+#[test]
+fn two_spaces_at_the_end_of_a_paragraph_join_nothing_in_word() {
+    let scene = "It rained.  \n{.center} The end[^1]\n\n[^1]: Of the book.\n";
+    let home = tempfile::tempdir().unwrap();
+    let words = paragraphs(&exported(home.path(), scene, "docx"));
+    assert!(!words.iter().any(|w| w.contains('{')), "{words:#?}");
+
+    let scene = "It rained.  \nThe end[^1]\n\n[^1]: Of the book.\n";
+    let home = tempfile::tempdir().unwrap();
+    let words = paragraphs(&exported(home.path(), scene, "docx"));
+    assert!(words.iter().any(|w| w == "The end"), "{words:#?}");
+}
+
+/// A line in the middle goes out as Markdown between two `<div>` tags. Brought
+/// back in, the tags are words of the story.
+#[test]
+fn a_line_in_the_middle_comes_back_without_signs() {
+    let home = tempfile::tempdir().unwrap();
+    let file = exported(home.path(), "It rained.\n{.center} The end\n", "md");
+    let new = home.path().join("back");
+    import::make_book(&new, &import::read(&file).unwrap()).unwrap();
+    let project = Project::load(&new).unwrap();
+    let bodies: Vec<&str> = project.nodes.iter().map(|n| n.body.as_str()).collect();
+    assert!(bodies.iter().any(|b| b.contains("The end")));
+    assert!(!bodies.iter().any(|b| b.contains("<div")), "{bodies:#?}");
+}

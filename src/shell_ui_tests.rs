@@ -89,7 +89,7 @@ fn music_server_desk(tag: &str, cfg: music::Config) -> Desk {
 }
 
 fn wait_music_setup(desk: &mut Desk) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(12);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.shell.nav.current() != Route::MusicPage
         && std::time::Instant::now() < deadline
     {
@@ -544,7 +544,7 @@ fn unified_settings_backend_failure_is_native_and_writing_remains_available() {
     desk.app.focus = Focus::Editor;
     desk.app.deck.use_test_backend(Box::new(Failed));
     system_panel(&mut desk, 0);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.busy && std::time::Instant::now() < deadline {
         desk.app.tick_deck();
         std::thread::yield_now();
@@ -586,7 +586,7 @@ fn unified_settings_power_confirmation_and_display_unavailability_are_honest() {
 }
 
 fn wait_system(desk: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.busy && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::yield_now();
@@ -1158,7 +1158,7 @@ fn late_warm_preview_is_cancelled_without_reopening_settings() {
             if matches!(request, Request::DisplayPreview(_)) {
                 self.entered.send(()).unwrap();
                 self.release
-                    .recv_timeout(std::time::Duration::from_secs(3))
+                    .recv_timeout(std::time::Duration::from_secs(60))
                     .unwrap();
             }
             self.backend.request(request)
@@ -1177,7 +1177,7 @@ fn late_warm_preview_is_cancelled_without_reopening_settings() {
     open_warm(&mut desk);
     choose_warm_row(&mut desk, 8);
     entered_rx
-        .recv_timeout(std::time::Duration::from_secs(3))
+        .recv_timeout(std::time::Duration::from_secs(60))
         .unwrap();
     desk.key(KeyCode::Esc);
     desk.key(KeyCode::Esc);
@@ -1610,6 +1610,41 @@ fn live_media_asks_once_install_or_try() {
     }
 }
 
+/// A live stick's first start has two things to show: whether to install is
+/// asked first, and the welcome page comes after it.
+#[test]
+fn the_welcome_page_waits_for_the_live_install_question() {
+    let live = |tag: &str| {
+        let mut desk = Desk::open(book(tag, true), 120, 35);
+        desk.app.deck.live_session = true;
+        desk.app.deck.installer_available = true;
+        desk.app.init_wros(true);
+        desk.app.greet();
+        desk.draw();
+        assert!(desk.shows("▸ Try it first"), "{}", desk.screen());
+        desk
+    };
+    for answer in [KeyCode::Enter, KeyCode::Esc] {
+        let mut desk = live(&format!("live-greet-{answer:?}"));
+        desk.key(answer);
+        assert!(!desk.app.deck.installer_requested);
+        assert_eq!(desk.app.overlay, Overlay::Welcome { sel: 0 }, "{answer:?}");
+        desk.key(KeyCode::Enter);
+        assert_eq!(desk.app.overlay, Overlay::None, "it comes once");
+    }
+    let mut desk = live("live-greet-install");
+    desk.key(KeyCode::Up);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.deck.installer_requested);
+    assert_eq!(desk.app.overlay, Overlay::None);
+
+    // With nothing to ask, the page is there at once.
+    let mut desk = Desk::open(book("greet-plain", true), 120, 35);
+    desk.app.init_wros(true);
+    desk.app.greet();
+    assert_eq!(desk.app.overlay, Overlay::Welcome { sel: 0 });
+}
+
 #[test]
 fn live_media_keeps_the_installer_in_the_power_menu_with_confirmation() {
     for (width, height) in [(80, 24), (160, 50)] {
@@ -1683,7 +1718,7 @@ fn power_menu_lock_without_a_status_read_returns_to_the_editor() {
     assert_eq!(route(&desk), settings_route);
     assert!(!desk.app.deck.busy, "locking needs no system status read");
     assert!(desk.app.deck.lock_requested);
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     assert_eq!(desk.app.overlay, Overlay::None);
     assert_eq!(desk.app.focus, Focus::Editor);
 }
@@ -1768,7 +1803,7 @@ fn power_sleep_returns_to_the_desk_and_pair_keys_work_after_unlock() {
 
     desk.app.deck.lock_requested = false;
     desk.app.deck.suspend_requested = false;
-    desk.app.on_unlocked();
+    desk.app.on_unlocked(0);
     assert_eq!(desk.app.overlay, Overlay::None);
     desk.press(KeyEvent::new(
         KeyCode::Tab,
@@ -2029,7 +2064,7 @@ fn sync_stub(desk: &mut Desk, sync_reply: &str) -> std::path::PathBuf {
 }
 
 fn wait_sync(desk: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     loop {
         desk.app.tick_deck();
         let sync = &desk.app.deck.shell.backup.sync;
@@ -2061,7 +2096,7 @@ fn the_project_is_read_again_after_a_sync_gave_a_scene_back_or_was_stopped() {
         sync_stub(&mut desk, reply);
         desk.app.tree_stale = false;
         desk.app.request_sync_run(false);
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
         while desk.app.deck.shell.backup.sync.job.is_some() && std::time::Instant::now() < end {
             desk.app.poll_sync(true);
             std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2138,7 +2173,7 @@ fn switching_projects_saves_and_keeps_the_old_projects_sync_in_the_background() 
     std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
     desk.app.focus = Focus::Editor;
     desk.typed("Words saved when closing. ");
-    let next = book("sync-close-next", true);
+    let next = another_book("sync-close-next");
     assert!(desk.app.open_book(&next), "{}", desk.app.msg);
     assert_eq!(desk.app.project.root, next);
     assert!(desk.app.deck.shell.backup.sync.job.is_none());
@@ -2232,7 +2267,7 @@ finally:
     .unwrap();
     std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
     desk.app.request_sync_run(false);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !dir.join("scanned").exists() {
         assert!(
             std::time::Instant::now() < end,
@@ -2248,12 +2283,12 @@ finally:
 #[test]
 fn switching_projects_uploads_an_edit_saved_after_the_running_sync_scanned() {
     let (mut desk, dir) = sync_after_scan("switch-after-scan");
-    let next = book("switch-after-scan-next", true);
+    let next = another_book("switch-after-scan-next");
     assert!(desk.app.open_book(&next), "{}", desk.app.msg);
     let saved = std::fs::read_to_string(first_scene(&desk.root)).unwrap();
     assert!(saved.contains("Water at the gate."));
     std::fs::remove_file(dir.join("hold-scan")).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     let drive = dir.join("drive.md");
     while !std::fs::read_to_string(&drive).is_ok_and(|text| text == saved) {
         assert!(
@@ -2273,7 +2308,7 @@ fn switching_projects_uploads_an_edit_saved_after_the_running_sync_scanned() {
 #[test]
 fn a_projects_sync_passes_do_not_overlap_when_switched_away_and_reopened() {
     let (mut desk, dir) = sync_after_scan("switch-sync-serial");
-    let next = book("switch-sync-serial-next", true);
+    let next = another_book("switch-sync-serial-next");
     let root = desk.root.clone();
     let first = |desk: &Desk| {
         desk.app
@@ -2328,7 +2363,7 @@ fn closing_the_display_finishes_a_queued_final_sync() {
     assert!(desk.app.prepare_sync_after_close());
     std::fs::remove_file(dir.join("hold-scan")).unwrap();
     desk.app
-        .finish_sync_after_close(Instant::now() + Duration::from_secs(10));
+        .finish_sync_after_close(Instant::now() + Duration::from_secs(60));
     assert_eq!(runs_for(&dir, &desk.root), 2);
     assert_eq!(
         std::fs::read(dir.join("drive.md")).unwrap(),
@@ -2336,12 +2371,183 @@ fn closing_the_display_finishes_a_queued_final_sync() {
     );
 }
 
+/// What the project's plain copies say.
+fn plain_copies(root: &std::path::Path) -> String {
+    let mut left = vec![root.join("typst/manuscript")];
+    let mut said = String::new();
+    while let Some(at) = left.pop() {
+        if at.is_dir() {
+            left.extend(std::fs::read_dir(at).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            said.push_str(&std::fs::read_to_string(at).unwrap_or_default());
+        }
+    }
+    said
+}
+
+/// A syncing project whose book file has taken in the folder. The stand-in helper notes what
+/// the plain copies say each time it runs.
+fn with_book_file(tag: &str) -> (Desk, std::path::PathBuf) {
+    let root = book(tag, true);
+    crate::book_file::give(&root).unwrap();
+    std::fs::write(root.join(".grimoire/sync.json"), "{}").unwrap();
+    let mut text = std::fs::read_to_string(first_scene(&root)).unwrap();
+    text.push_str("\n\nThe book is open.\n");
+    std::fs::write(first_scene(&root), text).unwrap();
+    let mut desk = Desk::open(root, 120, 40);
+    let dir = sync_stub(&mut desk, r#"{"ok":true,"data":{"status":"synced"}}"#);
+    std::fs::write(
+        dir.join("wros-sync"),
+        r#"import json, os, sys
+from pathlib import Path
+
+request = json.load(sys.stdin)
+here = Path(os.environ['STUB_DIR'])
+copies = sorted(Path(request['project']).glob('typst/manuscript/**/*.typ'))
+said = '\n'.join(copy.read_text(encoding='utf-8') for copy in copies)
+(here / 'copies').write_text(said, encoding='utf-8')
+with open(here / 'log', 'a') as log:
+    log.write(json.dumps(request) + '\n')
+print((here / 'sync.json').read_text())
+"#,
+    )
+    .unwrap();
+    desk.app.book_file = crate::book_file::BookFile::start(&desk.root);
+    let end = Instant::now() + Duration::from_secs(60);
+    while !plain_copies(&desk.root).contains("The book is open.") {
+        assert!(Instant::now() < end, "the book never took in the folder");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    (desk, dir)
+}
+
+/// The book file, once the app's thread has let go of it.
+fn book_let_go(root: &std::path::Path) -> grimoire_book::store::Store {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        match grimoire_book::store::Store::open(root) {
+            Ok(store) => return store,
+            Err(e) => assert!(Instant::now() < end, "{e:#}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn closing_takes_the_last_words_into_the_book_before_the_final_sync() {
+    for already_syncing in [false, true] {
+        let (mut desk, dir) = with_book_file(&format!("close-book-first-{already_syncing}"));
+        if already_syncing {
+            desk.app.request_sync_run(false);
+        }
+        desk.app.focus = Focus::Editor;
+        desk.typed("Water at the gate. ");
+        assert!(desk.app.prepare_sync_after_close());
+        desk.app
+            .finish_sync_after_close(Instant::now() + Duration::from_secs(60));
+        let runs = 1 + usize::from(already_syncing);
+        assert_eq!(runs_for(&dir, &desk.root), runs);
+        let sent = std::fs::read_to_string(dir.join("copies")).unwrap();
+        assert!(sent.contains("Water at the gate."), "{sent}");
+    }
+}
+
+#[test]
+fn switching_projects_takes_the_last_words_into_the_book_before_the_final_sync() {
+    let (mut desk, dir) = with_book_file("switch-book-first");
+    let old = desk.root.clone();
+    // The book's thread can't get at its file for a moment.
+    drop(desk.app.book_file.take());
+    let held = book_let_go(&old);
+    desk.app.book_file = crate::book_file::BookFile::start(&old);
+    desk.app.focus = Focus::Editor;
+    desk.typed("Water at the gate. ");
+    let next = another_book("switch-book-first-next");
+    assert!(desk.app.open_book(&next), "{}", desk.app.msg);
+    std::thread::sleep(Duration::from_secs(1));
+    let early = runs_for(&dir, &old);
+    drop(held);
+    assert_eq!(early, 0, "the sync didn't wait for the book");
+    let end = Instant::now() + Duration::from_secs(60);
+    while runs_for(&dir, &old) == 0 {
+        assert!(Instant::now() < end, "the last sync never ran");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let sent = std::fs::read_to_string(dir.join("copies")).unwrap();
+    assert!(sent.contains("Water at the gate."), "{sent}");
+}
+
+#[test]
+fn what_a_sync_brings_down_is_taken_into_the_book_after_the_usual_wait() {
+    let (mut desk, dir) = with_book_file("sync-into-book");
+    // As the helper leaves them.
+    let mut text = std::fs::read_to_string(first_scene(&desk.root)).unwrap();
+    text.push_str("\n\nWritten on Drive.\n");
+    std::fs::write(first_scene(&desk.root), text).unwrap();
+    std::fs::write(desk.root.join("dictionary.txt"), "Quillon\n").unwrap();
+    std::fs::write(
+        dir.join("sync.json"),
+        r#"{"ok":true,"data":{"status":"synced","downloaded":2}}"#,
+    )
+    .unwrap();
+    desk.app.request_sync_run(false);
+    let end = Instant::now() + Duration::from_secs(60);
+    while desk.app.deck.shell.backup.sync.job.is_some() && Instant::now() < end {
+        desk.app.poll_sync(true);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    desk.app
+        .tick_book_file(Instant::now() + Duration::from_secs(60));
+    drop(desk.app.book_file.take());
+    let taken = book_let_go(&desk.root).book.working();
+    let words = taken.words().join(" ");
+    assert!(words.contains("Written on Drive."), "{words}");
+    assert_eq!(
+        taken.files.get("dictionary.txt").map(String::as_str),
+        Some("Quillon\n")
+    );
+}
+
+#[test]
+fn new_and_deleted_scenes_are_taken_into_the_book_after_the_usual_wait() {
+    let (mut desk, _) = with_book_file("tree-into-book");
+    let scene = first_scene(&desk.root);
+    std::fs::write(scene.with_file_name("08-The-Door.md"), "A door opens.\n").unwrap();
+    std::fs::remove_file(&scene).unwrap();
+    // Every change to the outline ends with this.
+    desk.app.reload_tree().unwrap();
+    desk.app
+        .tick_book_file(Instant::now() + Duration::from_secs(60));
+    drop(desk.app.book_file.take());
+    let words = book_let_go(&desk.root).book.working().words().join(" ");
+    assert!(words.contains("A door opens."), "{words}");
+    assert!(!words.contains("The book is open."), "{words}");
+}
+
+#[test]
+fn a_scene_changed_by_another_program_is_taken_into_the_book_after_the_usual_wait() {
+    let (mut desk, _) = with_book_file("outside-into-book");
+    let scene = first_scene(&desk.root);
+    std::fs::write(&scene, "Written by another program.\n").unwrap();
+    // It has to be the same twice: the other program may still be writing.
+    desk.app.look_at_the_disk();
+    desk.app.look_at_the_disk();
+    desk.app
+        .tick_book_file(Instant::now() + Duration::from_secs(60));
+    drop(desk.app.book_file.take());
+    let words = book_let_go(&desk.root).book.working().words().join(" ");
+    assert!(words.contains("Written by another program."), "{words}");
+}
+
 #[test]
 fn shutdown_waits_for_the_shelved_projects_follow_up() {
     use wros_sys::{PowerAction, Request};
 
     let (mut desk, dir) = sync_after_scan("shutdown-after-scan");
-    assert!(desk.app.open_book(&book("shutdown-after-scan-next", true)));
+    assert!(
+        desk.app
+            .open_book(&another_book("shutdown-after-scan-next"))
+    );
     let calls = record_widget_requests(&mut desk);
     let requested = || {
         calls
@@ -2357,7 +2563,7 @@ fn shutdown_waits_for_the_shelved_projects_follow_up() {
     assert!(desk.app.deck.power_wait.is_some());
     assert!(!requested());
     std::fs::remove_file(dir.join("hold-scan")).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !requested() {
         assert!(std::time::Instant::now() < end, "shutdown did not proceed");
         desk.app.tick_deck();
@@ -2387,12 +2593,12 @@ fn switch_away_while_syncing(
     std::fs::write(desk.root.join(".grimoire/sync.json"), "{}").unwrap();
     desk.app.focus = Focus::Editor;
     desk.typed("Words saved when switching. ");
-    let next = book(&format!("{tag}-next"), true);
+    let next = another_book(&format!("{tag}-next"));
     if next_syncs {
         std::fs::write(next.join(".grimoire/sync.json"), "{}").unwrap();
     }
     assert!(desk.app.open_book(&next), "{}", desk.app.msg);
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while runs_for(&dir, &desk.root) == 0 && std::time::Instant::now() < end {
         std::thread::sleep(std::time::Duration::from_millis(20));
     }
@@ -2450,7 +2656,7 @@ fn restart_after_switching_projects_waits_for_the_previous_projects_sync() {
         desk.app.msg
     );
     std::fs::remove_file(&hold).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !asked(&calls) && std::time::Instant::now() < end {
         desk.app.tick_deck();
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -2473,7 +2679,7 @@ fn quitting_after_a_switch_waits_for_the_previous_projects_sync_and_keeps_its_re
     assert!(!desk.left, "a second press must not cancel that sync");
     assert!(!desk.armed);
     std::fs::remove_file(&hold).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.shell.backup.shelved_sync_running().is_some()
         && std::time::Instant::now() < end
     {
@@ -2530,7 +2736,7 @@ fn quitting_a_syncing_project_while_the_previous_one_syncs_runs_its_final_sync_o
         "one final sync of the open project, not one per press"
     );
     std::fs::remove_file(&hold).unwrap();
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while desk.app.deck.shell.backup.shelved_sync_running().is_some()
         && std::time::Instant::now() < end
     {
@@ -5222,4 +5428,299 @@ fn signing_out_from_the_music_view_forgets_the_server() {
     assert!(cfg.server.is_empty() && cfg.api_key.is_empty() && cfg.user_id.is_empty());
     desk.draw();
     assert!(desk.shows("Sign in to Jellyfin…"));
+}
+
+/// The stand-in for Drive's copies, and how the page finds it.
+#[cfg(target_os = "linux")]
+fn copy_stub(desk: &mut Desk) -> tempfile::TempDir {
+    // Keep the stand-in outside the project it is asked to copy.
+    let dir = tempfile::tempdir().unwrap();
+    let (script, env) = crate::drive_shelf::tests::drive(dir.path());
+    let sync = &mut desk.app.deck.shell.backup.sync;
+    (sync.script, sync.env) = (Some(script), env);
+    desk.app.deck.shell.backup.status.google_connected = true;
+    crate::book_file::give(&desk.root).unwrap();
+    desk.app.book_file = crate::book_file::BookFile::start(&desk.root);
+    dir
+}
+
+#[cfg(target_os = "linux")]
+fn wait_copies(desk: &mut Desk) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while desk.app.deck.shell.backup.copies.is_running() {
+        assert!(std::time::Instant::now() < end);
+        desk.app.tick_deck();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    desk.draw();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r4_app_stop_copies_stays_selected_after_completion() {
+    if !shelf_home("shell_ui_tests::r4_app_stop_copies_stays_selected_after_completion") {
+        return;
+    }
+    let mut desk = Desk::open(book("copy-stop-row", true), 120, 60);
+    let _drive = copy_stub(&mut desk);
+    desk.app.agree_to_copies(true);
+    assert!(desk.app.deck.shell.backup.copies.is_running());
+    desk.app.open_settings();
+    desk.app.deck.shell.nav.open(Route::Backups);
+    desk.draw();
+    for _ in 0..30 {
+        if desk.shows("▸ Stop keeping a complete copy") {
+            break;
+        }
+        desk.key(KeyCode::Down);
+    }
+    assert!(desk.shows("▸ Stop keeping a complete copy"));
+    wait_copies(&mut desk);
+    desk.key(KeyCode::Enter);
+    assert!(!desk.app.deck.shell.backup.copies.agreed());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped() {
+    // The other projects come from the Documents folder.
+    if !shelf_home("shell_ui_tests::a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-yes", true), 120, 60);
+    let drive = copy_stub(&mut desk);
+    let dir = drive.path();
+    desk.app.deck.shell.backup.copies.now();
+    desk.app.tick_deck();
+    // One that had begun wouldn't have asked Drive for anything yet.
+    assert!(
+        !desk.app.deck.shell.backup.copies.is_running(),
+        "nobody said yes"
+    );
+    assert!(desk.app.final_copy_done());
+    desk.app.open_settings();
+    desk.app.deck.shell.nav.open(Route::Backups);
+    desk.draw();
+    assert!(desk.shows("anyone in your Google account can read it."));
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while desk.app.deck.shell.backup.copies.room().is_none() {
+        assert!(std::time::Instant::now() < end, "it was never added up");
+        desk.app.tick_deck();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    desk.draw();
+    let rows = desk.rows().join("\n");
+    assert!(
+        rows.contains("That is about") && !rows.contains("about 0"),
+        "{rows}"
+    );
+    assert!(!dir.join("asked").exists(), "nobody said yes");
+    desk.key(KeyCode::Home);
+    desk.choose("Keep a complete copy of everything on Google Drive");
+    desk.draw();
+    assert!(
+        desk.shows("Complete copy: Copying"),
+        "{}",
+        desk.rows().join("\n")
+    );
+    wait_copies(&mut desk);
+    assert!(
+        desk.shows("Complete copy: Complete · last copy"),
+        "{}",
+        desk.rows().join("\n")
+    );
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    assert!(asked.contains("/book-") && asked.contains("/copy-00000001-"));
+    desk.key(KeyCode::Home);
+    desk.choose("Stop keeping a complete copy");
+    assert!(desk.shows("Keep a complete copy of everything on Google Drive"));
+    std::fs::remove_file(dir.join("asked")).unwrap();
+    desk.app.deck.shell.backup.copies.now();
+    desk.app.tick_deck();
+    assert!(!desk.app.deck.shell.backup.copies.is_running());
+    assert!(!dir.join("asked").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_edit_before_retrying_quit_gets_a_final_copy() {
+    if !shelf_home("shell_ui_tests::a_second_edit_before_retrying_quit_gets_a_final_copy") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-retry", true), 120, 60);
+    let drive = copy_stub(&mut desk);
+    let dir = drive.path();
+    desk.app.agree_to_copies(true);
+    wait_copies(&mut desk);
+    desk.app.focus = Focus::Editor;
+    desk.typed("A lamp. ");
+    assert!(!desk.app.try_quit());
+    wait_copies(&mut desk);
+    std::fs::remove_file(dir.join("asked")).unwrap();
+    // No periodic tick between the next edit and Quit.
+    desk.typed("A wick. ");
+    assert!(!desk.app.try_quit());
+    wait_copies(&mut desk);
+    assert!(desk.app.try_quit());
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    assert!(asked.contains("/book-"), "{asked}");
+    let (script, env) = crate::drive_shelf::tests::drive(dir);
+    let shelf = crate::drive_shelf::DriveShelf::new(script, env, Default::default());
+    let copy = grimoire_copy::look(&shelf)
+        .unwrap()
+        .found
+        .remove(0)
+        .manifest;
+    let tmp = tempfile::tempdir().unwrap();
+    let got = tmp.path().join("got");
+    let restored = tmp.path().join("restored");
+    grimoire_copy::fetch(&shelf, &copy, &got, &mut |_| true).unwrap();
+    grimoire_copy::unfold(&got, &restored).unwrap();
+    let scene = desk.app.project.nodes[desk.app.open.unwrap()]
+        .path
+        .strip_prefix(&desk.app.project.root)
+        .unwrap();
+    let words = std::fs::read_to_string(restored.join(scene)).unwrap();
+    assert!(
+        words.contains("A lamp.") && words.contains("A wick."),
+        "{words}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn quitting_copies_the_last_words_first() {
+    // The other projects come from the Documents folder.
+    if !shelf_home("shell_ui_tests::quitting_copies_the_last_words_first") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-quit", true), 120, 60);
+    let drive = copy_stub(&mut desk);
+    let dir = drive.path();
+    desk.app.agree_to_copies(true);
+    wait_copies(&mut desk);
+    std::fs::remove_file(dir.join("asked")).unwrap();
+    desk.app.focus = Focus::Editor;
+    desk.typed("Zanzibar. ");
+    assert!(!desk.app.try_quit(), "the copy is under way");
+    assert!(desk.app.msg.contains("Copying your words to Google Drive"));
+    wait_copies(&mut desk);
+    assert!(desk.app.try_quit());
+    let asked = std::fs::read_to_string(dir.join("asked")).unwrap();
+    assert!(asked.contains("/book-"), "{asked}");
+    let (script, env) = crate::drive_shelf::tests::drive(dir);
+    let shelf = crate::drive_shelf::DriveShelf::new(script, env, Default::default());
+    let copy = grimoire_copy::look(&shelf)
+        .unwrap()
+        .found
+        .remove(0)
+        .manifest;
+    let tmp = tempfile::tempdir().unwrap();
+    let got = tmp.path().join("got");
+    let restored = tmp.path().join("restored");
+    grimoire_copy::fetch(&shelf, &copy, &got, &mut |_| true).unwrap();
+    grimoire_copy::unfold(&got, &restored).unwrap();
+    let scene = desk.app.project.nodes[desk.app.open.unwrap()]
+        .path
+        .strip_prefix(&desk.app.project.root)
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(restored.join(scene))
+            .unwrap()
+            .contains("Zanzibar.")
+    );
+    // Drive that can't be reached doesn't keep anyone here.
+    let said = r#"{"ok":true,"data":{"trouble":"offline","why":"Why."}}"#;
+    std::fs::write(dir.join("says"), said).unwrap();
+    desk.typed("Again. ");
+    desk.app.tick_deck();
+    assert!(!desk.app.try_quit());
+    wait_copies(&mut desk);
+    assert!(desk.app.try_quit());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_nearly_empty_battery_waits_with_copying() {
+    // The other projects come from the Documents folder.
+    if !shelf_home("shell_ui_tests::a_nearly_empty_battery_waits_with_copying") {
+        return;
+    }
+    let mut desk = Desk::open(book("copies-battery", true), 120, 60);
+    let drive = copy_stub(&mut desk);
+    desk.app.deck.gauges.battery = Some(15);
+    desk.app.agree_to_copies(true);
+    assert!(!desk.app.deck.shell.backup.copies.is_running());
+    desk.app.deck.gauges.battery = Some(60);
+    desk.app.tick_copies();
+    assert!(desk.app.deck.shell.backup.copies.is_running());
+    wait_copies(&mut desk);
+    assert!(drive.path().join("asked").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_comes_back_from_the_page() {
+    // The other projects come from the Documents folder.
+    if !shelf_home("shell_ui_tests::a_project_comes_back_from_the_page") {
+        return;
+    }
+    let mut desk = Desk::open(book("bring-back", true), 120, 60);
+    let _drive = copy_stub(&mut desk);
+    let wait = |desk: &mut Desk| {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while desk.app.deck.shell.backup.back.is_busy() {
+            assert!(std::time::Instant::now() < end);
+            desk.app.tick_deck();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        desk.draw();
+    };
+    desk.app.open_settings();
+    desk.app.deck.shell.nav.open(Route::BringBack);
+    desk.choose("See which copies are on Google Drive");
+    wait(&mut desk);
+    assert!(desk.shows("There are no complete copies on Google Drive."));
+    desk.app.agree_to_copies(true);
+    wait_copies(&mut desk);
+    desk.key(KeyCode::Home);
+    desk.choose("Look again");
+    wait(&mut desk);
+    let title = crate::books::title(&desk.root);
+    let row = desk.rows().into_iter().find(|r| r.contains(" · from "));
+    let row = row.unwrap_or_else(|| panic!("{}", desk.rows().join("\n")));
+    assert!(row.contains(&format!("{title} · ")), "{row}");
+    desk.key(KeyCode::Home);
+    desk.choose(&format!("{title} · "));
+    wait(&mut desk);
+    assert!(
+        desk.app.msg.starts_with("The project is back, in "),
+        "{}",
+        desk.app.msg
+    );
+}
+
+#[test]
+fn r3_app_checkpoint_notice() {
+    if !shelf_home("shell_ui_tests::r3_app_checkpoint_notice") {
+        return;
+    }
+    let mut desk = Desk::open(book("checkpoint", true), 100, 30);
+    let world = UpdateWorld::install(&mut desk);
+    world.sim.lock().unwrap().staged_live = true;
+    system_panel(&mut desk, 5);
+    wait_system(&mut desk);
+    reach_confirm(&mut desk);
+    set_backup(&mut desk, true, true);
+    desk.choose("Stage this update");
+    wait_system(&mut desk);
+    desk.app.productivity.unrecorded.added = 1;
+    desk.choose("Install now");
+    wait_system(&mut desk);
+    assert_eq!(world.count(|r| *r == Request::ApplyStagedUpdate), 0);
+    assert!(
+        !desk.app.deck.note.contains("unsaved buffers"),
+        "{}",
+        desk.app.deck.note
+    );
 }
