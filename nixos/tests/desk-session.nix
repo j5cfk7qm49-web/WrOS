@@ -22,6 +22,7 @@ pkgs.testers.runNixOSTest {
 
   testScript = ''
     ${encryptedDisk.pythonPreamble}
+    import subprocess
     import tempfile
 
     PASSWORD = "writer-secret-password"
@@ -129,8 +130,25 @@ pkgs.testers.runNixOSTest {
         tree = sway_tree()
         windows = [n for n in nodes_in(tree) if n.get("app_id") in ALL_VIEWS]
         assert len(windows) == 1 and windows[0]["app_id"] == PRIMARY, tree
-        assert windows[0]["fullscreen_mode"] and windows[0]["focused"], windows
+        assert windows[0]["focused"] and not windows[0]["fullscreen_mode"], windows
+        between_bars(windows[0], tree)
         return windows[0]
+
+    def between_bars(window, tree):
+        # One row of 16 pixels above and two below, for the bars.
+        output = next(n for n in nodes_in(tree) if n.get("type") == "output" and n["name"] != "__i3")
+        at, screen = window["rect"], output["rect"]
+        assert (at["y"], at["height"]) == (screen["y"] + 16, screen["height"] - 48), (at, screen)
+
+    def full_screen(app_id):
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            tree = sway_tree()
+            full = [n["app_id"] for n in nodes_in(tree) if n.get("app_id") in ALL_VIEWS and n["fullscreen_mode"]]
+            if full == [app_id]:
+                return
+            time.sleep(0.2)
+        raise AssertionError(f"{app_id} does not cover the screen: {tree}")
 
     def wait_solo():
         deadline = time.monotonic() + 25
@@ -152,6 +170,31 @@ pkgs.testers.runNixOSTest {
         desk.screenshot("desk-session-ocr-failure")
         raise AssertionError(f"screen did not show {pattern!r}: {readings}")
 
+    def wait_tabs(timeout=45):
+        # The names of the views in one tile, on the second row of the screen: " Write " is dark
+        # on gold and " Outline " light on the bar's grey. No reading of the whole screen has
+        # both, so each is read from its own cells of 8x16. The bold W can read as an H.
+        names = {"56x16+0+16": r"^[WH]rite$", "72x16+56+16": r"^Outline$"}
+        deadline = time.monotonic() + timeout
+        found = {}
+        while time.monotonic() < deadline:
+            with tempfile.TemporaryDirectory() as tmp:
+                frame = Path(tmp) / "tabs.ppm"
+                desk.send_monitor_command(f"screendump {frame}")
+                for cells in names:
+                    pixels = subprocess.check_output([
+                        "magick", str(frame), "-crop", cells, "+repage",
+                        "-scale", "300%", "-depth", "8", "ppm:-",
+                    ])
+                    found[cells] = subprocess.check_output(
+                        ["tesseract", "stdin", "stdout", "--psm", "7"], input=pixels,
+                    ).decode().strip()
+            if all(re.search(pattern, found[cells]) for cells, pattern in names.items()):
+                return
+            time.sleep(0.3)
+        desk.screenshot("desk-session-tabs-failure")
+        raise AssertionError(f"the tabs don't read Write and Outline: {found}")
+
     def find_action(text):
         desk.send_key("ctrl-k")
         time.sleep(0.25)
@@ -161,6 +204,8 @@ pkgs.testers.runNixOSTest {
 
     def sign_in():
         wait_for_greeter(desk, settle=8)
+        # The last session's file can still be there, and would pass for this one's.
+        desk.succeed("rm -f /run/user/1000/wros-session-ready")
         desk.send_chars("writer\n")
         time.sleep(1)
         desk.send_chars(PASSWORD + "\n")
@@ -296,8 +341,12 @@ pkgs.testers.runNixOSTest {
                 pixels[start:start + 48 * 3] = bytes(48 * 3)
             ink = {(0, 0, 0), (255, 255, 255), (108, 108, 122), (222, 220, 212),
                    (70, 70, 84), (214, 173, 96), (75, 63, 44)}
-            colours = set(zip(pixels[::3], pixels[1::3], pixels[2::3]))
-            assert len(colours) > 1 and colours <= ink, f"unexpected lock scanout colours: {colours}"
+            # The logo's four tiles, in the header's 17 rows of 16 pixels and nowhere else.
+            tiles = {(74, 118, 248), (74, 248, 99), (248, 186, 74), (248, 74, 132)}
+            form = 17 * 16 * width * 3
+            for part, allowed in ((pixels[:form], ink | tiles), (pixels[form:], ink)):
+                colours = set(zip(part[::3], part[1::3], part[2::3]))
+                assert len(colours) > 1 and colours <= allowed, f"unexpected lock scanout colours: {colours - allowed}"
 
     with subtest("Sign out and restore Write above Outline at 60:40 with Outline focused"):
         disk = build_encrypted_disk(
@@ -472,6 +521,62 @@ pkgs.testers.runNixOSTest {
         find_action("Open Outline beside")
         wait_pair("splith", 0.50, 0)
 
+    with subtest("A keyboard layout on trial is on the desk, and goes again"):
+        def colemak():
+            inputs = json.loads(sway("-t get_inputs"))
+            names = [i["xkb_active_layout_name"] for i in inputs if i["type"] == "keyboard"]
+            assert names, inputs
+            return ["colemak" in name.lower() for name in names]
+
+        assert not any(colemak())
+        desk.succeed("/run/current-system/sw/libexec/wros-keyboard preview colemak")
+        for wanted in (True, False):
+            deadline = time.monotonic() + 30
+            while not all(now == wanted for now in colemak()):
+                assert time.monotonic() < deadline, f"Colemak is wanted: {wanted}"
+                time.sleep(0.5)
+
+    with subtest("Tabs, focus mode, desks and boxes over the desk"):
+        # Tabs: one window, the names of both views at its top. Again twice: side by side.
+        desk.send_key("ctrl-alt-t")
+        wait_solo()
+        wait_tabs()
+        desk.send_key("ctrl-alt-t")
+        desk.send_key("ctrl-alt-t")
+        wait_pair("splith", 0.50, 0)
+        # Focus mode covers the bars, and gives them back.
+        desk.send_key("ctrl-d")
+        full_screen(PRIMARY)
+        desk.send_key("ctrl-d")
+        wait_pair("splith", 0.50, 0)
+        # A box of the desk is wider than half the screen and changes no window.
+        desk.send_key("ctrl-k")
+        wait_ocr(r"type to search")
+        wait_pair("splith", 0.50, 0)
+        desk.send_key("esc")
+        # Outline goes to the second desk, and Write stays on the first.
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splith", 0.50, 1)
+        desk.send_key("meta_l-ctrl-shift-2")
+        wait_solo()
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
+        old_sway, old_app = writer_pids()
+        sway_exit()
+        signed_out(old_sway, old_app)
+        sign_in()
+        wait_solo()
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
+        desk.send_key("meta_l-ctrl-1")
+        wait_solo()
+        wait_ocr(r"Compositor draft")
+        # And back beside Write for the sleep below.
+        desk.send_key("meta_l-ctrl-2")
+        wait_ocr(r"Ne[wu] (?:page|note)|Save search")
+        desk.send_key("meta_l-ctrl-shift-1")
+        wait_pair("splith", 0.50, 1)
+        desk.send_key("ctrl-alt-tab")
+        wait_pair("splith", 0.50, 0)
+
     with subtest("Power Sleep covers both views before suspend and restores the focused tile after resume"):
         find_action("Scene One")
         type_draft("Before sleep draft")
@@ -558,6 +663,43 @@ pkgs.testers.runNixOSTest {
             find_action("Scene One")
             type_draft("Resumed draft")
             saved("Resumed draft")
+
+            # Sleep can be refused. It stays locked and on, with the writing session behind it (#298).
+            def refused_sleep():
+                desk.succeed("systemd-run --unit=test-no-sleep systemd-inhibit --what=sleep --mode=block $(command -v sleep) infinity")
+                desk.wait_until_succeeds("systemd-inhibit --list --no-legend | grep -w sleep | grep -w block", timeout=30)
+                power_row(1)
+                cursor = desk.succeed("journalctl -b -n 1 -o cat --show-cursor | sed -n 's/^-- cursor: //p'").strip()
+                desk.send_key("ret")
+                desk.wait_until_succeeds(
+                    f"journalctl -b -o cat --after-cursor={shlex.quote(cursor)} | grep 'sleep was refused'", timeout=30,
+                )
+                wait_for_lock_form(desk.succeed(LOCKER + " -o").strip())
+                desk.succeed("systemctl stop test-no-sleep")
+                return cursor
+
+            app = writer_pids()
+            refused_sleep()
+            desk.send_chars(PASSWORD + "\n")
+            desk.wait_until_fails(LOCKER, timeout=30)
+            wait_ocr("didn.t sleep")
+            assert writer_pids() == app
+
+            # Shut, it sleeps as soon as it can. Then there's nothing to say.
+            cursor = refused_sleep()
+            desk.succeed(f"touch {release}")
+            lid(closed=True)
+            desk.wait_until_succeeds(
+                f"journalctl -b -k --after-cursor={shlex.quote(cursor)} --grep 'PM: suspend exit'", timeout=75,
+            )
+            lid(closed=False)
+            # At once, while the screen comes back on: nothing typed may go missing (#315).
+            desk.send_chars(PASSWORD + "\n")
+            desk.wait_until_fails(LOCKER, timeout=30)
+            assert writer_pids() == app
+            find_action("Scene One")
+            type_draft("Slept in the end")
+            saved("Slept in the end")
         finally:
             desk.succeed(f"touch {release}; rm -f {override}; systemctl daemon-reload")
   '';

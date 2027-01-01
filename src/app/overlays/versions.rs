@@ -291,6 +291,67 @@ pub(super) fn draw_history(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     f.render_widget(Paragraph::new(lines), diff_area);
 }
 
+/// Is there anything different at all?
+pub(super) fn changed(pieces: &[grimoire_core::history::Piece]) -> bool {
+    pieces
+        .iter()
+        .any(|p| !matches!(p, grimoire_core::history::Piece::Same(_)))
+}
+
+/// What's different between two versions of a scene, laid out by
+/// [`diff_lines`], under the words for its two marks. It opens where the
+/// first change is; `scroll` is how far somebody has read on from there,
+/// down or up.
+pub(super) fn draw_changes(
+    f: &mut Frame,
+    app: &App,
+    page: Rect,
+    (body, first, changed): (Vec<Line>, usize, bool),
+    [gone, new, same]: [&str; 3],
+    scroll: isize,
+    t: &Theme,
+) {
+    let marks = if changed {
+        let struck = Style::default().fg(t.warn);
+        let under = Style::default().fg(t.accent);
+        Line::from(vec![
+            Span::styled(gone, struck.add_modifier(Modifier::CROSSED_OUT)),
+            Span::raw("   "),
+            Span::styled(new, under.add_modifier(Modifier::UNDERLINED)),
+        ])
+    } else {
+        Line::styled(same, Style::default().fg(t.dim))
+    };
+    f.render_widget(marks, kit::line_of(page, 0));
+    let text = kit::below(page, HEAD);
+    let (len, room) = (body.len(), text.height as usize);
+    let last = len.saturating_sub(room);
+    let opens = first.saturating_sub(2).min(last);
+    app.reads
+        .set((-(opens as isize), last as isize - opens as isize));
+    let top = (opens as isize + scroll).clamp(0, last as isize) as usize;
+    let shown: Vec<Line> = body.into_iter().skip(top).take(room).collect();
+    f.render_widget(Paragraph::new(shown), text);
+    kit::thumb(f, text, top, len, t);
+}
+
+/// The keys that read on in a text with changes, never past either end.
+pub(super) fn read_on_key(key: Key, scroll: &mut isize, (up, down): (isize, isize)) {
+    let by = match key {
+        Key::Down | Key::Char('j') => 3,
+        Key::Up | Key::Char('k') => -3,
+        Key::PageDown | Key::Char(' ') => 10,
+        Key::PageUp => -10,
+        Key::Home => up - down,
+        Key::End => down - up,
+        _ => 0,
+    };
+    *scroll = ((*scroll).clamp(up, down) + by).clamp(up, down);
+}
+
+/// The rows over the words: the marks and an empty one.
+pub(super) const HEAD: u16 = 2;
+
 /// A kept version's length against the scene now, in 16 columns or fewer:
 /// "6 words shorter", "1,204 words longer", "12,345 shorter", "same length".
 pub(super) fn length_vs_now(delta: i64) -> String {

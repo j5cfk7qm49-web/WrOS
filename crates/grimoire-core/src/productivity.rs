@@ -1576,7 +1576,7 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
 
         let mut store = Settings::load(&root).unwrap();
         store

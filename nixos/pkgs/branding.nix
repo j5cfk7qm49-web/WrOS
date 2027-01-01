@@ -42,7 +42,7 @@ let
 
     + boot_menu {
       # Wide enough for the live medium's entry, "Start WrOS <version> (try it, or install it
-      # from the dashboard)": 66 characters of about 10 pixels.
+      # from Settings)": 61 characters of about 10 pixels.
       left = 50%-360
       width = 720
       top = 6%+300

@@ -1,6 +1,7 @@
 //! Test builds only (feature `test-driver`): publish the available controls over
 //! a private taria socket so screen tests choose them by name. The socket is
-//! bound only when `WROS_TEST_DRIVER_SOCKET` names one.
+//! bound only when `WROS_TEST_DRIVER_SOCKET` names one. `WROS_TEST_SYNC_HELPER`
+//! names a stand-in for the Drive sync helper.
 
 use crate::app::shell::{Route, driver_page};
 use crate::app::{App, Key, Overlay};
