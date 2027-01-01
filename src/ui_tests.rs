@@ -19,6 +19,7 @@ mod cork;
 #[cfg(target_os = "linux")]
 mod epub_capture;
 mod keeping;
+mod long_runs;
 #[cfg(target_os = "linux")]
 mod new_book;
 #[cfg(target_os = "linux")]
