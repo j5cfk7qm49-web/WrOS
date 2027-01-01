@@ -1073,6 +1073,30 @@ mod tests {
         assert_eq!(red.titles(), ["The Lamp", "Twin"]);
     }
 
+    /// It's on a stick that was pulled out, and Drive has only its older words.
+    #[test]
+    fn a_project_with_words_to_send_doesnt_become_complete_when_its_stick_goes() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        red.run();
+        fs::write(
+            lamp.join("manuscript/01-The-Harbour/01-Lamp.md"),
+            "It went out.\n",
+        )
+        .unwrap();
+        red.says("offline");
+        red.run();
+        let before = red.copier.line();
+        assert!(before.starts_with("Not complete: The Lamp"), "{before}");
+        fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+        let away = red.dir.path().join("stick");
+        fs::rename(&lamp, &away).unwrap();
+        red.run();
+        assert_eq!(red.thing(&lamp).number, 1);
+        let after = red.copier.line();
+        assert!(!after.starts_with("Complete"), "{after}");
+    }
+
     #[test]
     fn a_failed_check_replaces_complete_until_a_check_succeeds() {
         let mut red = Laptop::new();
