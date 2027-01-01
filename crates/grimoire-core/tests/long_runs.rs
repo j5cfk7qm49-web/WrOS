@@ -98,3 +98,18 @@ fn an_empty_item_shows_no_backslash_when_the_line_above_it_goes() {
         assert_eq!(shown(&e)[1], (block, String::new()));
     }
 }
+
+/// A cut from a paragraph into the heading or item below, of which only signs
+/// are left. What it was goes with the cut, as it does with words.
+#[test]
+fn a_cut_into_a_heading_of_signs_leaves_no_sign_of_it() {
+    let cut = |below: &str, k| {
+        let mut e = page(&format!("The lamp\n{below}"));
+        choose(&mut e, (0, 8), (1, k));
+        e.delete_selection();
+        shown(&e).remove(0).1
+    };
+    assert_eq!(cut("# Part two", 4), "The lamp two");
+    assert_eq!(cut("# Part ***", 4), "The lamp ***");
+    assert_eq!(cut("• Part ***", 4), "The lamp ***");
+}
