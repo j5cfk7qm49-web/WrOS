@@ -828,13 +828,13 @@ impl<H: Hands> Page<'_, H> {
         let here = &want.text[y].letters;
         let beside = [k.checked_sub(1).and_then(|k| here.get(k)), here.get(k)];
         let noted = beside.into_iter().flatten().any(|l| l.kind == Kind::Note);
-        if noted
-            && self
-                .clip
-                .iter()
-                .flat_map(|p| &p.letters)
-                .any(|l| l.kind.whole())
-        {
+        // So is the sign of a heading or an item.
+        let signs = |p: &Para| {
+            p.block != Block::Text
+                || p.side != Side::Left
+                || p.letters.iter().any(|l| l.kind.whole())
+        };
+        if noted && self.clip.iter().any(signs) {
             return Ok(());
         }
         // A formatted paragraph beside existing words needs its literal sign

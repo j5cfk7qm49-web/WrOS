@@ -443,7 +443,10 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             }
             // Words went into an item, and no list changed above it.
             let was = |j: usize| before.get(j).map(|b| b.block);
-            let parted = |j: usize| touch[j] != Touch::No && was(j).is_some_and(list);
+            // A list begins again behind a scene break, and signs alone are one.
+            let parted = |j: usize| {
+                touch[j] != Touch::No && (was(j).is_some_and(list) || all_signs(&page[j].words()))
+            };
             let same = page.len() == before.len()
                 && was(i) == Some(w.block)
                 && !above
@@ -556,6 +559,8 @@ impl Edit {
             _ => Kind::Word,
         };
         let was = sign_of(&p.words());
+        // What a cut left of a heading or an item is one again with words.
+        let bare = p.block == Block::Text && all_signs(&p.words().replace('\\', ""));
         let new = words.chars().map(|c| Letter {
             kind,
             ..Letter::new(c)
@@ -572,6 +577,8 @@ impl Edit {
             } else {
                 Touch::Typed
             }
+        } else if bare && sign > 0 && !all_signs(&p.words().replace('\\', "")) {
+            Touch::Either
         } else {
             Touch::Kept
         };
@@ -1020,7 +1027,10 @@ impl Edit {
         }
         let shows = |l: &&Letter| !l.kind.whole() && l.c.is_alphanumeric();
         let has = found.iter().all(|&(y, a, b)| {
-            let mut all = self.text[y].letters[a..b].iter().filter(shows).peekable();
+            let all = || self.text[y].letters[a..b].iter().filter(shows);
+            // A comment beside words doesn't have to look like them.
+            let prose = all().any(|l| l.kind != Kind::Note);
+            let mut all = all().filter(|l| !prose || l.kind != Kind::Note).peekable();
             all.peek().is_some() && all.all(|l| l.look.is_some_and(|look| look[which]))
         });
         for (y, a, b) in found {
