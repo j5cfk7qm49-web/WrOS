@@ -10,9 +10,8 @@
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use std::fs;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::project;
@@ -33,7 +32,13 @@ pub fn dir_for(root: &Path, scene: &Path) -> PathBuf {
 /// Linux machine that wrote `é` share one scene's versions; this is the
 /// spelling older history may have been kept under.
 fn raw_rel(root: &Path, scene: &Path) -> PathBuf {
-    scene.strip_prefix(root).unwrap_or(scene).with_extension("")
+    let rel = scene.strip_prefix(root).unwrap_or(scene);
+    // Only a scene has an ending to take off. A folder called `Vol. 1` hasn't.
+    if rel.extension().is_some_and(|e| e == "md") {
+        rel.with_extension("")
+    } else {
+        rel.to_path_buf()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -139,24 +144,16 @@ fn is_text(file: &Path) -> bool {
     }
 }
 
-/// The newest kept version that can be read, reading no more than it must.
-#[cfg(test)]
-fn newest(root: &Path, scene: &Path) -> Option<Version> {
-    stamped(root, scene).into_iter().find_map(|(file, when)| {
-        let text = fs::read_to_string(&file).ok()?;
-        Some(Version { file, when, text })
-    })
-}
-
-/// The newest kept version no later than `now` that can be read.
-fn newest_not_after(root: &Path, scene: &Path, now: DateTime<Local>) -> Option<Version> {
-    stamped(root, scene)
-        .into_iter()
-        .filter(|(_, when)| *when <= now)
-        .find_map(|(file, when)| {
-            let text = fs::read_to_string(&file).ok()?;
-            Some(Version { file, when, text })
+/// The first of these that can be read, reading no more than it must.
+fn newest(kept: &[(PathBuf, DateTime<Local>)]) -> Option<Version> {
+    kept.iter().find_map(|(file, when)| {
+        let text = fs::read_to_string(file).ok()?;
+        Some(Version {
+            file: file.clone(),
+            when: *when,
+            text,
         })
+    })
 }
 
 /// Every kept version's file and time, newest first, without reading them.
@@ -193,7 +190,10 @@ fn stamp_of(file: &Path) -> Option<DateTime<Local>> {
     // `2026-09-16_214107` or, for two in one second, `…_214107-2`.
     let stamp = stem.split('-').take(3).collect::<Vec<_>>().join("-");
     let naive = NaiveDateTime::parse_from_str(&stamp, STAMP).ok()?;
-    Local.from_local_datetime(&naive).earliest()
+    // An hour that the clocks skip here can have gone by elsewhere.
+    [naive, naive + chrono::Duration::hours(1)]
+        .iter()
+        .find_map(|t| Local.from_local_datetime(t).earliest())
 }
 
 /// The order copies are listed in.
@@ -240,8 +240,14 @@ fn snapshot_at_with_hook(
 ) -> Result<bool> {
     // Every keystroke-pause lands here: read only the newest copy, not the
     // whole history.
-    let newest = newest_not_after(root, scene, now);
-    if let Some(v) = &newest {
+    let kept = stamped(root, scene);
+    // The clock can have gone back since the newest one: a flight west, or a laptop that had the
+    // wrong time. The last one up to now counts.
+    let last = newest(&kept[kept.partition_point(|(_, when)| *when > now)..]);
+    if last.is_none() && newest(&kept).is_some_and(|v| v.text == text) {
+        return Ok(false);
+    }
+    if let Some(v) = &last {
         if v.text == text {
             return Ok(false);
         }
@@ -255,104 +261,277 @@ fn snapshot_at_with_hook(
             }
         }
     }
+    project::own_dir(root, "history")?;
     let dir = dir_for(root, scene);
     fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     let stamp = now.format(STAMP).to_string();
-    publish_no_clobber(&dir, &stamp, text, before_first_publish)?;
+    publish_no_clobber(&dir, &stamp, text, scene, before_first_publish)?;
     Ok(true)
 }
 
 /// Write `text` to a synced hidden sibling in `dir`, then publish it at
 /// `{stamp}.md` (or `{stamp}-2.md`, ...) without replacing any existing file.
+/// Whoever can't read the scene can't read the copy.
 fn publish_no_clobber(
     dir: &Path,
     stamp: &str,
     text: &str,
+    scene: &Path,
     before_first_publish: &dyn Fn(&Path),
-) -> Result<PathBuf> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let pid = std::process::id();
-    let (tmp, mut f) = loop {
-        let seq = NEXT.fetch_add(1, Ordering::Relaxed);
-        let candidate = dir.join(format!(".~lock.{stamp}.{pid}.{seq}.tmp"));
-        match fs::File::create_new(&candidate) {
-            Ok(file) => break (candidate, file),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(e).with_context(|| format!("staging snapshot in {}", dir.display()));
-            }
-        }
-    };
-    let written = (|| -> io::Result<()> {
-        f.write_all(text.as_bytes())?;
-        f.sync_all()
-    })();
-    drop(f);
-    if let Err(e) = written {
-        let _ = fs::remove_file(&tmp);
-        return Err(e).with_context(|| format!("writing snapshot in {}", dir.display()));
-    }
-
+) -> Result<()> {
+    let mut file = dir.join(format!("{stamp}.md"));
+    let staged = crate::atomic::stage_like(&file, text.as_bytes(), scene)?;
+    before_first_publish(&file);
     let mut n = 1u64;
-    let published = loop {
-        let file = if n == 1 {
-            dir.join(format!("{stamp}.md"))
-        } else {
-            dir.join(format!("{stamp}-{n}.md"))
-        };
-        if n == 1 {
-            before_first_publish(&file);
-        }
-        match fs::hard_link(&tmp, &file) {
-            Ok(()) => break file,
+    loop {
+        match crate::atomic::publish_complete(&staged, &file) {
+            Ok(()) => {
+                crate::atomic::sync_parent(&file);
+                return Ok(());
+            }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
                 n += 1;
+                file = dir.join(format!("{stamp}-{n}.md"));
             }
+            // A drive that can do neither. The name is taken with an empty file
+            // then, and only that one is replaced.
             Err(e) => {
-                let _ = fs::remove_file(&tmp);
-                return Err(e).with_context(|| format!("publishing {}", file.display()));
+                match fs::File::create_new(&file) {
+                    Ok(_) if fs::rename(&staged, &file).is_ok() => {
+                        crate::atomic::sync_parent(&file);
+                        return Ok(());
+                    }
+                    Ok(_) => _ = fs::remove_file(&file),
+                    Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
+                        n += 1;
+                        file = dir.join(format!("{stamp}-{n}.md"));
+                        continue;
+                    }
+                    Err(_) => {}
+                }
+                return Err(e).with_context(|| {
+                    format!(
+                        "WrOS couldn't publish the history version. The complete version is at {}.",
+                        staged.display()
+                    )
+                });
             }
         }
-    };
-    let _ = fs::remove_file(&tmp);
-    #[cfg(unix)]
-    if let Ok(d) = fs::File::open(dir) {
-        let _ = d.sync_all();
     }
-    Ok(published)
+}
+
+/// What is under way while scenes or folders move. If it stops halfway, the
+/// next start goes on from here.
+const MOVING: &str = ".moving";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+enum Moving {
+    /// The scenes have moved or not. From where, to where, and which file or
+    /// folder each is.
+    Scenes(Vec<(PathBuf, PathBuf, Option<crate::recovery::Which>)>),
+    /// They have, and now it's their histories' turn. `true`: those have all
+    /// left where they were, and there's room where they go.
+    Histories(Vec<Carried>, bool),
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct Carried {
+    from: PathBuf,
+    /// Where it waits, so that two can trade places.
+    over: PathBuf,
+    to: PathBuf,
+    scene: bool,
+}
+
+fn is_scene(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "md")
+}
+
+/// A note `Ada.md` and a folder `Ada` beside it share `dir`. The dated copies
+/// in it are the note's, and the folders in it are the folder's. This is what
+/// one of the two has there, and whether that's all there is.
+fn own(dir: &Path, scene: bool) -> (Vec<PathBuf>, bool) {
+    let all = fs::read_dir(dir).into_iter().flatten().flatten();
+    let (own, others): (Vec<_>, Vec<_>) = all.map(|e| e.path()).partition(|p| p.is_dir() != scene);
+    (own, others.is_empty())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many more steps of a move there's power for.
+    static POWER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Has the power gone, in a test?
+fn no_power() -> bool {
+    #[cfg(test)]
+    if let Some(left) = POWER.get() {
+        POWER.set(Some(left.saturating_sub(1)));
+        return left == 0;
+    }
+    false
+}
+
+/// Give what one of the two has in `from` the folder `to`.
+fn carry(from: &Path, to: &Path, scene: bool) {
+    if no_power() {
+        return;
+    }
+    let (own, all) = own(from, scene);
+    if own.is_empty() {
+        return;
+    }
+    if let Some(parent) = to.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if all && !to.exists() && fs::rename(from, to).is_ok() {
+        return;
+    }
+    let _ = fs::create_dir_all(to);
+    for entry in own {
+        let _ = fs::rename(&entry, to.join(entry.file_name().unwrap_or_default()));
+    }
+    let _ = fs::remove_dir(from);
+}
+
+/// Move scenes or folders, with `files` doing the moving, and their histories.
+/// [`crate::recovery::take_turn`] is the caller's.
+pub(crate) fn while_moving<T>(
+    renames: &[(PathBuf, PathBuf)],
+    files: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let root = (renames.first()).and_then(|(from, _)| project::book_root(from.parent()?));
+    let Some(root) = root.filter(|root| root.join(".grimoire/history").is_dir()) else {
+        return files();
+    };
+    finish(&root);
+    let moves: Vec<_> = (renames.iter())
+        .map(|(from, to)| (from.clone(), to.clone(), crate::recovery::which(from)))
+        .collect();
+    if !carried(&root, renames).is_empty() {
+        let rel = |path: &Path| path.strip_prefix(&root).unwrap_or(path).to_path_buf();
+        let moves = moves.iter().map(|(from, to, is)| (rel(from), rel(to), *is));
+        note(&root, &Moving::Scenes(moves.collect()));
+    }
+    let done = files();
+    if done.is_ok() {
+        follow_all(&root, renames);
+    } else {
+        // Some can be where they were going all the same.
+        follow_all(&root, &have_moved(moves));
+    }
+    done
+}
+
+fn have_moved(
+    moves: Vec<(PathBuf, PathBuf, Option<crate::recovery::Which>)>,
+) -> Vec<(PathBuf, PathBuf)> {
+    let moved = |from: &Path, to: &Path, is| {
+        let now = crate::recovery::which(to);
+        from != to && now.is_some() && (now == is || from.symlink_metadata().is_err())
+    };
+    (moves.into_iter())
+        .filter(|(from, to, is)| moved(from, to, *is))
+        .map(|(from, to, _)| (from, to))
+        .collect()
+}
+
+/// Without this note the move is only less safe from a power cut.
+fn note(root: &Path, moving: &Moving) {
+    if no_power() {
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec(moving) {
+        let _ = crate::atomic::write(&root.join(".grimoire/history").join(MOVING), &bytes);
+    }
+}
+
+/// If the power went while scenes were moving, their histories follow now.
+pub(crate) fn finish_moves(root: &Path) {
+    let log = root.join(".grimoire/history").join(MOVING);
+    if log.symlink_metadata().is_ok()
+        && let Ok(_turn) = crate::recovery::take_turn(root)
+    {
+        finish(root);
+    }
+}
+
+fn finish(root: &Path) {
+    let log = root.join(".grimoire/history").join(MOVING);
+    let Ok(bytes) = crate::atomic::read_ordinary(&log) else {
+        return;
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(Moving::Scenes(moves)) => {
+            let moves = (moves.into_iter())
+                .map(|(from, to, is)| (root.join(from), root.join(to), is))
+                .collect();
+            follow_all(root, &have_moved(moves));
+        }
+        Ok(Moving::Histories(carried, waiting)) => carry_all(root, carried, waiting),
+        Err(_) => {
+            let _ = fs::remove_file(log);
+        }
+    }
 }
 
 /// Scenes or folders moved or were renamed: their history goes with them.
 /// Several at once (a swap) go through temporary names, so two histories
 /// trading places can't land on each other.
-pub fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
-    let staged: Vec<(PathBuf, PathBuf)> = renames
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (from, to))| {
-            // Kept under the composed spelling, or under the one on disk if an
-            // older Grimoire wrote it before names were normalised.
-            let spelled = root
-                .join(".grimoire")
-                .join("history")
-                .join(raw_rel(root, from));
-            let old = [dir_for(root, from), spelled]
-                .into_iter()
-                .find(|d| d.exists())?;
-            let tmp = old.with_file_name(format!(".moving-{i}"));
-            fs::rename(&old, &tmp).ok()?;
-            Some((tmp, dir_for(root, to)))
-        })
-        .collect();
-    for (tmp, new) in staged {
-        if let Some(parent) = new.parent() {
-            let _ = fs::create_dir_all(parent);
+pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
+    carry_all(root, carried(root, renames), false);
+}
+
+fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
+    let history = root.join(".grimoire/history");
+    let mut renames: Vec<_> = renames.iter().filter(|(from, to)| from != to).collect();
+    // A scene before the folder it is in, or it would leave with the folder.
+    renames.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+    let mut out = Vec::new();
+    for (i, (from, to)) in renames.into_iter().enumerate() {
+        let scene = is_scene(from);
+        let has = |dir: &PathBuf| !own(dir, scene).0.is_empty();
+        // Kept under the composed spelling, or under the one on disk if an
+        // older Grimoire wrote it before names were normalised.
+        let old = [dir_for(root, from), history.join(raw_rel(root, from))];
+        let (old, new) = (old.into_iter().find(has), dir_for(root, to));
+        if old.is_none() && !has(&new) {
+            continue;
+        }
+        // A crash can have left one there. It's another scene's.
+        let free = |n: &u32| !history.join(format!(".moving-{i}-{n}")).exists();
+        let n = (1..).find(free).unwrap_or_default();
+        let rel = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_path_buf();
+        out.push(Carried {
+            from: rel(&old.unwrap_or_else(|| dir_for(root, from))),
+            over: rel(&history.join(format!(".moving-{i}-{n}"))),
+            to: rel(&new),
+            scene,
+        });
+    }
+    out
+}
+
+fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
+    let at = |path: &Path| root.join(path);
+    if !waiting && !carried.is_empty() {
+        note(root, &Moving::Histories(carried.clone(), false));
+        for one in &carried {
+            carry(&at(&one.from), &at(&one.over), one.scene);
         }
         // History already waiting at the new path belongs to something that
         // was there once and isn't now: set it aside, so this scene's own
         // history isn't stranded under a temporary name or mixed with it.
-        set_aside_dir(&new);
-        let _ = fs::rename(&tmp, &new);
+        for one in &carried {
+            set_aside_dir(&at(&one.to), one.scene);
+        }
+        note(root, &Moving::Histories(carried.clone(), true));
+    }
+    for one in &carried {
+        carry(&at(&one.over), &at(&one.to), one.scene);
+    }
+    if !no_power() {
+        let _ = fs::remove_file(root.join(".grimoire/history").join(MOVING));
     }
 }
 
@@ -363,12 +542,12 @@ pub fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
 /// a new scene would be offered them.
 pub fn set_aside(root: &Path, scene: &Path) -> Result<()> {
     crate::recovery::release(root, scene)?;
-    set_aside_dir(&dir_for(root, scene));
+    set_aside_dir(&dir_for(root, scene), is_scene(scene));
     Ok(())
 }
 
-fn set_aside_dir(dir: &Path) {
-    if !dir.exists() {
+fn set_aside_dir(dir: &Path, scene: bool) {
+    if own(dir, scene).0.is_empty() || no_power() {
         return;
     }
     let name = dir
@@ -376,13 +555,14 @@ fn set_aside_dir(dir: &Path) {
         .unwrap_or_default()
         .to_string_lossy()
         .to_string();
+    let name = crate::names::cut(&name, 200);
     let mut n = 1;
     let mut to = dir.with_file_name(format!("{name}.orphaned-{n}"));
     while to.exists() {
         n += 1;
         to = dir.with_file_name(format!("{name}.orphaned-{n}"));
     }
-    let _ = fs::rename(dir, &to);
+    carry(dir, &to, scene);
 }
 
 /// One run of a word diff, for drawing.
@@ -588,14 +768,74 @@ mod passage_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn r7_interrupted_publication_leaves_no_truncated_history_version() {
+        use crate::atomic::drive::{Cant, FILL_AT, that_cant};
+        let d = root("short-history");
+        let scene = d.join("manuscript/01-Lamp.md");
+        fs::write(&scene, "A whole revision.").unwrap();
+        let when = Local::now();
+        let _cant = that_cant(Cant {
+            claim: true,
+            link: true,
+            ..Default::default()
+        });
+        let said = snapshot_at_with_hook(&d, &scene, "A whole revision.", None, when, &|path| {
+            FILL_AT.set(Some(path.to_owned()));
+        });
+        FILL_AT.take();
+        let kept = versions(&d, &scene);
+        assert!(kept.iter().all(|v| v.text == "A whole revision."));
+        let whole = fs::read_dir(dir_for(&d, &scene))
+            .unwrap()
+            .map(|file| file.unwrap().path())
+            .find(|path| fs::read_to_string(path).ok().as_deref() == Some("A whole revision."))
+            .unwrap();
+        // It's in the history, or the message says where it is.
+        match said {
+            Ok(_) => assert_eq!(kept.len(), 1),
+            Err(e) => assert!(format!("{e:#}").contains(&whole.display().to_string())),
+        }
+    }
+
+    #[test]
+    fn review_simultaneous_history_entries_survive() {
+        let d = root("race");
+        let scene = d.join("chapter.md");
+        let other = |path: &Path| fs::write(path, "other revision").unwrap();
+        snapshot_at_with_hook(&d, &scene, "this revision", None, Local::now(), &other).unwrap();
+        let all = versions(&d, &scene);
+        assert!(all.iter().any(|v| v.text == "other revision"));
+        assert!(all.iter().any(|v| v.text == "this revision"));
+        fs::remove_dir_all(d).unwrap();
+    }
+
     use super::*;
+    use crate::atomic::drive::{Scratch, scratch};
     use chrono::Duration as Span;
 
-    fn root(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("grimoire-history-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
+    fn root(tag: &str) -> Scratch {
+        let d = scratch(tag);
+        fs::create_dir_all(d.join("manuscript")).unwrap();
         d
+    }
+
+    /// A scene that only its writer may read stays that way in every copy.
+    #[cfg(unix)]
+    #[test]
+    fn a_version_of_a_private_scene_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = root("private");
+        for want in [0o600, 0o640, 0o644] {
+            let scene = d.join(format!("scene-{want:o}.md"));
+            fs::write(&scene, "words").unwrap();
+            fs::set_permissions(&scene, fs::Permissions::from_mode(want)).unwrap();
+            assert!(snapshot(&d, &scene, "words", None).unwrap());
+            let kept = newest(&stamped(&d, &scene)).unwrap().file;
+            let mode = fs::metadata(kept).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, want, "as open as the scene");
+        }
     }
 
     #[test]
@@ -785,7 +1025,7 @@ mod tests {
         let dir = dir_for(&d, &scene);
         fs::create_dir_all(dir.join(format!("{}.md", (t + Span::minutes(2)).format(STAMP))))
             .unwrap();
-        let n = newest(&d, &scene).expect("one is readable");
+        let n = newest(&stamped(&d, &scene)).expect("one is readable");
         assert_eq!(n.text, "kept");
         assert!(!snapshot_at(&d, &scene, "kept", None, t + Span::minutes(3)).unwrap());
         assert_eq!(stamped(&d, &scene).len(), 3, "listed without reading");
@@ -879,6 +1119,166 @@ mod tests {
         snapshot_at(&d, &scene, "b", None, t).unwrap();
         assert_eq!(versions(&d, &scene).len(), 2);
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// As many keep it in Obsidian: `Ada.md` is the note about Ada, and the
+    /// folder `Ada` beside it holds what belongs to her.
+    #[test]
+    fn a_note_and_the_folder_of_the_same_name_each_keep_their_own_history() {
+        let r = root("folder-note");
+        let people = r.join("characters");
+        let (ada, letter) = (people.join("Ada.md"), people.join("Ada/Letter.md"));
+        let wren = people.join("Wren.md");
+        snapshot(&r, &ada, "Ada keeps the lamp.\n", None).unwrap();
+        snapshot(&r, &letter, "Dear Ada, first draft.\n", None).unwrap();
+        // The note gets another name, as the app does it. The letter stays.
+        follow_all(&r, &[(ada, wren.clone())]);
+        assert_eq!(versions(&r, &wren).len(), 1);
+        assert_eq!(
+            versions(&r, &letter).len(),
+            1,
+            "the letter's earlier versions went away with the note"
+        );
+    }
+
+    /// The power goes after each step of a move in turn. Whatever the scenes
+    /// have for names then, each has its own history the next time.
+    #[test]
+    fn every_scene_has_its_own_history_wherever_a_move_stops() {
+        for steps in 1.. {
+            let d = root("stops");
+            let at = |name: &str| d.join("characters").join(name);
+            let all = ["Ada.md", "Ada/Letter.md", "Bo.md", "Cy.md"];
+            fs::create_dir_all(at("Ada")).unwrap();
+            for name in all {
+                fs::write(at(name), name).unwrap();
+                snapshot(&d, &at(name), &format!("{name} once"), None).unwrap();
+            }
+            // One that was deleted outside WrOS.
+            snapshot(&d, &at("Dee.md"), "Dee once", None).unwrap();
+            let renames = [
+                (at("Ada.md"), at("Bo.md")),
+                (at("Bo.md"), at("Ada.md")),
+                (at("Cy.md"), at("Dee.md")),
+                (at("Ada"), at("Di")),
+            ];
+            POWER.set(Some(steps));
+            project::apply_moves(&d, &renames, false).unwrap();
+            let over = POWER.take() != Some(0);
+            project::restore_stranded(&d);
+            for name in ["Ada.md", "Bo.md", "Dee.md", "Di/Letter.md"] {
+                let scene = fs::read_to_string(at(name)).unwrap();
+                let kept = versions(&d, &at(name));
+                let kept: Vec<_> = kept.iter().map(|v| &*v.text).collect();
+                assert_eq!(kept, [format!("{scene} once")], "{name}, {steps} steps");
+            }
+            assert!(!d.join(".grimoire/history").join(MOVING).exists());
+            if over {
+                assert!(steps > 10, "only {steps} steps");
+                break;
+            }
+        }
+    }
+
+    /// Replace across the book, restore and undo can all keep a version within
+    /// one second. The last one is the newest.
+    #[test]
+    fn versions_of_the_same_second_are_in_the_order_they_were_kept() {
+        let r = root("second");
+        let scene = r.join("manuscript/01-A.md");
+        let now = Local.with_ymd_and_hms(2026, 9, 16, 21, 0, 0).unwrap();
+        for n in 1..=12 {
+            snapshot_at(&r, &scene, &format!("draft {n}\n"), None, now).unwrap();
+        }
+        let kept: Vec<String> = versions(&r, &scene).into_iter().map(|v| v.text).collect();
+        let want: Vec<String> = (1..=12).rev().map(|n| format!("draft {n}\n")).collect();
+        assert_eq!(kept, want);
+        assert_eq!(newest(&stamped(&r, &scene)).unwrap().text, "draft 12\n");
+    }
+
+    /// Fly west, and the clock on the laptop goes back by hours. The writing
+    /// goes on, and so does its history.
+    #[test]
+    fn history_goes_on_when_the_clock_goes_back() {
+        let r = root("clock-back");
+        let scene = r.join("manuscript/01-A.md");
+        let at = |h, m| Local.with_ymd_and_hms(2026, 9, 16, h, m, 0).unwrap();
+        let keep = |text: &str, now| snapshot_at(&r, &scene, text, Some(GAP), now).unwrap();
+        assert!(keep("in Tokyo\n", at(21, 0)));
+        assert!(!keep("in Tokyo\n", at(10, 0)), "nothing new");
+        assert!(keep("in New York\n", at(10, 0)));
+        assert!(!keep("a minute on\n", at(10, 1)));
+        assert!(keep("six minutes on\n", at(10, 6)));
+        assert_eq!(versions(&r, &scene).len(), 3);
+    }
+
+    #[test]
+    fn r4_a_future_version_does_not_hide_a_later_reversion() {
+        let r = root("clock-back-then-revert");
+        let scene = r.join("manuscript/01-A.md");
+        let keep = |text, h, m| {
+            let now = Local.with_ymd_and_hms(2026, 9, 16, h, m, 0).unwrap();
+            snapshot_at(&r, &scene, text, Some(GAP), now).unwrap()
+        };
+        assert!(keep("Rain", 21, 0));
+        assert!(keep("Snow", 10, 0));
+        assert!(keep("Rain", 10, 6));
+        assert_eq!(versions(&r, &scene).len(), 3);
+        fs::remove_dir_all(r).unwrap();
+    }
+
+    /// A folder made in Obsidian or a file manager can have a dot in its
+    /// name. That's no ending like a scene's `.md`.
+    #[test]
+    fn history_follows_a_folder_with_a_dot_in_its_name() {
+        let r = root("dots");
+        let old = r.join("manuscript/03-Vol. 1");
+        let new = r.join("manuscript/04-Vol. 1");
+        snapshot(&r, &old.join("01-Mr. Fox.md"), "a fox\n", None).unwrap();
+        follow_all(&r, &[(old.clone(), new.clone())]);
+        assert!(versions(&r, &old.join("01-Mr. Fox.md")).is_empty());
+        let v = versions(&r, &new.join("01-Mr. Fox.md"));
+        assert_eq!(v.len(), 1, "its history came along");
+        assert_eq!(v[0].text, "a fox\n");
+    }
+
+    /// A crash in the middle of a move can leave a history under a waiting
+    /// name. The next move still takes its own history along.
+    #[test]
+    fn history_follows_when_an_earlier_move_was_cut_short() {
+        let r = root("leftover");
+        let old = r.join("manuscript/01-A.md");
+        let new = r.join("manuscript/02-A.md");
+        snapshot(&r, &old, "words\n", None).unwrap();
+        let left = r.join(".grimoire/history/manuscript/.moving-0");
+        fs::create_dir_all(&left).unwrap();
+        fs::write(left.join("2026-09-16_214107.md"), "of another\n").unwrap();
+        follow_all(&r, &[(old, new.clone())]);
+        let v = versions(&r, &new);
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].text, "words\n");
+        assert!(left.exists(), "nothing written over it");
+    }
+
+    /// 2:30 on a March night doesn't exist where the clocks go forward, but a
+    /// version written that night somewhere else can say so.
+    #[test]
+    fn a_version_from_an_hour_the_clocks_skip_is_listed() {
+        let r = root("skipped");
+        let scene = r.join("manuscript/01-A.md");
+        let dir = dir_for(&r, &scene);
+        fs::create_dir_all(&dir).unwrap();
+        let start = chrono::NaiveDate::from_ymd_opt(2026, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 30, 0)
+            .unwrap();
+        // None on a computer whose zone has no such night.
+        let skipped = (0..365 * 24)
+            .map(|h| start + chrono::Duration::hours(h))
+            .find(|t| Local.from_local_datetime(t).earliest().is_none());
+        let when = skipped.unwrap_or(start);
+        fs::write(dir.join(format!("{}.md", when.format(STAMP))), "at night\n").unwrap();
+        assert_eq!(versions(&r, &scene).len(), 1, "{when}");
     }
 
     #[test]

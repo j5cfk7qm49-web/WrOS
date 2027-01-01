@@ -12,6 +12,8 @@ The title of every note in the notebook is a **name**: as you write, names appea
 
 `aliases: [Kae, the Ferryman]`
 
+A link can use a name that ends in `.md`, like `[[README.md]]`. When that name fits two notes, the link needs the folder or a different name to tell them apart.
+
 ## Opening a name's note
 
 Put the cursor on a name and press `Ctrl-O` (*Open the note for the name under the cursor*, in `Ctrl-K`). Its note opens **beside** the scene, with **Appears in**: every scene that mentions it.
@@ -24,6 +26,8 @@ Put the cursor on a name and press `Ctrl-O` (*Open the note for the name under t
 ## Names that drift
 
 *Tools › Revision › Check names…* (or *Check names for near-miss spellings* in `Ctrl-K`) finds spellings one or two letters away from a name in your notebook ("Kaelan" where the note says "Kaelen"), with where each one is.
+
+Fixing a name keeps its possessive ending, as in “Kaelan’s coat”.
 
 - `Enter` goes to the first place it's used.
 - `f` fixes it everywhere in the manuscript at once. If something stops the fix, like a scene's history folder WrOS can't write to, nothing changes. The name stays on the list and the message says why, so you can try again.

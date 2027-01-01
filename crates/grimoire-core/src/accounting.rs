@@ -1211,7 +1211,7 @@ impl Ledger {
             .parent()
             .context("missing ledger archive directory")?
             .to_path_buf();
-        fs::create_dir_all(&dir)?;
+        crate::project::room_for(&self.root, &checked)?;
         statefile::checked(&self.root, &probe).context("ledger archive destination refused")?;
         if !fs::symlink_metadata(&dir)?.is_dir() {
             bail!("ledger archive destination refused");
@@ -2068,7 +2068,7 @@ mod tests {
     fn root(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("wd-ledger-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(p.join("manuscript")).unwrap();
         p
     }
     #[cfg(unix)]
@@ -2453,7 +2453,7 @@ mod tests {
     fn long_reference_activity_groups_roll_parts_by_bytes_before_the_record_limit() {
         let root = std::env::temp_dir().join(format!("wd-byte-ledger-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(root.join("manuscript")).unwrap();
         let mut ledger = Ledger::load(&root);
         let at = Moment {
             mono_ms: 0,
@@ -3178,6 +3178,7 @@ mod tests {
         use std::os::unix::fs::symlink;
         let r = root("r148-archive-link");
         let outside = root("r148-archive-link-outside");
+        fs::remove_dir(outside.join("manuscript")).unwrap();
         let day = "2026-10-20";
         for i in 1..=3u32 {
             let session = format!("sl{i}");
@@ -3746,6 +3747,7 @@ mod tests {
     fn r264f3_flush_never_recovers_a_fold_through_a_linked_day() {
         let r = root("r264f3-linked-day");
         let outside = root("r264f3-linked-day-outside");
+        fs::remove_dir(outside.join("manuscript")).unwrap();
         let day = "2026-10-20";
         let mut writer = Ledger::load(&r);
         // An interrupted fold that never moved an original, in a folder outside

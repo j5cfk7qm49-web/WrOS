@@ -40,57 +40,95 @@ impl App {
 
     /// The Ko-fi page, in the browser.
     pub(crate) fn open_kofi(&mut self) {
-        self.msg = match open_url(KOFI_URL) {
-            Ok(()) => "opening Ko-fi, thank you".to_string(),
-            Err(e) => format!("couldn't open a browser ({e}), it's {KOFI_URL}"),
-        };
-        self.last_opened = Some(KOFI_URL.to_string());
+        self.open_external(KOFI_URL, "opening Ko-fi, thank you");
     }
 
     /// Catfinity, the studio's idle cat RPG, in the browser.
     pub(crate) fn open_game(&mut self) {
-        self.msg = match open_url(GAME_URL) {
-            Ok(()) => "opening Catfinity, the idle cat RPG".to_string(),
-            Err(e) => format!("couldn't open a browser ({e}), it's {GAME_URL}"),
-        };
-        self.last_opened = Some(GAME_URL.to_string());
+        self.open_external(GAME_URL, "opening Catfinity, the idle cat RPG");
     }
 
     /// The studio's site, in the browser; a click on the link lands here too.
     pub(crate) fn open_studio_site(&mut self) {
-        self.msg = match open_url(STUDIO_URL) {
-            Ok(()) => format!("opening {}", STUDIO_URL.trim_start_matches("https://")),
-            Err(e) => format!("couldn't open a browser ({e}), it's {STUDIO_URL}"),
+        self.open_external(
+            STUDIO_URL,
+            &format!("opening {}", STUDIO_URL.trim_start_matches("https://")),
+        );
+    }
+
+    /// Hand an address or a folder to the system, without waiting for it. If
+    /// that fails, [`tick_openers`](Self::tick_openers) says so. Tests never
+    /// launch anything; they read `last_opened`.
+    pub(super) fn open_external(&mut self, target: &str, message: &str) {
+        self.last_opened = Some(target.to_owned());
+        self.msg = message.to_owned();
+        if cfg!(test) {
+            return;
+        }
+        let mut cmd = if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+        } else if cfg!(windows) {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "start", ""]);
+            c
+        } else {
+            std::process::Command::new("xdg-open")
         };
-        self.last_opened = Some(STUDIO_URL.to_string());
+        cmd.arg(target);
+        self.openers.push(wait_for_opener(cmd, target.to_owned()));
+    }
+
+    /// Say when something handed to the system couldn't be opened.
+    pub(crate) fn tick_openers(&mut self) {
+        self.openers.retain(|rx| match rx.try_recv() {
+            Ok(why) => {
+                self.msg = why;
+                false
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => false,
+        });
     }
 }
 
-/// Hand `url` to the system's browser, detached, so Grimoire doesn't wait on
-/// it. Tests never launch anything; they read `App::last_opened`.
-pub(super) fn open_url(url: &str) -> std::io::Result<()> {
-    if cfg!(test) {
-        return Ok(());
+/// Run `cmd` and wait for it on a thread of its own, so nothing is left behind
+/// when it ends. Something arrives only when it failed.
+fn wait_for_opener(
+    mut cmd: std::process::Command,
+    target: String,
+) -> std::sync::mpsc::Receiver<String> {
+    use std::process::Stdio;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let why = match cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Ok(status) if status.success() => return,
+            Ok(status) => status.to_string(),
+            Err(e) => e.to_string(),
+        };
+        let _ = tx.send(format!("couldn't open {target} ({why})"));
+    });
+    rx
+}
+
+#[cfg(all(test, unix))]
+mod opener_tests {
+    #[test]
+    fn unsuccessful_launcher_is_reaped_and_reported() {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "exit 7"]);
+        let error = super::wait_for_opener(cmd, "project folder".into())
+            .recv()
+            .unwrap();
+        assert!(error.contains("project folder") && error.contains('7'));
+        let mut fine = std::process::Command::new("sh");
+        fine.args(["-c", "exit 0"]);
+        assert!(super::wait_for_opener(fine, String::new()).recv().is_err());
     }
-    use std::process::{Command, Stdio};
-    let mut cmd = if cfg!(target_os = "macos") {
-        let mut c = Command::new("open");
-        c.arg(url);
-        c
-    } else if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", "", url]);
-        c
-    } else {
-        let mut c = Command::new("xdg-open");
-        c.arg(url);
-        c
-    };
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
 }
 
 pub(super) fn draw_about(f: &mut Frame, app: &App, area: Rect, t: &Theme) {

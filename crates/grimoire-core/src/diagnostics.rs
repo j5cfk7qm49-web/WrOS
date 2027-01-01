@@ -260,7 +260,10 @@ impl Snapshot {
         self.coordinates.byte_at(line, scalar_column)
     }
     pub fn project(&self, options: &AnalysisOptions) -> Projection {
-        Projection::new(self, options)
+        Projection::new(self, options, crate::notes::ranges(self.text()))
+    }
+    pub(crate) fn project_voice_v1(&self, options: &AnalysisOptions) -> Projection {
+        Projection::new(self, options, crate::notes::voice_v1_ranges(self.text()))
     }
 }
 
@@ -348,7 +351,11 @@ pub enum Surface {
     PlainProse,
 }
 impl Projection {
-    fn new(snapshot: &Snapshot, options: &AnalysisOptions) -> Self {
+    fn new(
+        snapshot: &Snapshot,
+        options: &AnalysisOptions,
+        notes: Vec<(usize, usize, crate::notes::MarkKind)>,
+    ) -> Self {
         let original: Vec<char> = snapshot.text.chars().collect();
         let mut native = original.clone();
         let mut plain: Vec<char> = original.iter().map(|&c| mask(c)).collect();
@@ -413,7 +420,7 @@ impl Projection {
                 _ => {}
             }
         }
-        for (start, end, _) in crate::notes::ranges(snapshot.text()) {
+        for (start, end, _) in notes {
             if let (Some(start), Some(end)) = (
                 snapshot.coordinates.byte_scalar(start),
                 snapshot.coordinates.byte_scalar(end),

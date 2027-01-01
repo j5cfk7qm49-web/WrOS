@@ -3,7 +3,7 @@
 ## Focus mode
 
 With several views open on the graphical desk, Ctrl-D gives the active view
-the whole screen. Ctrl-D again brings your views back. If a box is too large
+the whole screen. Views on another screen keep their layout and working bars. Ctrl-D again brings your views back. If a box is too large
 for a narrow view, press Ctrl-D to give it room or Esc to close it.
 A view that shows only a narrow-view notice pauses editing until you widen it.
 If a desk layout fails and WrOS can't restore it, one view stays open so you

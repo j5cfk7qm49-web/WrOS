@@ -2,6 +2,8 @@
 
 mod backend;
 #[cfg(target_os = "linux")]
+mod bars;
+#[cfg(target_os = "linux")]
 pub mod desk;
 #[cfg(target_os = "linux")]
 mod sway;
@@ -32,14 +34,8 @@ pub fn frame_pictures(
 
 pub fn init() -> std::io::Result<Terminal> {
     #[cfg(target_os = "linux")]
-    if std::env::var_os("WROS_SESSION").is_some_and(|v| v == "wayland") {
+    if crate::session::wayland() {
         return ratatui::Terminal::new(backend::Backend::wayland()?);
-    }
-    #[cfg(all(target_os = "linux", feature = "gui-wgpu"))]
-    if std::env::var_os("WROS_SESSION").is_some_and(|v| v == "wgpu") {
-        return ratatui::Terminal::new(backend::Backend::Window(Box::new(
-            crate::window::Engine::new()?,
-        )));
     }
     use ratatui::crossterm::{
         execute,
@@ -58,14 +54,6 @@ pub fn init() -> std::io::Result<Terminal> {
 
 pub fn graphical(terminal: &Terminal) -> bool {
     terminal.backend().graphical()
-}
-
-pub fn windowed(terminal: &Terminal) -> bool {
-    terminal.backend().windowed()
-}
-
-pub fn writing_bar_glyphs(terminal: &Terminal) -> bool {
-    terminal.backend().writing_bar_glyphs()
 }
 
 /// The console's Unicode map says whether the small disclosure triangle can be drawn.
@@ -111,36 +99,16 @@ pub(crate) fn console_has_bar_cue() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub fn start_input(terminal: &mut Terminal) -> std::io::Result<Option<wros_input::Input>> {
-    if windowed(terminal) {
+pub fn start_input(terminal: &Terminal) -> std::io::Result<Option<wros_input::Input>> {
+    if graphical(terminal) {
         return Ok(None);
     }
     let executable = std::env::current_exe()?;
-    #[cfg(feature = "gui-drm")]
-    if graphical(terminal) {
-        use ratatui::backend::Backend;
-        let size = terminal.backend_mut().window_size()?;
-        // KMS copies this raster to scanout at (0, 0) without scaling. Use its
-        // dimensions so the unused pixels at the screen edge don't change hit testing.
-        let input = wros_input::Input::start_native(
-            &executable,
-            wros_input::NativeConfig {
-                pixels: (size.pixels.width, size.pixels.height),
-                cells: (size.columns_rows.width, size.columns_rows.height),
-            },
-        )?;
-        reclaim(terminal)?;
-        return Ok(Some(input));
-    }
     Ok(Some(wros_input::Input::start(&executable)?))
 }
 
-pub fn reclaim(terminal: &mut Terminal) -> std::io::Result<()> {
-    terminal.backend_mut().reclaim()
-}
-
 pub fn suspend(terminal: &mut Terminal) -> std::io::Result<()> {
-    if windowed(terminal) {
+    if graphical(terminal) {
         terminal.hide_cursor()?;
         terminal.draw(|_| {})?;
     }
@@ -148,7 +116,7 @@ pub fn suspend(terminal: &mut Terminal) -> std::io::Result<()> {
 }
 
 pub fn resume(terminal: &mut Terminal) -> std::io::Result<()> {
-    if windowed(terminal) {
+    if graphical(terminal) {
         terminal.backend_mut().resume_window()?;
     } else {
         *terminal = init()?;
@@ -165,13 +133,9 @@ pub fn receive(
     let Some(input) = input else {
         return terminal.backend_mut().receive(wait);
     };
-    input.recv_with_pointer(wait).map(|event| {
-        event.map(|input| {
-            // Move the DRM cursor before dispatching the cell event or painting another frame.
-            terminal.backend_mut().observe(&input.event, input.pointer);
-            InputEvent::Terminal(input.event)
-        })
-    })
+    input
+        .recv_timeout(wait)
+        .map(|event| event.map(InputEvent::Terminal))
 }
 
 #[cfg(target_os = "linux")]
@@ -197,3 +161,6 @@ pub fn wait_with(
         each();
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use bars::exercise_popup;
