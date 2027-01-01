@@ -607,7 +607,7 @@ fn only_the_empty_cells_of_an_overlay_can_be_seen_through() {
     for (i, pixel) in frame.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i % 24, i / 24);
         let hole = (8..16).contains(&x) && y >= 16;
-        assert_eq!(*pixel == [0; 4], hole, "{x},{y}");
+        assert_eq!(*pixel, if hole { [0; 4] } else { [0xff; 4] }, "{x},{y}");
     }
 }
 
