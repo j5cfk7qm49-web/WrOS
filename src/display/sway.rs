@@ -1077,7 +1077,7 @@ fn solo(conn: &mut Connection, fullscreen: bool, screen: Option<&str>) -> io::Re
     conn.command(&target(primary.id, &format!("fullscreen {state}")))?;
     let checked = conn.tree()?;
     let primary = one(&checked, PRIMARY)?;
-    if (primary.fullscreen_mode != 0) != fullscreen {
+    if !primary.focused || (primary.fullscreen_mode != 0) != fullscreen {
         return Err(failure());
     }
     let mut outputs = Vec::new();
