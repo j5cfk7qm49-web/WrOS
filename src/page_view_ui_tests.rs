@@ -150,6 +150,27 @@ fn up_and_down_go_by_the_rows_of_the_page() {
     assert_eq!(bands.count(), 2);
 }
 
+/// A letter, and Down right after it. The page with that letter isn't there yet,
+/// and its rows are the ones the writer sees.
+#[test]
+fn down_right_after_a_letter_goes_by_the_rows_of_the_page() {
+    let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut l = Leaf::open("page-view-rows-soon", 120, 40);
+    l.d.app.run_action(palette::Action::Page);
+    l.settle();
+    l.d.app.editor.place(0, 8);
+    l.draw();
+    l.d.app.on_editor_key(Key::Char('x'));
+    assert!(!l.d.app.page_is_new());
+    l.d.app.on_editor_key(Key::Down);
+    let soon = l.at();
+    l.settle();
+    l.d.app.editor.place(0, 9);
+    l.draw();
+    l.d.app.on_editor_key(Key::Down);
+    assert_eq!(soon, l.at());
+}
+
 #[test]
 fn what_the_page_cannot_change_opens_in_source() {
     let _alone = PAGE_TESTS.lock().unwrap_or_else(|e| e.into_inner());

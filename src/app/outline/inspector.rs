@@ -25,6 +25,11 @@ const PLACES: usize = 18;
 /// How often another window's changes are looked for.
 const LOOK: Duration = Duration::from_secs(1);
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static CANT_READ: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// What a row opens.
 #[derive(Clone)]
 enum Opens {
@@ -220,6 +225,8 @@ impl Inspector {
 
 /// Everything about a note, a section at a time.
 fn tell(store: &mut PagedBrain, (node, here): About) -> anyhow::Result<Vec<Row>> {
+    #[cfg(test)]
+    anyhow::ensure!(!CANT_READ.get(), "the disk is busy");
     let mut rows = Vec::new();
     let schema = store.item_schema(node).map_err(anyhow::Error::msg)?;
     let mut fields = Vec::new();

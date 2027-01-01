@@ -191,6 +191,27 @@ fn the_second_editor_has_a_tile_on_the_desk() {
     assert_eq!(d.app.editor.text(), typed);
 }
 
+/// A pin of what's open in the second editor: Enter goes there, as it says.
+#[test]
+fn a_pin_of_the_second_editors_document_goes_to_its_view() {
+    let (mut d, note) = secondary_book("rc37-second-pin", 160, 40, false);
+    d.app.pair.available = true;
+    choose_secondary(&mut d, &note);
+    assert_eq!(d.app.desk_view, DeskView::Second, "{}", d.app.msg);
+    let second = d.app.editor.text();
+    pin_document(&mut d, &note);
+    d.app.overlay = Overlay::None;
+    d.app
+        .run_action(A::DeskPair(Command::OpenBeside(DeskView::Pins)));
+    d.app.switch_desk_view(DeskView::Pins);
+    assert_eq!(d.app.desk_view, DeskView::Pins, "{}", d.app.msg);
+    tile(&mut d);
+    key(&mut d, KeyCode::Enter);
+    assert_eq!(d.app.desk_view, DeskView::Second, "{}", d.app.msg);
+    assert_eq!(d.app.focus, Focus::Secondary);
+    assert_eq!(d.app.editor.text(), second);
+}
+
 #[test]
 fn the_text_console_keeps_the_second_editor_inside_write() {
     let (mut d, note) = secondary_book("rc37-second-console", 160, 40, false);

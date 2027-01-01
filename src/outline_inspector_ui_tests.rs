@@ -147,3 +147,22 @@ fn a_narrow_window_has_the_details_in_place_of_the_list() {
     d.key(KeyCode::Esc);
     assert!(d.shows("› • Alpha"));
 }
+
+/// The details couldn't be read once. They're tried again, also when nothing in
+/// Commonplace has changed since.
+#[test]
+fn details_that_could_not_be_read_come_by_themselves() {
+    let mut o = outlined("again", 150, 45, &["Alpha", "Beta"]);
+    let d = &mut o.d;
+    let (alpha, beta) = (note(d, "Alpha"), note(d, "Beta"));
+    let store = d.app.outline_store_for_test().unwrap();
+    store.add_link(alpha, beta).unwrap();
+    select(d, "Beta");
+    d.app.details_cant_be_read_for_test(true);
+    d.key(KeyCode::Char('i'));
+    assert!(said(d, "Couldn't read"), "{}", d.rows().join("\n"));
+    d.app.details_cant_be_read_for_test(false);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    d.draw();
+    assert!(said(d, "BACKLINKS  1"), "{}", d.rows().join("\n"));
+}

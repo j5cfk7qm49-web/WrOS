@@ -253,3 +253,18 @@ fn r3_app_fifth_tile() {
     );
     assert_eq!(layout(&desk), &before);
 }
+
+#[test]
+fn a_view_on_the_other_screen_is_not_opened_twice() {
+    let mut desk = state();
+    desk.command(Command::OpenBeside(Outline), Read);
+    desk.switch(Read, Outline);
+    desk.command(Command::ToScreen, Outline);
+    desk.switch(Outline, Write);
+    assert_eq!(layout(&desk).root.leaf_count(), 2);
+    assert_eq!(layout(&desk).screen_of(Outline), Some("HDMI-A-1"));
+    desk.command(Command::PairWith(Outline), Write);
+    assert!(layout(&desk).valid(), "{:?}", layout(&desk).views());
+    assert_eq!(layout(&desk).leaf_count(), 3);
+    assert_eq!(layout(&desk).focus, Outline);
+}

@@ -847,6 +847,45 @@ fn review_later_history_failure_never_holds_back_the_new_draft() {
     assert!(d.app.msg.contains("earlier versions"), "{}", d.app.msg);
 }
 
+/// How a scene was before this session couldn't be kept. Saving another scene
+/// says nothing about it, and it's tried again then.
+#[test]
+fn an_earlier_version_that_waits_is_not_forgotten_by_the_next_save() {
+    let root = book("waiting-history", true);
+    let scene = first_scene(&root);
+    let other = scene.with_file_name("09-Other.md");
+    fs::write(&scene, "How it was.\n").unwrap();
+    fs::write(&other, "Another.\n").unwrap();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    let open = |d: &mut Desk, path: &Path| {
+        let i = d.app.project.nodes.iter().position(|n| n.path == path);
+        d.app.reveal(i.unwrap());
+        d.app.focus = Focus::Tree;
+        d.key(KeyCode::Enter);
+        assert_eq!(d.app.focus, Focus::Editor);
+    };
+    let versions = grimoire_core::history::dir_for(&root, &scene);
+    let _ = fs::remove_dir_all(&versions);
+    fs::create_dir_all(versions.parent().unwrap()).unwrap();
+    fs::write(&versions, "in the way").unwrap();
+    open(&mut d, &scene);
+    d.typed("First. ");
+    assert!(d.app.commit_saves());
+    assert!(d.app.msg.contains("earlier versions"), "{}", d.app.msg);
+
+    open(&mut d, &other);
+    d.typed("Second. ");
+    d.ctrl('s');
+    assert!(d.app.msg.contains("earlier versions"), "{}", d.app.msg);
+
+    fs::remove_file(&versions).unwrap();
+    d.typed("Third. ");
+    d.ctrl('s');
+    assert!(!d.app.msg.contains("earlier versions"), "{}", d.app.msg);
+    let kept = grimoire_core::history::versions(&root, &scene);
+    assert!(kept.iter().any(|v| v.text.contains("How it was.")));
+}
+
 #[test]
 fn review_note_rename_keeps_a_distinctive_short_name() {
     let root = book("review-short-note", true);
