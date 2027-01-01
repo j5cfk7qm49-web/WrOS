@@ -1015,10 +1015,21 @@ impl Editor {
     pub fn layout(&self, width: usize) -> Vec<VisRow> {
         let width = width.max(1);
         let mut rows = Vec::with_capacity(self.lines.len());
+        // What the paragraph is that goes on in this line.
+        let mut above = None;
         for (line, text) in self.lines.iter().enumerate() {
-            if self.clean && !crate::clean::plain(text, self.at(line)) {
-                self.wrap_clean(line, width, &mut rows);
-                continue;
+            if self.clean {
+                let at = self.at(line);
+                above = above.filter(|_| at.scan.is_continued() && !at.source);
+                if above.is_some() || !crate::clean::plain(text, at) {
+                    let of = above.unwrap_or_else(|| {
+                        let line = self.face(line);
+                        (line.side, line.block)
+                    });
+                    self.wrap_clean(line, width, of, &mut rows);
+                    above = Some(of);
+                    continue;
+                }
             }
             let chars: Vec<char> = text.chars().collect();
             let columns = letters::widths(&chars);

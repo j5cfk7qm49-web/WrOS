@@ -33,7 +33,8 @@ pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
 }
 
 /// The most that is read again to tell code from notes. A book doesn't come near.
-/// Past it, backticks are only words: what may be private stays private.
+/// Past it, code is known by its backticks alone, without the links and tags that
+/// can have some of their own.
 const MOST_READ_AGAIN: usize = 8 << 20;
 
 /// How much of the code that was found is out of date because of a note.
@@ -58,6 +59,7 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
     let mut closers = None;
     let mut old = Old::No;
     let mut left = Some(MOST_READ_AGAIN);
+    let mut signs = None;
     while let Some(a) = text[from..].find("%%").map(|i| from + i) {
         if !voice_v1 && let Some(end) = source_end(text, from, a, &mut closers) {
             from = end;
@@ -65,9 +67,9 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
         }
         // Code around it can only begin in between. If there's none, nothing
         // has to be read again yet.
-        let between = left.is_some() && text[from..a].contains('`');
+        let between = text[from..a].contains('`');
         let again = match old {
-            _ if !between => None,
+            _ if !between || left.is_none() => None,
             Old::No => None,
             Old::Paragraph(at) => Some(paragraph_around(text, at)),
             Old::All(at) => Some((paragraph_around(text, at).0, text.len())),
@@ -78,6 +80,11 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
         }
         if left.is_none() {
             code.clear();
+            let signs = signs.get_or_insert_with(|| backticks(text));
+            if between && let Some(end) = code_by_signs(text, from, a, signs) {
+                from = end;
+                continue;
+            }
         } else if let Some((start, end)) = again {
             while code.front().is_some_and(|range| range.start < end) {
                 code.pop_front();
@@ -117,15 +124,16 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
         if from >= text.len() {
             break;
         }
-        // A backtick in a note makes no code with one after it. So what is
-        // left of the paragraph has to be read again without what the note
-        // says, and all of the rest if the note opens a block.
+        // A backtick in a note makes no code with one after it, and half a link
+        // in it makes no link. So what is left of the paragraph has to be read
+        // again without what the note says, and all of the rest if the note
+        // opens a block.
         if !voice_v1 {
             let note = &text[out[out.len() - 1].0..from];
             let opens = |sign: &str| note.contains(sign);
             if note.contains('\n') && (opens("```") || opens("~~~") || opens("<")) {
                 old = Old::All(from);
-            } else if note.contains('`') && !matches!(old, Old::All(_)) {
+            } else if !matches!(old, Old::All(_)) {
                 old = Old::Paragraph(from);
             }
         }
@@ -150,6 +158,54 @@ fn code_spans(text: &str) -> Vec<Range<usize>> {
         .into_offset_iter()
         .filter_map(|(event, range)| matches!(event, Event::Code(_)).then_some(range))
         .collect()
+}
+
+/// Where the backticks in `text` begin, by how many stand together.
+fn backticks(text: &str) -> HashMap<usize, Vec<usize>> {
+    #[cfg(test)]
+    READ.set(READ.get() + text.len());
+    let mut all: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut at = 0;
+    while let Some(start) = text[at..].find('`').map(|i| at + i) {
+        let count = text[start..].bytes().take_while(|&b| b == b'`').count();
+        all.entry(count).or_default().push(start);
+        at = start + count;
+    }
+    all
+}
+
+/// The end of the code that begins after `from` and has `to` in it, going by the
+/// backticks alone.
+fn code_by_signs(
+    text: &str,
+    from: usize,
+    to: usize,
+    signs: &HashMap<usize, Vec<usize>>,
+) -> Option<usize> {
+    let mut at = from;
+    while let Some(start) = text[at..to].find('`').map(|i| at + i) {
+        let slashes = text[from..start].bytes().rev();
+        if slashes.take_while(|&b| b == b'\\').count() % 2 == 1 {
+            at = start + 1;
+            continue;
+        }
+        let count = text[start..].bytes().take_while(|&b| b == b'`').count();
+        at = start + count;
+        let all = signs.get(&count)?;
+        let Some(&close) = all.get(all.partition_point(|&sign| sign < at)) else {
+            continue;
+        };
+        // Code ends with its paragraph.
+        let mut lines = text[at..close].split_inclusive('\n').skip(1);
+        if lines.any(|line| line.ends_with('\n') && line.trim().is_empty()) {
+            continue;
+        }
+        at = close + count;
+        if at > to {
+            return Some(at);
+        }
+    }
+    None
 }
 
 /// The lines around `at` up to the blank ones, from the first sign in them.

@@ -946,7 +946,7 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
     }
     let done = publish_waiting(&waiting, to);
     if done.is_err() {
-        publish_waiting(&waiting, from)
+        give_back(&waiting, from)
             .map_err(|e| io::Error::other(MoveStopped { waiting, error: e }))?;
     }
     finish_displacement(record);
@@ -986,6 +986,12 @@ fn displace_to(path: &Path, keep: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Give what stepped aside its name back, if that's still free. Where no copy
+/// of it can be made, such as a file of another account, the file itself goes.
+fn give_back(waiting: &Path, name: &Path) -> io::Result<()> {
+    publish_waiting(waiting, name).or_else(|e| displace_to(waiting, name).map_err(|_| e))
+}
+
 /// Publish from a private name. On error the source stays there.
 fn publish_waiting(from: &Path, to: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -997,6 +1003,7 @@ fn publish_waiting(from: &Path, to: &Path) -> io::Result<()> {
         if fs::read_link(to).ok().as_ref() != Some(&target) {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
+        sync_parent(to);
         return fs::remove_file(from);
     }
     match link(from, to) {
@@ -1022,6 +1029,8 @@ fn finish_link(from: &Path, to: &Path) -> io::Result<()> {
     {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
+    // A power cut must not find the old name gone and the new one not there yet.
+    sync_parent(to);
     fs::remove_file(from)
 }
 
@@ -1083,6 +1092,7 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
             if still != bytes {
                 return Err(io::Error::other("The original changed during the move."));
             }
+            sync_parent(to);
             fs::remove_file(from)
         }
         (_, Err(e)) => {
@@ -1128,7 +1138,7 @@ fn give_up(file: &fs::File, to: &Path, bytes: &[u8]) -> bool {
         sync_parent(to);
         return true;
     }
-    let _ = publish_waiting(&aside, to);
+    let _ = give_back(&aside, to);
     false
 }
 
@@ -1689,7 +1699,9 @@ pub(crate) fn restore_displacement(log: &Path, root: Option<&Path>) -> Option<Pa
         if root.is_none() {
             publish_complete(&kept, &to).ok()?;
         } else {
-            publish_new(&kept, &to).ok()?;
+            publish_new(&kept, &to)
+                .or_else(|_| give_back(&kept, &to))
+                .ok()?;
         }
         sync_parent(&to);
         finish_displacement(Some(log.to_owned()));

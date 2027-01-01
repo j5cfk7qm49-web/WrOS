@@ -190,6 +190,50 @@ impl<'a> Entry<'a> {
         is_block_sign(sign).then_some((sign, below))
     }
 
+    /// The remark after a text in quotes or a list in brackets that ends on a
+    /// line under the key.
+    fn remark_under(&self) -> &'a str {
+        let says = |line: &str| !line.trim().is_empty() && !line.trim_start().starts_with('#');
+        let mut lines: Vec<_> = (self.under_with_quotes())
+            .filter(|(line, quoted)| *quoted || says(line))
+            .collect();
+        let Some((last, quoted)) = lines.pop() else {
+            return "";
+        };
+        let last = last.trim_end();
+        let first = match self.value {
+            "" => lines.first().map_or(last, |(line, _)| line).trim_start(),
+            value => value,
+        };
+        let is_remark =
+            |rest: &str| rest.starts_with([' ', '\t']) && rest.trim_start().starts_with('#');
+        let end = match first.chars().next() {
+            Some('[') => {
+                let mut list = Brackets::default();
+                if !self.value.is_empty() {
+                    list.read(self.value);
+                }
+                lines.iter().for_each(|(line, _)| list.read(line.trim()));
+                let mut ends = last.match_indices(']').map(|(i, _)| i + 1);
+                ends.find(|&end| {
+                    let mut list = list.clone();
+                    is_remark(&last[end..]) && {
+                        list.read(&last[..end]);
+                        list.quote.is_none()
+                    }
+                })
+            }
+            Some(quote @ ('"' | '\'')) if quoted => quote_close(last, quote),
+            Some('"' | '\'') if lines.is_empty() && self.value.is_empty() => {
+                return apart(last).1;
+            }
+            _ => None,
+        };
+        end.map(|end| &last[end..])
+            .filter(|rest| is_remark(rest))
+            .unwrap_or("")
+    }
+
     /// Comments interleaved with a value belong to the writer. A hash at
     /// the content indentation of a block scalar is instead part of its text.
     fn comments(&self) -> String {
@@ -269,12 +313,16 @@ fn entry<'a>(front: &'a str, key: &str) -> Option<Entry<'a>> {
             .filter(|(s, _)| is_block_sign(s))
             .map_or("", |(_, r)| r);
     }
-    Some(Entry {
+    let mut entry = Entry {
         value,
         remark,
         under,
         at,
-    })
+    };
+    if entry.remark.is_empty() && entry.block().is_none() {
+        entry.remark = entry.remark_under();
+    }
+    Some(entry)
 }
 
 /// A value, and the remark after it: `"The Lamp" # for now`. A `#` after words
@@ -480,7 +528,7 @@ fn without_remarks<'a>(lines: impl Iterator<Item = &'a str>) -> String {
 }
 
 /// A list in brackets, read so far.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Brackets {
     out: String,
     /// The quote that is open.

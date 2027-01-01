@@ -452,7 +452,7 @@ pub fn read(at: &Path) -> Result<Picture> {
         bail!("{name} has too many dots. Save a smaller copy of it");
     }
     if !whole(&bytes, facts.kind) {
-        bail!("{name} isn't whole: its end is missing. Copy it again");
+        bail!("{name} is cut off or damaged. Copy it again, or save it again in another program");
     }
     Ok(Picture { facts, bytes })
 }
@@ -1002,7 +1002,7 @@ mod tests {
                 assert!(bring(&root, &photo).is_err(), "{end} of {}", whole.len());
             }
             let why = read(&photo).unwrap_err().to_string();
-            assert!(why.contains("isn't whole"), "{why}");
+            assert!(why.contains("cut off"), "{why}");
             assert!(!root.join(FOLDER).exists());
             // Some phones put things of their own after the picture.
             let more = [&whole[..], b"more"].concat();

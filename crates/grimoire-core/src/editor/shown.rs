@@ -130,16 +130,22 @@ impl Editor {
         wide
     }
 
-    /// The rows of line `y`, using its paragraph context.
-    pub(super) fn wrap_clean(&self, y: usize, width: usize, rows: &mut Vec<VisRow>) {
+    /// The rows of line `y` in a paragraph with this side and block.
+    pub(super) fn wrap_clean(
+        &self,
+        y: usize,
+        width: usize,
+        (side, block): (Side, Block),
+        rows: &mut Vec<VisRow>,
+    ) {
         let line = self.face(y);
         let wide = self.cell_widths(y, &line);
         let shown = line.letters();
-        let sign: Vec<char> = line.block.shown().chars().collect();
+        let sign: Vec<char> = block.shown().chars().collect();
         let hang: usize = letters::widths(&sign).iter().sum();
         // On a very narrow page the words matter more than where they begin.
         let hang = if hang * 3 > width { 0 } else { hang };
-        let times = self.times(&line);
+        let times = self.times(block);
         let room = (width - hang) / times;
         let room = room.max(1);
         let len = self.line_len(y);
@@ -170,7 +176,7 @@ impl Editor {
                 end,
                 pad: hang
                     + times
-                        * match line.side {
+                        * match side {
                             Side::Left => 0,
                             Side::Centre => spare / 2,
                             Side::Right => spare,
@@ -215,10 +221,19 @@ impl Editor {
         file.map_or(0, |file| self.pictures[file])
     }
 
-    /// How many columns a letter of this line takes for each it has.
-    fn times(&self, line: &Line) -> usize {
-        let large = matches!(line.block, Block::Heading(1 | 2));
+    /// How many columns a letter takes for each it has.
+    fn times(&self, block: Block) -> usize {
+        let large = matches!(block, Block::Heading(1 | 2));
         1 + usize::from(self.big && large)
+    }
+
+    /// What the paragraph is that line `y` belongs to. Only its first line has
+    /// the sign of it.
+    pub fn paragraph_at(&self, y: usize) -> Block {
+        if !self.clean || self.at(y).source {
+            return Block::Text;
+        }
+        self.kind_at(y)
     }
 
     fn row(&self, r: &VisRow) -> Row {
@@ -238,14 +253,16 @@ impl Editor {
     pub(super) fn column_clean(&self, r: &VisRow) -> usize {
         let row = self.row(r);
         let upto = row.line.slot(self.cx).clamp(row.first, row.last);
-        r.pad + self.times(&row.line) * row.wide[row.first..upto].iter().sum::<usize>()
+        r.pad
+            + self.times(self.paragraph_at(r.line))
+                * row.wide[row.first..upto].iter().sum::<usize>()
     }
 
     pub(super) fn go_to_clean(&mut self, rows: &[VisRow], i: usize, col: usize) {
         let r = rows[i];
         let row = self.row(&r);
         let shown = row.line.letters();
-        let col = col.saturating_sub(r.pad) / self.times(&row.line);
+        let col = col.saturating_sub(r.pad) / self.times(self.paragraph_at(r.line));
         let mut w = 0;
         let mut k = row.first;
         while k < row.last {
@@ -893,7 +910,7 @@ impl Editor {
         let first_inserted = usize::from(self.cx == self.line_len(y) && parts[0].is_empty());
         let above = if before { y.checked_sub(1) } else { Some(y) };
         let joins = (before || first_inserted == 1)
-            && (above.is_some_and(|row| matches!(self.paragraph_at(row), Block::Number(_)))
+            && (above.is_some_and(|row| matches!(self.kind_at(row), Block::Number(_)))
                 || before && matches!(keep, Form::Keep(Block::Number(_), _)))
             && Scan::default().kind(parts[first_inserted]).0 == Block::Number(1);
         let mut forms = vec![Form::Read; lines.len()];
@@ -1196,7 +1213,7 @@ impl Editor {
         (line.side, line.block)
     }
 
-    fn paragraph_at(&self, y: usize) -> Block {
+    fn kind_at(&self, y: usize) -> Block {
         let y = self.paragraph_start(y);
         self.at(y).kind(&self.lines[y]).0
     }
@@ -1241,7 +1258,7 @@ impl Editor {
         let mut n = faces
             .first()
             .and_then(|(row, _)| row.checked_sub(1))
-            .map_or(0, |above| match self.paragraph_at(above) {
+            .map_or(0, |above| match self.kind_at(above) {
                 Block::Number(n) => n,
                 _ => 0,
             });

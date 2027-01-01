@@ -1394,8 +1394,9 @@ fn draw_editor(
             let first = face.cells.partition_point(|c| c.from < r.start);
             let last = face.slot(r.end).max(first);
             let mut styles = vec![plain; chars.len()];
+            let block = app.editor.paragraph_at(r.line);
             for cell in &face.cells[first..last] {
-                let st = cell_style(plain, face.block, cell, t);
+                let st = cell_style(plain, block, cell, t);
                 for c in cell.from.max(r.start)..cell.to.min(r.end) {
                     styles[c - r.start] = st;
                 }
@@ -1463,7 +1464,7 @@ fn draw_editor(
             // columns before the words.
             let mut spans: Vec<Span> = Vec::new();
             let under = rows.get(at + 1).is_some_and(|r| r.lower > 0);
-            if under && matches!(face.block, grimoire_core::clean::Block::Heading(_)) {
+            if under && matches!(block, grimoire_core::clean::Block::Heading(_)) {
                 let mut row = BigRow {
                     at,
                     line: r.line,

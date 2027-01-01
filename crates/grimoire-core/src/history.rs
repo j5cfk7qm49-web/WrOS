@@ -341,6 +341,9 @@ struct Carried {
     over: PathBuf,
     to: PathBuf,
     scene: bool,
+    /// Left over from an earlier move. What is at `to` by now is its own.
+    #[serde(default)]
+    waited: bool,
 }
 
 fn is_scene(path: &Path) -> bool {
@@ -350,10 +353,23 @@ fn is_scene(path: &Path) -> bool {
 /// A note `Ada.md` and a folder `Ada` beside it share `dir`. The dated copies
 /// in it are the note's, and the folders in it are the folder's. This is what
 /// one of the two has there, and whether that's all there is.
-fn own(dir: &Path, scene: bool) -> (Vec<PathBuf>, bool) {
-    let all = fs::read_dir(dir).into_iter().flatten().flatten();
-    let (own, others): (Vec<_>, Vec<_>) = all.map(|e| e.path()).partition(|p| p.is_dir() != scene);
-    (own, others.is_empty())
+fn own(dir: &Path, scene: bool) -> io::Result<(Vec<PathBuf>, bool)> {
+    use io::ErrorKind::{NotADirectory, NotFound};
+    let all: Vec<_> = match fs::read_dir(dir) {
+        Ok(all) => all
+            .map(|e| e.map(|e| e.path()))
+            .collect::<io::Result<_>>()?,
+        Err(e) if matches!(e.kind(), NotFound | NotADirectory) => Vec::new(),
+        Err(e) => return Err(e),
+    };
+    let (own, others): (Vec<_>, Vec<_>) = all.into_iter().partition(|p| p.is_dir() != scene);
+    Ok((own, others.is_empty()))
+}
+
+/// Does one of the two have a history there? One that can't be read just now may
+/// be one.
+fn has(dir: &Path, scene: bool) -> bool {
+    own(dir, scene).map_or(true, |(own, _)| !own.is_empty())
 }
 
 #[cfg(test)]
@@ -374,12 +390,14 @@ fn no_power() -> bool {
     false
 }
 
-/// Give what one of the two has in `from` the folder `to`.
+/// Give what one of the two has in `from` the folder `to`. What can't go stays.
 fn carry(from: &Path, to: &Path, scene: bool) {
     if from == to || no_power() {
         return;
     }
-    let (own, all) = own(from, scene);
+    let Ok((own, all)) = own(from, scene) else {
+        return;
+    };
     if own.is_empty() {
         return;
     }
@@ -391,7 +409,16 @@ fn carry(from: &Path, to: &Path, scene: bool) {
     }
     let _ = fs::create_dir_all(to);
     for entry in own {
-        let _ = fs::rename(&entry, to.join(entry.file_name().unwrap_or_default()));
+        let mut free = to.join(entry.file_name().unwrap_or_default());
+        // Another one can be from the same second.
+        let stamp = entry.file_stem().unwrap_or_default().to_string_lossy();
+        let stamp = stamp.split('-').take(3).collect::<Vec<_>>().join("-");
+        let mut n = 2u64;
+        while scene && free.symlink_metadata().is_ok() {
+            free = to.join(format!("{stamp}-{n}.md"));
+            n += 1;
+        }
+        let _ = fs::rename(&entry, free);
     }
     let _ = fs::remove_dir(from);
 }
@@ -410,9 +437,10 @@ pub(crate) fn while_moving<T>(
     let moves: Vec<_> = (renames.iter())
         .map(|(from, to)| (from.clone(), to.clone(), crate::recovery::which(from)))
         .collect();
+    let follow = !carried(&root, renames).is_empty();
     // The note about histories that wait for room stays. Without one of its own
     // this move is only less safe from a power cut.
-    if still_waiting(&root).is_empty() && !carried(&root, renames).is_empty() {
+    if follow && still_waiting(&root).is_empty() {
         let rel = |path: &Path| path.strip_prefix(&root).unwrap_or(path).to_path_buf();
         let moves = moves.iter().map(|(from, to, is)| (rel(from), rel(to), *is));
         if !note(&root, &Moving::Scenes(moves.collect())) {
@@ -420,6 +448,10 @@ pub(crate) fn while_moving<T>(
         }
     }
     let done = files();
+    if follow {
+        // The next note says that the scenes have moved.
+        flush(renames.iter().flat_map(|(from, to)| [from, to]));
+    }
     if done.is_ok() {
         follow_all(&root, renames);
     } else {
@@ -427,6 +459,27 @@ pub(crate) fn while_moving<T>(
         follow_all(&root, &have_moved(moves));
     }
     done
+}
+
+/// Put the names of these on the disk.
+fn flush<'a>(all: impl Iterator<Item = &'a PathBuf>) {
+    let folders: std::collections::BTreeSet<_> = all.filter_map(|path| path.parent()).collect();
+    for folder in folders {
+        crate::atomic::sync_parent(&folder.join(MOVING));
+    }
+}
+
+/// Put where histories are on the disk, with the folders they are in.
+fn flush_histories(root: &Path, carried: &[Carried]) {
+    let history = root.join(".grimoire/history");
+    let all: Vec<_> = (carried.iter())
+        .flat_map(|one| [&one.from, &one.over, &one.to])
+        .flat_map(|path| {
+            let inside = path.strip_prefix(".grimoire/history").unwrap_or(path);
+            inside.ancestors().map(|dir| history.join(dir).join(MOVING))
+        })
+        .collect();
+    flush(all.iter());
 }
 
 fn have_moved(
@@ -476,8 +529,14 @@ fn still_waiting(root: &Path) -> Vec<Carried> {
     let Ok(Moving::Histories(mut all, true)) = serde_json::from_slice(&bytes) else {
         return Vec::new();
     };
-    all.retain(|one| !own(&root.join(&one.over), one.scene).0.is_empty());
+    all.retain(|one| waits(root, one));
     all
+}
+
+/// Is some of it not where it goes yet?
+fn waits(root: &Path, one: &Carried) -> bool {
+    has(&root.join(&one.over), one.scene)
+        || one.from != one.over && has(&root.join(&one.from), one.scene)
 }
 
 /// If the power went while scenes were moving, their histories follow now.
@@ -526,7 +585,10 @@ pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
             .collect();
         moves.sort_by_key(|(from, ..)| std::cmp::Reverse(from.components().count()));
         for one in &mut waiting {
-            one.from = one.over.clone();
+            one.waited = true;
+            if !has(&root.join(&one.from), one.scene) {
+                one.from = one.over.clone();
+            }
             one.to = (moves.iter())
                 .find_map(|(from, to, scene)| {
                     let inside = one.to.strip_prefix(from).ok()?;
@@ -550,7 +612,7 @@ fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
     let mut out = Vec::new();
     for (i, (from, to)) in renames.into_iter().enumerate() {
         let scene = is_scene(from);
-        let has = |dir: &PathBuf| !own(dir, scene).0.is_empty();
+        let has = |dir: &PathBuf| has(dir, scene);
         // Kept under the composed spelling, or under the one on disk if an
         // older Grimoire wrote it before names were normalised.
         let old = [dir_for(root, from), history.join(raw_rel(root, from))];
@@ -567,6 +629,7 @@ fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
             over: rel(&history.join(format!(".moving-{i}-{n}"))),
             to: rel(&new),
             scene,
+            waited: false,
         });
     }
     out
@@ -574,6 +637,7 @@ fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
 
 fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
     let at = |path: &Path| root.join(path);
+    let mut left = carried.clone();
     if !waiting && !carried.is_empty() {
         let waited = !still_waiting(root).is_empty();
         let noted = note(root, &Moving::Histories(carried.clone(), false));
@@ -587,24 +651,34 @@ fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
         if !noted && !waited {
             drop_note(root);
         }
+        // One that can't leave just now can later, unless another's comes there.
+        for one in &mut left {
+            let wanted = carried.iter().any(|other| other.to == one.from);
+            if wanted || !has(&at(&one.from), one.scene) {
+                one.from = one.over.clone();
+            }
+        }
         // History already waiting at the new path belongs to something that
         // was there once and isn't now: set it aside, so this scene's own
         // history isn't stranded under a temporary name or mixed with it.
-        for one in carried.iter().filter(|one| one.from != one.over) {
+        for one in carried.iter().filter(|one| !one.waited) {
             set_aside_dir(&at(&one.to), one.scene);
         }
-        if !note(root, &Moving::Histories(carried.clone(), true)) {
+        flush_histories(root, &carried);
+        if !note(root, &Moving::Histories(left.clone(), true)) {
             drop_note(root);
         }
     }
-    for one in &carried {
+    for one in &left {
+        carry(&at(&one.from), &at(&one.over), one.scene);
         carry(&at(&one.over), &at(&one.to), one.scene);
     }
+    flush_histories(root, &carried);
     // No room where one goes, say on a full disk. The note brings it there
     // later. Without a note it goes back, unless another is there by now.
     let log = root.join(".grimoire/history").join(MOVING);
-    let has = |dir: &Path, one: &Carried| !own(&at(dir), one.scene).0.is_empty();
-    if carried.iter().any(|one| has(&one.over, one)) && log.symlink_metadata().is_ok() {
+    let has = |dir: &Path, one: &Carried| has(&at(dir), one.scene);
+    if left.iter().any(|one| waits(root, one)) && log.symlink_metadata().is_ok() {
         return;
     }
     for one in &carried {
@@ -627,7 +701,7 @@ pub fn set_aside(root: &Path, scene: &Path) -> Result<()> {
 }
 
 fn set_aside_dir(dir: &Path, scene: bool) {
-    if own(dir, scene).0.is_empty() || no_power() {
+    if !has(dir, scene) || no_power() {
         return;
     }
     let name = dir
