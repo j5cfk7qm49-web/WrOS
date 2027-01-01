@@ -699,6 +699,8 @@ pub fn flush(file: &fs::File) -> io::Result<()> {
     #[cfg(test)]
     let done = if drive::cant().flush {
         Err(drive::no())
+    } else if drive::FLUSH_FAILS.get() {
+        Err(io::Error::other("the disk said no"))
     } else {
         done
     };
@@ -1754,6 +1756,8 @@ pub(crate) mod drive {
     thread_local! {
         static CLAIMED: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
         pub(crate) static STAGING: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
+        /// The drive knows how to get a file onto the disk, and fails at it.
+        pub(crate) static FLUSH_FAILS: Cell<bool> = const { Cell::new(false) };
     }
 
     /// Be another program, once, in the instant when a new name is held by an

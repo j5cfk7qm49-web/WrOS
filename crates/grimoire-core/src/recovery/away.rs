@@ -1460,15 +1460,10 @@ mod tests {
         fs::write(r.join(rel), "Wet ink.").unwrap();
         let from = r.join("kept");
         fs::write(&from, "Wet ink.").unwrap();
-        {
-            use crate::atomic::drive::{Cant, that_cant};
-            let _back = that_cant(Cant {
-                flush: true,
-                ..Cant::default()
-            });
-            assert!(take_in(r, rel, &from).is_err());
-            assert!(from.exists());
-        }
+        crate::atomic::drive::FLUSH_FAILS.set(true);
+        let first = take_in(r, rel, &from);
+        crate::atomic::drive::FLUSH_FAILS.set(false);
+        assert!(first.is_err() && from.exists());
         take_in(r, rel, &from).unwrap();
         assert!(!from.exists());
     }
