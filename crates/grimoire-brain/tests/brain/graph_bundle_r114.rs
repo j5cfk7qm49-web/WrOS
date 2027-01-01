@@ -370,13 +370,8 @@ fn r114_disk_pin_waits_for_the_publication_lock() {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt;
-        let meta = lock.metadata().unwrap();
-        let target = format!(
-            "{:02x}:{:02x}:{}",
-            libc::major(meta.dev()),
-            libc::minor(meta.dev()),
-            meta.ino()
-        );
+        // Btrfs reports different device numbers in stat and /proc/locks.
+        let target = lock.metadata().unwrap().ino().to_string();
         // Linux marks a queued request with an arrow. A reader that skips
         // the lock finishes instead, however late the scheduler starts it.
         loop {
@@ -389,7 +384,9 @@ fn r114_disk_pin_waits_for_the_publication_lock() {
                 .lines()
                 .any(|line| {
                     let mut fields = line.split_whitespace().skip(1);
-                    fields.next() == Some("->") && fields.nth(4) == Some(target.as_str())
+                    fields.next() == Some("->")
+                        && fields.nth(4).and_then(|id| id.rsplit(':').next())
+                            == Some(target.as_str())
                 })
             {
                 break;
