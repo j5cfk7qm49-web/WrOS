@@ -1,6 +1,6 @@
 //! Bounded guarded metadata, never prose storage. No locks/CAS are claimed.
 use crate::sync::{Fingerprint, SaveOutcome};
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     fs,
@@ -134,7 +134,16 @@ impl<T: Validate + Serialize + DeserializeOwned + Clone> Store<T> {
         }
         self.verify()?;
         let path = checked(&self.root, &self.relative)?;
-        fs::create_dir_all(path.parent().context("missing state directory")?)?;
+        // A personal profile can start empty. Only project settings
+        // need to guard against an empty mount point.
+        if self.relative == Path::new(crate::diagnostics::preferences::GLOBAL_FILE) {
+            let Some(parent) = path.parent() else {
+                bail!("missing metadata folder");
+            };
+            fs::create_dir_all(parent)?;
+        } else {
+            crate::project::room_for(&self.root, &path)?;
+        }
         match crate::sync::save_guarded(&path, &text, self.seen)? {
             SaveOutcome::Written => {
                 self.seen = Some(Fingerprint::of(&text));
@@ -169,7 +178,7 @@ mod tests {
     fn fixture(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("wd-state-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(p.join("manuscript")).unwrap();
         p
     }
     #[test]

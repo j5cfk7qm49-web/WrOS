@@ -138,6 +138,24 @@ impl Registry {
         Ok(Assignment::Assigned)
     }
 
+    /// Refresh both panes together after project paths change. The first pane
+    /// can take a path that the other pane has just vacated.
+    pub fn refresh(&mut self, paths: [Option<(&Path, bool)>; 2]) -> Result<()> {
+        let mut refreshed = [None, None];
+        for (i, wanted) in paths.into_iter().enumerate() {
+            let Some((relative, may_be_unreadable)) = wanted else {
+                continue;
+            };
+            let previous = self.owners[i].as_ref();
+            match self.identify(relative, previous) {
+                Ok(identity) => refreshed[i] = Some(identity),
+                Err(_) if may_be_unreadable && previous.is_none() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.install(refreshed)
+    }
+
     pub fn release(&mut self, pane: Pane) {
         self.owners[pane.index()] = None;
     }
@@ -154,7 +172,11 @@ impl Registry {
         for owner in refreshed.iter_mut().flatten() {
             *owner = self.identify(&owner.relative, Some(owner))?;
         }
-        if let (Some(a), Some(b)) = (&refreshed[0], &refreshed[1])
+        self.install(refreshed)
+    }
+
+    fn install(&mut self, refreshed: [Option<Identity>; 2]) -> Result<()> {
+        if let [Some(a), Some(b)] = &refreshed
             && a.same_file(b)
         {
             bail!("open documents now alias one file; saving paused, both buffers retained");
