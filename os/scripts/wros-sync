@@ -47,6 +47,7 @@ LIVE = 'WrOS'
 HISTORY = 'WrOS-History'
 COPY = 'WrOS-Copy'  # complete copies of projects and of Brain (crates/grimoire-copy)
 PART = '.part-'
+PARKED_NAME = re.compile(r' \(from .*, \d{4}-\d\d-\d\d( \d\d-\d\d)?\)( \d+)?$')
 COPY_PART = re.compile(r'\.part-([0-9]{1,20})-[0-9a-f]{16}')
 MARKER = '.wros-sync.json'
 # WrOS leaves this in an old project that moved to the new format (grimoire-book's convert.rs).
@@ -261,7 +262,8 @@ def in_use(path):
 
 
 def is_parked(name):
-    return ' (from ' in Path(name).stem
+    """Only the names WrOS makes, with a date: `Letter (from Dad).md` is the writer's own."""
+    return any(PARKED_NAME.search(n) for n in (name, Path(name).stem))
 
 
 def safe_relative(path):
@@ -551,11 +553,11 @@ class Service:
             self.book_files.add(folder)
         return owner
 
-    def write_marker(self, folder, project_id, root):
+    def write_marker(self, folder, project_id, root, copies=False):
         """Say whose folder this is, and whether the project has a book file. That and the plain
         copies stay on the laptop, so an import (import.rs) couldn't tell. Once said, it stays."""
         value = {'version': 1, 'project_id': project_id}
-        if folder in self.book_files or (root / COPIES_SIGN).is_file():
+        if copies or folder in self.book_files or (root / COPIES_SIGN).is_file():
             value['book_file'] = True
         self.rclone('rcat', REMOTE + f'{LIVE}/{folder}/{MARKER}', data=json.dumps(value).encode())
 
@@ -567,6 +569,7 @@ class Service:
 
     def enable(self, project):
         root = self.book(project)
+        require(not (root / MOVED).exists(), 'This project moved to the new format. Sync the new one instead.')
         existing = self.identity(root)
         restored = None if existing else self.identity(root, 'restore-sync.json')
         existing = existing or restored
@@ -1088,8 +1091,9 @@ class Service:
                           if action == 'history' and path not in protected}
             if len(protected) > before:
                 record('restored.json', protected)
-            if owner is None or (root / COPIES_SIGN).is_file() and folder not in self.book_files:
-                self.write_marker(folder, project_id, root)
+            # The record of the last sync may be all that knows of the copies, and forgets them now.
+            if owner is None or copies and folder not in self.book_files:
+                self.write_marker(folder, project_id, root, copies)
             stamp = datetime.now().astimezone()
             unnoted = False
             for index, (path, action) in enumerate(work):

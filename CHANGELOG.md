@@ -9,6 +9,7 @@
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted.
 - Empty headings no longer add scene breaks to an export.
 - Cut the end of a long scene and you see the text above it, not an empty page.
+- A file you name like *Letter (from Dad)* now goes to Google Drive and into your project's history too.
 - If the power goes while a scratchpad note becomes a scene, or while a Story Spark is saved, you can do it again.
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.

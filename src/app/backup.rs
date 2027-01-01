@@ -1057,6 +1057,13 @@ impl App {
     /// With no display left, let the queued passes finish without starting periodic work.
     pub(crate) fn finish_sync_after_close(&mut self, deadline: Instant) {
         while !crate::shutdown::told_to_stop() && Instant::now() < deadline {
+            // The sync waits for these, and no desk collects them any more.
+            if self.moving.is_some() {
+                self.tick_book_file(Instant::now());
+            }
+            if self.forgetting.is_some() {
+                self.tick_forget();
+            }
             self.poll_sync(self.sync_enabled());
             let sync = &self.deck.shell.backup.sync;
             if !sync.has_work()

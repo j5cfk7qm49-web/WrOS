@@ -23,7 +23,8 @@ pub const EXCLUDED: &[&str] = &[
     ".grimoire/book/**",
     "exports/**",
     "**/.wros-*/**",
-    "**/* (from *",
+    // Conflict copies have a date. `Letter (from Dad).md` is the writer's.
+    "**/* (from *, [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*)*",
     // An in-book `.git` that `enable` moved out is parked in the trash: a whole repository,
     // never book content.
     ".grimoire/trash/.git-moved-out-*/**",

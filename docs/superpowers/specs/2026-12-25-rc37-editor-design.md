@@ -113,7 +113,7 @@ the project. RC36 prints the line as it stands.
 ## PDFs
 
 The paperback and the manuscript are written as Typst from the same model as the Word file, so both have the same words, order, notes
-and measures. LibreOffice isn't used any more in WrOS. Outside WrOS, where there is no Typst, it still is.
+and measures. LibreOffice is only a fallback where Typst is missing. WrOS ships with Typst.
 
 ## Writing in Brain
 

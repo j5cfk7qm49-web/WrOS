@@ -51,7 +51,8 @@ laptop can miss the last couple of minutes of writing. Forced process terminatio
 can interrupt the final sync.
 
 - **What syncs.** Every ordinary file in the project, except hidden ones (`.grimoire/`
-  with the book file is one), parked copies, and the plain Typst copies WrOS makes in
+  with the book file is one), parked copies (`Scene (from Drive, 2026-12-31 10-00).md`, always
+  with a date, so `Letter (from Dad).md` does sync), and the plain Typst copies WrOS makes in
   the top-level `typst/`. The file `typst/wros.typ`, here, on Drive or in the saved
   sync record, marks that folder as WrOS's. So does `book_file: true` in the project's
   Drive marker. Either one leaves the folder alone on both sides. Without either,
