@@ -26,6 +26,17 @@ class Verdicts(unittest.TestCase):
             self.assertTrue(stop.judge(look, old, new, [], "rename", again=old))
         self.assertFalse(stop.judge(new, old, new, [], "rename", again=old))
 
+    def test_retry_must_reach_the_requested_folder(self):
+        old, trash = state(), state()
+        trash["folders"]["Draft"]["scenes"][0]["trash"] = True
+        home = state()
+        home["folders"]["Documents/Draft"] = home["folders"].pop("Draft")
+        home["open"]["root"] = "home/Documents/Draft"
+        for work, before, after in (("trash", old, trash), ("trash-back", trash, old), ("home", old, home)):
+            with self.subTest(work=work):
+                self.assertTrue(stop.judge(before, before, after, [], work, again=before))
+                self.assertFalse(stop.judge(after, before, after, [], work, again=before))
+
     def test_repeated_export_counts_words(self):
         old = state(export="lamp201 lamp201 out202")
         full = "later921 lamp201 lamp201 out202"
@@ -89,6 +100,9 @@ class Harness(unittest.TestCase):
         path = self.root / "file"
         for sync in ("fsync", "fdatasync"):
             path.write_text("old")
+            env = os.environ.copy()
+            if sync == "fdatasync":
+                env["KEEP_FLUSHED"] = str(self.root)
             code = """
 import ctypes, os, sys
 lib = ctypes.CDLL(None)
@@ -106,13 +120,15 @@ os.write(fd, b"more")
                                   env={**os.environ, "LD_PRELOAD": ""},
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 self.assertEqual(child.stdout.readline(), b"ready\n")
-                with subprocess.Popen([watcher, str(child.pid), log, self.root],
+                with subprocess.Popen([watcher, str(child.pid), log, self.root], env=env,
                                       stdout=subprocess.PIPE) as watch:
                     ready = watch.stdout.readline()
                     child.communicate(b"\n")
                     self.assertEqual(ready, b"ready\n")
                     self.assertEqual(watch.wait(), 0)
                 self.assertEqual(child.returncode, 0)
+            if sync == "fdatasync":
+                self.assertEqual((self.root / str(path.stat().st_ino)).read_bytes(), b"new")
             self.assertEqual(len(stop.calls(log, self.root)[0]), 5)
             self.assertEqual(stop.unflushed(log)[0], [[], [], [str(path)], [str(path)], []])
 
