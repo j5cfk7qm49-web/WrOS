@@ -520,6 +520,9 @@ pub(super) fn draw_cork(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
 
     for (n, &(_, r, c)) in layout.iter().enumerate() {
         let (x, w) = place(c, cols, room);
+        if rows[r] + CARD_H <= first || rows[r] >= first + tall {
+            continue;
+        }
         let card = cards[n];
         let look = Look {
             on: n == sel,

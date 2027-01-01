@@ -178,6 +178,7 @@
   project in the new format with its dated scene copies, and all of Commonplace with its
   books, PDFs and recordings. Bringing back a complete copy does not restore the timeline.
   Only project sync sends the timeline to Drive. Projects in the old format stay out until you move them to the new one.
+  A project outside your Documents folder joins when you open it.
   Turn it on in Settings › Backups and accounts › Backups. WrOS checks for changes every ten
   minutes. When you quit or shut down, it tries for up to three minutes to send your last changes.
   Anything left waits for the next run. On another laptop, *Bring back from Google Drive* gets a

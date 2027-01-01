@@ -549,7 +549,10 @@ impl Run {
         }
         if let Some(others) = others {
             let found = projects_shelf::find_books(&others.documents, 3, 500);
-            let all = found.into_iter().map(|b| b.root).chain(others.known);
+            // One that was copied before can be anywhere, and not opened lately.
+            let before: Vec<PathBuf> = kept.things.keys().cloned().collect();
+            let all = found.into_iter().map(|b| b.root);
+            let all = all.chain(others.known).chain(before);
             let mut seen = open;
             for root in all {
                 let root = fs::canonicalize(&root).unwrap_or(root);
