@@ -145,3 +145,18 @@ fn rubbing_out_back_to_a_quote_leaves_the_bold_before_it() {
         }
     }
 }
+
+/// Words are taken away from the middle of an item to the line below, and only
+/// stars or dashes are left in front. The cursor should be where they were. It
+/// stands two letters further on, and what's typed next lands there.
+#[test]
+fn a_cut_out_of_an_item_of_signs_leaves_the_cursor_there() {
+    for signs in ["* *", "- -", "***"] {
+        let mut e = page(&format!("• {signs} oil\nand wicks, and lamps"));
+        choose(&mut e, (0, 4), (1, 9));
+        e.delete_selection();
+        write(&mut e, "lamps");
+        let words = format!("{signs} lamps, and lamps");
+        assert_eq!(shown(&e), [(Block::Bullet, words)]);
+    }
+}
