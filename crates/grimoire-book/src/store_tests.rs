@@ -1456,6 +1456,54 @@ fn another_project_in_its_place_is_left_alone() {
     assert_eq!(store.take_in(true).unwrap().texts.len(), 1);
 }
 
+/// A copy of the project comes to stand there between two files. It says the
+/// same, so only the folder tells that it's another one.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_that_comes_between_two_files_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let mut far = Book::read(from_file(&to_file(&store.book).unwrap()).unwrap()).unwrap();
+    let mut w = far.working();
+    for scene in &mut w.folders[0].scenes {
+        scene.typst.push_str("\n\nA gull called.\n");
+    }
+    far.take_in(&w, true).unwrap();
+    let Judged::Fits(t) = store.book.judge(&far.bytes().unwrap()).unwrap() else {
+        panic!("asked");
+    };
+    store.book.accept(t).unwrap();
+    store.save().unwrap();
+    let (moved, spare) = (dir.path().join("moved"), dir.path().join("spare"));
+    fs::create_dir(&spare).unwrap();
+    let spare = project(&spare);
+    let before = files(&spare);
+    let mut written = 0;
+    let done = store.write_out(|path, text| {
+        guarded(path, text)?;
+        written += 1;
+        if written == 1 {
+            fs::rename(&root, &moved)?;
+            fs::rename(&spare, &root)?;
+        }
+        Ok(())
+    });
+    assert!(done.is_err());
+    assert_eq!(written, 1);
+    assert!(files(&root) == before);
+    // Back in its place, the rest is written.
+    drop(store);
+    fs::rename(&root, &spare).unwrap();
+    fs::rename(&moved, &root).unwrap();
+    let mut store = Store::open(&root).unwrap();
+    store.write_out(guarded).unwrap();
+    for at in [WREN, "manuscript/01-Part/01-Harbour/02-Tide.md"] {
+        let now = fs::read_to_string(root.join(at)).unwrap();
+        assert!(now.contains("A gull called."), "{at}: {now}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_that_cant_be_read_is_never_written_over() {
