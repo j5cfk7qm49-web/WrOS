@@ -1262,9 +1262,15 @@ impl Player<'_> {
                     } else {
                         (before, after)
                     };
+                    // One that was written in since stays as it is, also when
+                    // it says the same again. The desk only says how many.
+                    let left = self.desk.app.msg.contains("changed since") && {
+                        let mut nodes = self.desk.app.project.nodes.iter();
+                        let path = self.book.paths.get(id);
+                        let now = nodes.find(|n| Some(&n.path) == path);
+                        now.is_some_and(|n| words_of(&n.body) == words_of(from))
+                    };
                     let scene = &mut self.book.leaves.get_mut(id).unwrap().scene;
-                    // One that was written in since stays as it is.
-                    let left = self.desk.app.msg.contains("changed since");
                     if words_of(scene.raw()) == words_of(from) && !left {
                         push(scene, to);
                     }
