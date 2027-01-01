@@ -2,8 +2,8 @@
 //!
 //! Structure on disk is the source of truth — no central index to conflict in git:
 //!
-//!   novel.toml                     project metadata
-//!   Novel-Format.md                how the book is laid out
+//!   project.toml                   project metadata
+//!   Project-Format.md              how the project is laid out
 //!   manuscript/01-Page-One/01-Chapter-One/01-the-archive.md
 //!   characters/wren.md
 //!   places/  front-matter/  notes/  research/  template-sheets/
@@ -15,15 +15,26 @@
 //! Scene metadata lives in YAML frontmatter, which we preserve verbatim so
 //! Obsidian and anything else can read and write it without us mangling it.
 
+use crate::front::{self, eol_of, get as front_get, one_line};
+pub use crate::front::{get as front_scalar, set as set_front, set_list as set_front_list};
+use crate::moving::{self, increment_number, split_number, tree_entries};
+pub use crate::moving::{Moved, Spot, move_item, move_to, order_names, spot_for};
+use crate::novel_toml;
 use crate::project_files::{self, FileKind};
+use crate::submission::{Choice as _, Contact, Manuscript};
 use crate::sync::{self, Fingerprint, SaveOutcome, Stat};
-use anyhow::{Context, Result};
+use crate::{atomic, history, names};
+use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use toml::Value;
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+/// The local Git rule created when WrOS starts a project.
+pub const DEFAULT_GITIGNORE: &str = ".grimoire/\n";
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct ProjectMeta {
     pub title: String,
     pub author: String,
@@ -32,10 +43,11 @@ pub struct ProjectMeta {
     pub export_profile: String,
     /// Stable Outline tag identity for the project's side pane.
     pub outline_tag: Option<String>,
-    #[serde(deserialize_with = "lenient_table")]
     pub mla: MlaDetails,
     pub target_words: usize,
     pub daily_target: usize,
+    /// The day the writer would like to be done by, if there is one.
+    pub finish_by: Option<chrono::NaiveDate>,
     /// What this book calls its largest division: "Part", or "Act", or "Book".
     /// Names new ones, and the app says it back to you everywhere.
     pub part_label: String,
@@ -43,37 +55,30 @@ pub struct ProjectMeta {
     /// rearranged. Missing ones follow in the usual order; the trash is last.
     pub sections: Vec<String>,
     /// The title page's contact block (`[contact]`).
-    #[serde(deserialize_with = "crate::submission::lenient_contact")]
-    pub contact: crate::submission::Contact,
+    pub contact: Contact,
     /// How the submission manuscript looks (`[manuscript]`).
-    #[serde(deserialize_with = "crate::submission::lenient_manuscript")]
-    pub manuscript: crate::submission::Manuscript,
+    pub manuscript: Manuscript,
     /// `[ebook]`: what the EPUB says about itself.
-    #[serde(deserialize_with = "lenient_table")]
     pub ebook: EbookMeta,
     /// `[paperback]`: how the print edition is laid out.
-    #[serde(deserialize_with = "lenient_table")]
     pub paperback: PaperbackMeta,
 }
 
-/// A table that can't be read as its type (a typo, a number where text
-/// belongs) is taken as its defaults — never a reason to lose the rest of
-/// novel.toml, title and all.
-fn lenient_table<'de, D, T>(d: D) -> std::result::Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: serde::de::DeserializeOwned + Default,
-{
-    Ok(toml::Value::deserialize(d)
-        .ok()
-        .and_then(|v| v.try_into().ok())
-        .unwrap_or_default())
+impl<'de> Deserialize<'de> for ProjectMeta {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Value::deserialize(d).map(|v| ProjectMeta::from_value(&v))
+    }
+}
+
+/// A date in the settings, quoted or not. Anything else is no date.
+fn day(v: &Value, key: &str) -> Option<chrono::NaiveDate> {
+    let words = novel_toml::words(v, key)?;
+    chrono::NaiveDate::parse_from_str(&words, "%Y-%m-%d").ok()
 }
 
 /// `[ebook]` in novel.toml. Every field is optional; an EPUB is valid
 /// without any of them.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct EbookMeta {
     /// BCP 47, e.g. `en`, `en-GB`, `fr`. Empty means `en`.
     pub language: String,
@@ -96,6 +101,22 @@ pub struct EbookMeta {
 }
 
 impl EbookMeta {
+    fn from_value(v: &Value) -> EbookMeta {
+        let words = |key| novel_toml::words(v, key).unwrap_or_default();
+        EbookMeta {
+            language: words("language"),
+            publisher: words("publisher"),
+            isbn: words("isbn"),
+            description: words("description"),
+            subjects: novel_toml::items(v, "subjects", ','),
+            series: words("series"),
+            series_number: novel_toml::figure(v, "series_number"),
+            rights: words("rights"),
+            published: words("published"),
+            cover: words("cover"),
+        }
+    }
+
     pub fn language(&self) -> &str {
         let l = self.language.trim();
         if l.is_empty() { "en" } else { l }
@@ -103,8 +124,7 @@ impl EbookMeta {
 }
 
 /// `[paperback]` in novel.toml.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PaperbackMeta {
     /// `5x8`, `5.25x8`, `5.5x8.5` or `6x9` (inches).
     pub trim: String,
@@ -131,6 +151,19 @@ impl Default for PaperbackMeta {
     }
 }
 
+impl PaperbackMeta {
+    fn from_value(v: &Value) -> PaperbackMeta {
+        let usual = PaperbackMeta::default();
+        PaperbackMeta {
+            trim: novel_toml::words(v, "trim").unwrap_or(usual.trim),
+            font: novel_toml::words(v, "font").unwrap_or(usual.font),
+            size: novel_toml::figure(v, "size").unwrap_or(usual.size),
+            ornament: novel_toml::words(v, "ornament").unwrap_or(usual.ornament),
+            drop_cap: novel_toml::yes(v, "drop_cap").unwrap_or(usual.drop_cap),
+        }
+    }
+}
+
 impl Default for ProjectMeta {
     fn default() -> Self {
         Self {
@@ -143,10 +176,11 @@ impl Default for ProjectMeta {
             mla: MlaDetails::default(),
             target_words: 80_000,
             daily_target: 1_000,
+            finish_by: None,
             part_label: "Part".into(),
             sections: Vec::new(),
-            contact: crate::submission::Contact::default(),
-            manuscript: crate::submission::Manuscript::default(),
+            contact: Contact::default(),
+            manuscript: Manuscript::default(),
             ebook: EbookMeta::default(),
             paperback: PaperbackMeta::default(),
         }
@@ -154,22 +188,128 @@ impl Default for ProjectMeta {
 }
 
 impl ProjectMeta {
-    fn from_settings(text: &str) -> std::result::Result<Self, toml::de::Error> {
+    pub(crate) fn from_settings(text: &str) -> std::result::Result<Self, toml::de::Error> {
         let mut settings: toml::Table = toml::from_str(text)?;
         if let Some(tag) = settings.remove("brain_tag")
             && !settings.contains_key("outline_tag")
         {
             settings.insert("outline_tag".into(), tag);
         }
-        toml::Value::Table(settings).try_into()
+        Ok(ProjectMeta::from_value(&Value::Table(settings)))
     }
 
     pub fn uses_mla(&self) -> bool {
         self.export_profile == "mla-9"
     }
 
+    /// A piece in sections with no chapters: an essay or an article.
     pub fn is_essay(&self) -> bool {
         self.template == "essay"
+    }
+
+    /// What a new chapter is called: a book of poems is made of poems.
+    pub fn chapter_word(&self) -> &'static str {
+        match self.template.as_str() {
+            "poetry" => "Poem",
+            _ => "Chapter",
+        }
+    }
+
+    /// What `n` makes in the manuscript.
+    pub fn scene_noun(&self) -> &'static str {
+        match self.template.as_str() {
+            "essay" | "non-fiction" => "section",
+            "poetry" => "page",
+            _ => "scene",
+        }
+    }
+
+    /// Read key by key. A value of the wrong kind (a number where words
+    /// belong, a typo) leaves that one setting as usual; it's never a reason
+    /// to lose the others.
+    fn from_value(v: &Value) -> ProjectMeta {
+        let usual = ProjectMeta::default();
+        let words = |key, usual| novel_toml::words(v, key).unwrap_or(usual);
+        let count = |key, usual| match novel_toml::figure(v, key) {
+            Some(n) if n >= 0.0 => n as usize,
+            _ => usual,
+        };
+        let empty = Value::Table(toml::Table::new());
+        let table = |key| v.get(key).unwrap_or(&empty);
+        ProjectMeta {
+            title: words("title", usual.title),
+            author: words("author", usual.author),
+            draft: words("draft", usual.draft),
+            template: words("template", usual.template),
+            export_profile: words("export_profile", usual.export_profile),
+            outline_tag: novel_toml::words(v, "outline_tag"),
+            mla: MlaDetails::from_value(table("mla")),
+            target_words: count("target_words", usual.target_words),
+            daily_target: count("daily_target", usual.daily_target),
+            finish_by: day(v, "finish_by"),
+            part_label: words("part_label", usual.part_label),
+            sections: novel_toml::items(v, "sections", ','),
+            contact: Contact::from_value(table("contact")),
+            manuscript: Manuscript::from_value(table("manuscript")),
+            ebook: EbookMeta::from_value(table("ebook")),
+            paperback: PaperbackMeta::from_value(table("paperback")),
+        }
+    }
+
+    /// Every setting a box can change, the way the settings file keeps it.
+    pub(crate) fn settings(&self) -> Vec<novel_toml::Setting> {
+        let words = |s: &str| Some(Value::from(s.trim()));
+        let count = |n: usize| Some(Value::from(n as i64));
+        let (c, m) = (&self.contact, &self.manuscript);
+        let (e, p) = (&self.ebook, &self.paperback);
+        vec![
+            ("", "title", words(&self.title)),
+            ("", "author", words(&self.author)),
+            ("", "target_words", count(self.target_words)),
+            ("", "daily_target", count(self.daily_target)),
+            (
+                "",
+                "finish_by",
+                self.finish_by.map(|d| Value::from(d.to_string())),
+            ),
+            ("", "part_label", words(&self.part_label)),
+            ("contact", "legal_name", words(&c.legal_name)),
+            ("contact", "address", Some(novel_toml::list(&c.address))),
+            ("contact", "phone", words(&c.phone)),
+            ("contact", "email", words(&c.email)),
+            ("contact", "agent", Some(novel_toml::list(&c.agent))),
+            ("manuscript", "format", words(m.format.key())),
+            ("manuscript", "paper", words(m.paper.key())),
+            ("manuscript", "spacing", words(m.spacing.key())),
+            (
+                "manuscript",
+                "chapter_heading",
+                words(m.chapter_heading.key()),
+            ),
+            (
+                "manuscript",
+                "first_paragraph",
+                words(m.first_paragraph.key()),
+            ),
+            ("manuscript", "ending", words(m.ending.key())),
+            ("manuscript", "header_keyword", words(&m.header_keyword)),
+            ("manuscript", "spaced_hyphen", words(m.spaced_hyphen.key())),
+            ("ebook", "language", words(&e.language)),
+            ("ebook", "publisher", words(&e.publisher)),
+            ("ebook", "isbn", words(&e.isbn)),
+            ("ebook", "description", words(&e.description)),
+            ("ebook", "subjects", Some(novel_toml::list(&e.subjects))),
+            ("ebook", "series", words(&e.series)),
+            ("ebook", "series_number", e.series_number.map(Value::from)),
+            ("ebook", "rights", words(&e.rights)),
+            ("ebook", "published", words(&e.published)),
+            ("ebook", "cover", words(&e.cover)),
+            ("paperback", "trim", words(&p.trim)),
+            ("paperback", "font", words(&p.font)),
+            ("paperback", "size", Some(Value::from(p.size))),
+            ("paperback", "ornament", words(&p.ornament)),
+            ("paperback", "drop_cap", Some(Value::from(p.drop_cap))),
+        ]
     }
 
     /// "Act" — capitalised, for naming a new one.
@@ -184,8 +324,7 @@ impl ProjectMeta {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
-#[serde(default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct MlaDetails {
     pub name: String,
     pub surname: String,
@@ -195,6 +334,17 @@ pub struct MlaDetails {
 }
 
 impl MlaDetails {
+    fn from_value(v: &Value) -> MlaDetails {
+        let words = |key| novel_toml::words(v, key).unwrap_or_default();
+        MlaDetails {
+            name: words("name"),
+            surname: words("surname"),
+            instructor: words("instructor"),
+            course: words("course"),
+            date: words("date"),
+        }
+    }
+
     pub fn fields(&self) -> [(&'static str, &str); 5] {
         [
             ("Name", &self.name),
@@ -218,7 +368,7 @@ pub enum Kind {
 /// The sections of a book, top to bottom, the way the tree lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Area {
-    /// `Novel-Format.md`: one document, not a folder.
+    /// `Project-Format.md`: one page, not a folder.
     Format,
     Manuscript,
     Characters,
@@ -369,7 +519,9 @@ impl Unavailable {
         } else {
             Unavailable {
                 tag: "offline",
-                why: format!("it can't be read right now — not downloaded, or offline? ({reason})"),
+                why: format!(
+                    "it can't be read right now. Not downloaded yet, or offline? ({reason})"
+                ),
             }
         }
     }
@@ -388,9 +540,22 @@ impl Unavailable {
     pub fn empty() -> Unavailable {
         Unavailable {
             tag: "downloading",
-            why: "it's empty on disk — waiting for it to download".into(),
+            why: "its file is empty just now, as if it hasn't downloaded yet".into(),
         }
     }
+}
+
+/// Is there nothing in this file, or nothing but the zeros that a crash can
+/// leave where the words were?
+fn hollow(bytes: &[u8]) -> bool {
+    bytes.iter().all(|b| *b == 0)
+}
+
+/// How many words a scene's file has. None, when it's no text.
+fn words_in(bytes: &[u8]) -> usize {
+    std::str::from_utf8(bytes).map_or(0, |raw| {
+        crate::notes::count_words(&split_frontmatter(raw).1)
+    })
 }
 
 /// What the disk checks have seen of a scene between one look and the next.
@@ -440,7 +605,7 @@ pub struct Node {
     /// never written — saving it would destroy the bytes that couldn't be read.
     pub read_only: bool,
     /// A version parked beside its scene after a clash — Grimoire's own
-    /// ("… (from bazzite, …).md") or a sync app's conflicted copy. Shown,
+    /// ("… (from laptop, …).md") or a sync app's conflicted copy. Shown,
     /// never compiled or counted.
     pub parked: bool,
     /// Another item in the same folder has this name but for capitals or
@@ -492,20 +657,28 @@ impl Node {
     /// Replace this scene's text with `raw` (a whole file), as if just read.
     fn adopt(&mut self, raw: &str) {
         let (front, body) = split_frontmatter(raw);
-        self.pov = front.as_deref().and_then(|f| front_get(f, "pov"));
-        self.status = front.as_deref().and_then(|f| front_get(f, "status"));
+        self.put_front(front);
+        self.body = body;
+        self.dirty = false;
+    }
+
+    /// Give this scene a whole frontmatter block, and read from it what's
+    /// kept beside it: the title, who tells it, how far along it is, and
+    /// whether it goes in exports.
+    pub fn put_front(&mut self, front: Option<String>) {
+        let get = |key| front.as_deref().and_then(|f| front_get(f, key));
+        self.pov = get("pov");
+        self.status = get("status");
         // A parked copy is there to be read and merged by hand, never
         // compiled into the book beside the scene it came from.
         self.compile = !self.parked
-            && front
-                .as_deref()
-                .and_then(|f| front_get(f, "compile"))
-                .map(|v| !matches!(v.to_lowercase().as_str(), "false" | "no" | "0"))
-                .unwrap_or(true);
+            && get("compile").is_none_or(|v| {
+                // "false # not yet" is still no.
+                let word = v.split_whitespace().next().unwrap_or("").to_lowercase();
+                !matches!(word.as_str(), "false" | "no" | "off" | "0")
+            });
         self.title = display_title(&self.path, front.as_deref());
         self.front = front;
-        self.body = body;
-        self.dirty = false;
     }
 
     /// After writing `text` ourselves: remember it as what the disk holds.
@@ -534,16 +707,19 @@ impl Node {
         self.front.as_deref().and_then(|f| front_get(f, key))
     }
 
-    /// Change one frontmatter value, leaving every other line of the block
-    /// exactly as it was, and keep the fields read from it in step.
     /// Set a list in the frontmatter (`aliases`), Obsidian's way.
     pub fn set_meta_list(&mut self, key: &str, items: &[String]) {
-        self.front = Some(set_front_list(self.front.as_deref(), key, items));
+        self.front = Some(set_front_list(self.front.as_deref(), key, items))
+            .filter(|f| !f.trim().is_empty());
     }
 
+    /// Change one frontmatter value, leaving every other line of the block
+    /// exactly as it was, and keep the fields read from it in step.
     pub fn set_meta(&mut self, key: &str, value: &str) {
-        self.front = Some(set_front(self.front.as_deref(), key, value));
-        let v = (!value.trim().is_empty()).then(|| value.trim().to_string());
+        self.front =
+            Some(set_front(self.front.as_deref(), key, value)).filter(|f| !f.trim().is_empty());
+        let v = one_line(value);
+        let v = (!v.is_empty()).then_some(v);
         match key {
             "pov" => self.pov = v,
             "status" => self.status = v,
@@ -569,6 +745,10 @@ impl Node {
             }
             out.push_str("---");
             out.push_str(eol);
+            out.push_str(eol);
+        } else if front::split(&self.body).0.is_some() {
+            // First words between two rules would be read back as front
+            // matter, off the page and out of the book. Not under a blank line.
             out.push_str(eol);
         }
         out.push_str(&self.body);
@@ -627,10 +807,12 @@ pub struct Project {
     /// `novel.toml` couldn't be read or understood, so the book opened with
     /// the defaults (it is never rewritten from them): why, for the status bar.
     pub meta_unreadable: Option<String>,
+    pub(crate) recovery_identity: crate::recovery::away::Identity,
 }
 
 impl Project {
     pub fn load(root: &Path) -> Result<Project> {
+        let recovery_identity = crate::recovery::away::Identity::read(root);
         // A project.toml (or novel.toml) that can't be read (not downloaded yet) or parsed (a
         // sync caught halfway) opens the book on the defaults rather than not
         // at all. Nothing rewrites it from them: everything that
@@ -673,6 +855,7 @@ impl Project {
             nodes: Vec::new(),
             roots: Vec::new(),
             meta_unreadable,
+            recovery_identity,
         };
 
         // Every section, in order, as a row that folds. The front matter sits
@@ -682,6 +865,9 @@ impl Project {
         // simply disappears, but it counts for nothing and compiles into nothing.
         for area in Area::ordered(&p.meta) {
             let path = area.path(root);
+            if area == Area::Trash && checked_trash(root).is_err() {
+                continue;
+            }
             if area == Area::Format {
                 if path.is_file() {
                     let idx = p.load_file(&path, 0, area, None);
@@ -866,7 +1052,7 @@ impl Project {
                 let idx = self.push(Node {
                     kind: Kind::Container,
                     area,
-                    title: display_title(&path, None),
+                    title: crate::titles::of_folder(&path),
                     path: path.clone(),
                     depth,
                     // A novel tree is small. Start it open; collapsing is a
@@ -916,7 +1102,7 @@ impl Project {
                 let copy = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
-                    .and_then(|stem| sync::copy_of(&stem, &|x| stems.contains(x), hint));
+                    .and_then(|stem| sync::copy_of(dir, &stem, &stems, hint));
                 out.push(self.load_file(&path, depth, area, copy));
             }
         }
@@ -1135,6 +1321,30 @@ impl Project {
     /// elsewhere is ever overwritten, and nothing typed here is ever dropped.
     pub fn save_dirty(&mut self) -> SaveReport {
         let mut report = SaveReport::default();
+        #[cfg(target_os = "linux")]
+        let _saving = match fs::File::open(&self.root) {
+            Ok(file) => {
+                if matches!(file.try_lock_shared(), Err(fs::TryLockError::WouldBlock)) {
+                    report.waiting = self
+                        .nodes
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, n)| n.dirty && n.kind == Kind::Scene && !n.read_only)
+                        .map(|(i, _)| i)
+                        .collect();
+                    return report;
+                }
+                Some(file)
+            }
+            Err(_) => None,
+        };
+        if !is_here(&self.root) {
+            let waits = |n: &Node| n.dirty && n.kind == Kind::Scene && !n.read_only;
+            report.waiting = (0..self.nodes.len())
+                .filter(|&i| waits(&self.nodes[i]))
+                .collect();
+            return report;
+        }
         for i in 0..self.nodes.len() {
             if !(self.nodes[i].dirty && self.nodes[i].kind == Kind::Scene) {
                 continue;
@@ -1228,8 +1438,9 @@ impl Project {
     /// beside it first. A file missing once is given a second look before
     /// it's taken as deleted, a file that can't be read is left as it was
     /// (see [`Unavailable`]), and an empty file where there were words is an
-    /// online-only placeholder, not a scene cut to nothing. Call with the
-    /// editor's text already flushed into the node.
+    /// online-only placeholder, not a scene cut to nothing. Words that another
+    /// program took out go into the scene's history. Call with the editor's
+    /// text already flushed into the node.
     pub fn check_disk(&mut self, i: usize, force: bool) -> Result<DiskChange> {
         if self.nodes[i].kind != Kind::Scene {
             return Ok(DiskChange::Same);
@@ -1250,13 +1461,8 @@ impl Project {
                 return Ok(self.mark_unavailable(i, Unavailable::from_io(&e)));
             }
         };
-        let n = &self.nodes[i];
-        let had_words = n.seen.is_some_and(|s| s.len > 0) || !n.body.trim().is_empty();
-        if bytes.is_empty() && had_words {
-            return Ok(self.mark_unavailable(i, Unavailable::empty()));
-        }
         let fp = Fingerprint::of_bytes(&bytes);
-        if n.seen == Some(fp) {
+        if self.nodes[i].seen == Some(fp) {
             let n = &mut self.nodes[i];
             let back = n.disk.unavailable.take().is_some();
             n.disk.pending = None;
@@ -1266,6 +1472,15 @@ impl Project {
             } else {
                 DiskChange::Same
             });
+        }
+        let n = &self.nodes[i];
+        let had_words = n.seen.is_some_and(|s| s.len > 0) || !n.body.trim().is_empty();
+        if hollow(&bytes) && had_words {
+            let change = self.mark_unavailable(i, Unavailable::empty());
+            if change != DiskChange::Same {
+                self.keep_replaced(i, 0);
+            }
+            return Ok(change);
         }
         // Changed elsewhere. Wait for it to settle unless asked not to.
         if !force && self.nodes[i].disk.pending != Some(stat) {
@@ -1281,6 +1496,7 @@ impl Project {
             self.nodes[i].take_bytes(bytes, Some(stat));
             return Ok(DiskChange::Parked(copy));
         }
+        self.keep_replaced(i, words_in(&bytes));
         self.nodes[i].take_bytes(bytes, Some(stat));
         Ok(if first_read || was_unavailable {
             DiskChange::Available
@@ -1289,15 +1505,77 @@ impl Project {
         })
     }
 
+    /// Another program put something else where scene `i`'s words were, so
+    /// what's here is in no file any more: it goes into the scene's history.
+    /// Always when there are fewer words `now`; now and then ([`history::GAP`])
+    /// while it only grows, as it does when it's written in another editor.
+    fn keep_replaced(&self, i: usize, now: usize) {
+        let n = &self.nodes[i];
+        if n.read_only || n.body.trim().is_empty() {
+            return;
+        }
+        let gap = (now >= n.words()).then_some(history::GAP);
+        let _ = history::snapshot(&self.root, &n.path, &n.file_text(), gap);
+    }
+
+    /// `next` is this book, read again. Where another program took the words
+    /// out of a file and this session hasn't taken that in yet, they are only
+    /// here. An emptied scene keeps them, and what another one said goes into
+    /// its history.
+    pub fn hand_over(&self, next: &mut Project) {
+        let places: HashMap<PathBuf, usize> = (next.nodes.iter().enumerate())
+            .map(|(k, n)| (n.path.clone(), k))
+            .collect();
+        for (i, old) in self.nodes.iter().enumerate() {
+            let Some(k) = places.get(&old.path) else {
+                continue;
+            };
+            let new = &mut next.nodes[*k];
+            if old.dirty || old.kind != Kind::Scene || new.seen == old.seen {
+                continue;
+            }
+            let emptied = old.disk.unavailable == Some(Unavailable::empty());
+            if emptied && new.front.is_none() && hollow(new.body.trim_matches('\n').as_bytes()) {
+                new.put_front(old.front.clone());
+                new.body = old.body.clone();
+                new.seen = old.seen;
+                new.read_only = old.read_only;
+                new.stat = None;
+                new.disk.unavailable = old.disk.unavailable.clone();
+                continue;
+            }
+            let now = if new.read_only { 0 } else { new.words() };
+            // Grimoire's own hand only changes the names in links.
+            let other = but_for_links(&old.body) != but_for_links(&new.body);
+            if old.disk.pending.is_some() || other {
+                self.keep_replaced(i, now);
+            }
+        }
+    }
+
     /// Scene `i`'s file wasn't there just now. iCloud's stub standing in for
     /// it means not downloaded, not deleted; otherwise a first miss is given
     /// the benefit of the doubt (a client replacing the file, a folder
     /// renamed away and back), and only a second, confirmed by a fresh look,
-    /// makes it gone — with any unsaved words parked in the trash.
+    /// makes it gone — with any unsaved words parked in the trash. A book
+    /// that's away altogether has lost nothing: its scenes wait for it.
     fn missing_on_disk(&mut self, i: usize) -> Result<DiskChange> {
         let path = self.nodes[i].path.clone();
         if icloud_stub(&path).exists() {
             return Ok(self.mark_unavailable(i, Unavailable::icloud()));
+        }
+        if !is_here(&self.root) {
+            return Ok(DiskChange::Same);
+        }
+        // Not allowed to look, or a drive that gives no answer: that's a file
+        // that can't be read, not one that was deleted.
+        if let Err(e) = fs::metadata(&path)
+            && !matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            )
+        {
+            return Ok(self.mark_unavailable(i, Unavailable::from_io(&e)));
         }
         let n = &mut self.nodes[i];
         n.disk.missing = n.disk.missing.saturating_add(1);
@@ -1330,28 +1608,12 @@ impl Project {
         DiskChange::Unavailable(why)
     }
 
-    /// Refuse to compile or export a manuscript with scenes that have never
-    /// been readable here: the result would be a book with holes in it and no
-    /// sign of them.
+    /// Check a complete manuscript before compiling it.
     pub fn ensure_whole(&self) -> Result<()> {
-        let missing = self.missing_from_manuscript();
-        if missing.is_empty() {
-            return Ok(());
-        }
-        let shown: Vec<&str> = missing.iter().take(3).map(|s| s.as_str()).collect();
-        let more = if missing.len() > 3 {
-            format!(" and {} more", missing.len() - 3)
-        } else {
-            String::new()
-        };
-        anyhow::bail!(
-            "{}{more} can't be read yet (not downloaded, or offline?) — nothing was written; try again once they've downloaded",
-            shown.join(", ")
-        )
+        crate::export::ensure_available(self, None, &[crate::export::Edition::Manuscript])
     }
 
-    /// Scenes in the manuscript that have never been readable here: a compile
-    /// or export without them would be a book with holes and no warning.
+    /// Manuscript entries that cannot supply complete prose.
     pub fn missing_from_manuscript(&self) -> Vec<String> {
         self.nodes
             .iter()
@@ -1361,6 +1623,7 @@ impl Project {
                     && !n.parked
                     && !self.in_trash(*i)
                     && (n.never_read()
+                        || (n.read_only && n.compile)
                         || (matches!(n.kind, Kind::Category | Kind::Container)
                             && n.disk.unavailable.is_some()))
             })
@@ -1368,11 +1631,40 @@ impl Project {
             .collect()
     }
 
+    /// Has another directory or project taken this one's path?
+    pub fn root_was_replaced(&self) -> bool {
+        self.recovery_identity.is_at(&self.root) == Some(false)
+    }
+
+    /// After its folder was away: is it this project that's there, and not
+    /// another one at the same place? One scene as it was last seen settles it.
+    pub fn is_still_there(&self) -> bool {
+        let same = self.recovery_identity.is_at(&self.root);
+        if same == Some(false) {
+            return false;
+        }
+        let mut written = self
+            .nodes
+            .iter()
+            .filter(|n| n.in_manuscript && n.seen.is_some_and(|seen| seen.len > 0))
+            .peekable();
+        if written.peek().is_none() {
+            return same == Some(true);
+        }
+        written.any(|n| Fingerprint::read(&n.path) == n.seen)
+    }
+
     /// Has something else added or removed files or folders since the tree
     /// was read? Only names are compared — no file is opened.
     pub fn tree_is_stale(&self) -> bool {
+        if !is_here(&self.root) {
+            return false;
+        }
         let mut on_disk = std::collections::BTreeSet::new();
         for area in Area::ordered(&self.meta) {
+            if area == Area::Trash && checked_trash(&self.root).is_err() {
+                continue;
+            }
             let path = area.path(&self.root);
             if area == Area::Format {
                 if path.is_file() {
@@ -1439,7 +1731,7 @@ fn trashed_md_alias(area: Area, path: &Path, root: &Path) -> bool {
 
 /// True if `path` is a symlink resolving to a regular file inside `root`.
 /// Linked folders and unresolvable or out-of-project targets return false.
-fn allowed_symlink_md(path: &Path, root: &Path) -> bool {
+pub(crate) fn allowed_symlink_md(path: &Path, root: &Path) -> bool {
     if path.extension().and_then(|s| s.to_str()) != Some("md") {
         return false;
     }
@@ -1448,13 +1740,6 @@ fn allowed_symlink_md(path: &Path, root: &Path) -> bool {
         return false;
     };
     canon_target.starts_with(&canon_root) && fs::metadata(&canon_target).is_ok_and(|m| m.is_file())
-}
-
-#[cfg(test)]
-fn project_root_of(dir: &Path) -> Option<&Path> {
-    dir.ancestors().find(|a| {
-        a.join("book.toml").is_file() || a.join("manuscript").is_dir() || a.join("notes").is_dir()
-    })
 }
 
 fn list_tree(dir: &Path, root: &Path, out: &mut std::collections::BTreeSet<PathBuf>) {
@@ -1486,7 +1771,7 @@ fn list_tree(dir: &Path, root: &Path, out: &mut std::collections::BTreeSet<PathB
 }
 
 /// "Permission denied" rather than "writing /long/path: Permission denied (os error 13)".
-fn short_reason(e: &anyhow::Error) -> String {
+pub fn short_reason(e: &anyhow::Error) -> String {
     let root = e.root_cause().to_string();
     match root.find(" (os error") {
         Some(i) => root[..i].to_string(),
@@ -1504,25 +1789,13 @@ pub fn write_atomic(path: &Path, text: &str) -> Result<()> {
 /// fences may end in CRLF (a Windows checkout); the block keeps its own line
 /// endings, so writing it back changes nothing.
 pub fn split_frontmatter(raw: &str) -> (Option<String>, String) {
-    let s = raw.strip_prefix("\u{feff}").unwrap_or(raw);
-    let Some(rest) = s
-        .strip_prefix("---\n")
-        .or_else(|| s.strip_prefix("---\r\n"))
-    else {
-        return (None, s.to_string());
+    let (front, body) = front::split(raw);
+    let body = if front.is_some() {
+        trim_blank_lines(body)
+    } else {
+        body
     };
-    // Find the closing fence at the start of a line.
-    let mut offset = 0usize;
-    for line in rest.split_inclusive('\n') {
-        let trimmed = line.trim_end_matches(['\n', '\r']);
-        if trimmed == "---" {
-            let front = rest[..offset].to_string();
-            let body = trim_blank_lines(&rest[offset + line.len()..]).to_string();
-            return (Some(front), body);
-        }
-        offset += line.len();
-    }
-    (None, s.to_string())
+    (front.map(str::to_owned), body.to_owned())
 }
 
 /// `s` without the empty lines at its start, LF or CRLF.
@@ -1538,153 +1811,6 @@ fn trim_blank_lines(mut s: &str) -> &str {
     }
 }
 
-/// The line ending `text` uses, judged by its first line: CRLF or LF.
-fn eol_of(text: &str) -> &'static str {
-    match text.find('\n') {
-        Some(i) if text[..i].ends_with('\r') => "\r\n",
-        _ => "\n",
-    }
-}
-
-/// Pull a scalar value out of a raw frontmatter block. Deliberately naive —
-/// we only read a few known keys and never rewrite the block.
-fn front_get(front: &str, key: &str) -> Option<String> {
-    for line in front.lines() {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        if k.trim() == key {
-            let v = unquote(v.trim());
-            let v = v.trim();
-            if v.is_empty() {
-                return None;
-            }
-            return Some(v.to_string());
-        }
-    }
-    None
-}
-
-/// A YAML scalar as written: one surrounding pair of quotes taken off, and
-/// what [`set_front`] escaped inside double quotes (`\"`, `\\`) put back.
-/// Quotes that belong to the value itself stay.
-fn unquote(v: &str) -> String {
-    let pair = |q: char| v.len() >= 2 && v.starts_with(q) && v.ends_with(q);
-    if pair('"') {
-        let inner = &v[1..v.len() - 1];
-        let mut out = String::with_capacity(inner.len());
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some(e @ ('"' | '\\')) => out.push(e),
-                    Some(other) => {
-                        out.push('\\');
-                        out.push(other);
-                    }
-                    None => out.push('\\'),
-                }
-            } else {
-                out.push(c);
-            }
-        }
-        out
-    } else if pair('\'') {
-        v[1..v.len() - 1].replace("''", "'")
-    } else {
-        v.to_string()
-    }
-}
-
-/// [`front_get`] for the rest of the crate.
-pub(crate) fn front_scalar(front: &str, key: &str) -> Option<String> {
-    front_get(front, key)
-}
-
-/// Set `key: value` in a frontmatter block. The first line for that key is
-/// replaced; if there isn't one, it goes at the end. Nothing else changes — not
-/// the order, the comments, or keys Grimoire has never heard of.
-pub fn set_front(front: Option<&str>, key: &str, value: &str) -> String {
-    let value = value.trim();
-    let needs_quotes = value.contains(':')
-        || value.contains('#')
-        || value.starts_with([
-            '"', '\'', '[', '{', '-', '&', '*', '!', '|', '>', '%', '@', '`',
-        ]);
-    let line = if value.is_empty() {
-        format!("{key}:")
-    } else if needs_quotes {
-        format!(
-            "{key}: \"{}\"",
-            value.replace('\\', "\\\\").replace('"', "\\\"")
-        )
-    } else {
-        format!("{key}: {value}")
-    };
-    let eol = eol_of(front.unwrap_or(""));
-    let mut out = String::new();
-    let mut done = false;
-    for l in front.unwrap_or("").lines() {
-        let is_key =
-            !l.starts_with([' ', '\t']) && l.split_once(':').is_some_and(|(k, _)| k.trim() == key);
-        if is_key && !done {
-            out.push_str(&line);
-            done = true;
-        } else {
-            out.push_str(l);
-        }
-        out.push_str(eol);
-    }
-    if !done {
-        out.push_str(&line);
-        out.push_str(eol);
-    }
-    out
-}
-
-/// Set `key` to a list, written the way Obsidian writes one (`- item` under
-/// the key), replacing the key and any list that was under it. An empty list
-/// takes the key out.
-pub fn set_front_list(front: Option<&str>, key: &str, items: &[String]) -> String {
-    let eol = eol_of(front.unwrap_or(""));
-    let mut out = String::new();
-    let mut skipping = false;
-    let mut placed = false;
-    let block = || -> String {
-        if items.is_empty() {
-            return String::new();
-        }
-        let mut b = format!("{key}:{eol}");
-        for i in items {
-            b.push_str(&format!("  - {}{eol}", i.replace(['\r', '\n'], " ")));
-        }
-        b
-    };
-    for l in front.unwrap_or("").lines() {
-        let indented = l.starts_with([' ', '\t']) || l.trim_start().starts_with("- ");
-        if skipping && indented {
-            continue;
-        }
-        skipping = false;
-        let is_key =
-            !l.starts_with([' ', '\t']) && l.split_once(':').is_some_and(|(k, _)| k.trim() == key);
-        if is_key {
-            skipping = true;
-            if !placed {
-                out.push_str(&block());
-                placed = true;
-            }
-            continue;
-        }
-        out.push_str(l);
-        out.push_str(eol);
-    }
-    if !placed {
-        out.push_str(&block());
-    }
-    out
-}
-
 /// `01-the-archive.md` -> `The Archive`, unless frontmatter names it.
 pub fn display_title(path: &Path, front: Option<&str>) -> String {
     if let Some(f) = front
@@ -1692,36 +1818,23 @@ pub fn display_title(path: &Path, front: Option<&str>) -> String {
     {
         return t;
     }
-    let stem = path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_default();
+    crate::titles::of_file(path)
+}
 
-    let stripped = stem
-        .char_indices()
-        .find(|(_, c)| !c.is_ascii_digit() && *c != '-' && *c != '_' && *c != ' ')
-        .map(|(i, _)| &stem[i..])
-        .unwrap_or(&stem);
-
-    let words: Vec<String> = stripped
-        .split(['-', '_', ' '])
-        .filter(|w| !w.is_empty())
-        .map(|w| {
-            let mut c = w.chars();
-            match c.next() {
-                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect();
-    rejoin_numbers(&words)
+/// `word` with its first letter as a capital.
+pub(crate) fn capital(word: &str) -> String {
+    let mut c = word.chars();
+    match c.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
 }
 
 /// A dash is a word separator on disk, so "Chapter Twenty-Seven" comes back as
 /// three words. Only one pairing is ever meant as a hyphen — a tens word
 /// followed by a units word — so put that one back and leave everything else
 /// alone. "The Archive" stays two words; "Chapter Twenty-Seven" stays hyphenated.
-fn rejoin_numbers(words: &[String]) -> String {
+pub(crate) fn rejoin_numbers(words: &[String]) -> String {
     const TENS: [&str; 8] = [
         "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
     ];
@@ -1765,11 +1878,25 @@ pub fn trash_dir(root: &Path) -> PathBuf {
     root.join(".grimoire/trash")
 }
 
+/// A Trash that WrOS can inspect or change without following a linked folder.
+pub fn checked_trash(root: &Path) -> Result<PathBuf> {
+    let trash = trash_dir(root);
+    reject_linked_ancestors(root, &trash, "trash")?;
+    Ok(trash)
+}
+
+/// What a book may call its largest division. A new one says the first
+/// unless its writer picks another.
+pub const PART_WORDS: [&str; 3] = ["Part", "Act", "Book"];
+
 /// What goes in a new book's manuscript. A part with no title isn't a
 /// folder: its chapters sit straight in `manuscript/`, a book with no parts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shape {
     pub parts: Vec<ShapePart>,
+    /// What the book calls its largest division, one of [`PART_WORDS`] as a
+    /// rule. It names the parts added later too.
+    pub part_label: String,
     /// The book's goal and a day's, written into novel.toml.
     pub target_words: usize,
     pub daily_target: usize,
@@ -1802,14 +1929,22 @@ pub struct ShapeScene {
 pub enum Template {
     Novel,
     ShortStory,
+    Poetry,
+    Memoir,
+    NonFiction,
+    Article,
     Essay,
     Blank,
 }
 
 impl Template {
-    pub const ALL: [Template; 4] = [
+    pub const ALL: [Template; 8] = [
         Template::Novel,
         Template::ShortStory,
+        Template::Poetry,
+        Template::Memoir,
+        Template::NonFiction,
+        Template::Article,
         Template::Essay,
         Template::Blank,
     ];
@@ -1818,31 +1953,71 @@ impl Template {
         match self {
             Template::Novel => "Novel",
             Template::ShortStory => "Short story",
+            Template::Poetry => "Poetry",
+            Template::Memoir => "Memoir",
+            Template::NonFiction => "Non-fiction",
+            Template::Article => "Article",
             Template::Essay => "Essay",
             Template::Blank => "Blank",
         }
     }
 
-    /// What it starts with, in a line.
+    /// What it's for and what it starts with, in two short lines at most.
     pub fn about(self) -> &'static str {
         match self {
-            Template::Novel => {
-                "three parts of nine chapters, three scenes in each, aiming for 80,000 words"
+            Template::Novel => "Three parts of nine chapters, with three scenes in each.",
+            Template::ShortStory => "A beginning, a middle and an end, three scenes in each.",
+            Template::Poetry => "Three parts of ten poems. Each poem starts a page of its own.",
+            Template::Memoir => "Your life, or a piece of it, in three parts of eight chapters.",
+            Template::NonFiction => {
+                "An introduction, three parts of three chapters, and an afterword."
             }
-            Template::ShortStory => {
-                "three chapters (a beginning, a middle and an end), three scenes in each, aiming for 5,000 words"
-            }
-            Template::Essay => "Introduction, Body and Conclusion. Aim for 3,000 words.",
-            Template::Blank => "an empty manuscript: build the rest your way",
+            Template::Article => "One piece in three sections: an opening, a body and an ending.",
+            Template::Essay => "A paper for a class, in MLA 9: introduction, body, conclusion.",
+            Template::Blank => "An empty manuscript. Build the rest your way.",
+        }
+    }
+
+    /// What the manuscript starts with. A chapter with no title is no
+    /// folder: its scenes sit straight in the manuscript, the way an essay's
+    /// sections do.
+    pub fn shape(self) -> Shape {
+        match self {
+            Template::Novel => Shape::novel(),
+            Template::ShortStory => Shape::short_story(),
+            Template::Poetry => Shape::poetry(),
+            Template::Memoir => Shape::memoir(),
+            Template::NonFiction => Shape::non_fiction(),
+            Template::Article => Shape::in_sections(&ARTICLE, 1_500),
+            Template::Essay => Shape::in_sections(&ESSAY, 3_000),
+            Template::Blank => Shape::blank(),
         }
     }
 
     pub fn scaffold(self, root: &Path, title: Option<&str>) -> Result<()> {
+        self.scaffold_split(root, title, PART_WORDS[0])
+    }
+
+    /// Start a project of this shape at `root`, its largest divisions called
+    /// `word`.
+    pub fn scaffold_split(self, root: &Path, title: Option<&str>, word: &str) -> Result<()> {
+        let shape = self.shape().calling_parts(word);
         match self {
-            Template::Novel => scaffold_with(root, title, &Shape::novel()),
-            Template::ShortStory => scaffold_with(root, title, &Shape::short_story()),
-            Template::Essay => scaffold_essay(root, title),
-            Template::Blank => scaffold_with(root, title, &Shape::blank()),
+            Template::Novel | Template::ShortStory | Template::Blank => {
+                scaffold_with(root, title, &shape)
+            }
+            Template::Poetry => scaffold_kind(
+                root,
+                title,
+                &shape,
+                "poetry",
+                // A poem is headed by its own name, not by a number.
+                "\n[manuscript]\nchapter_heading = \"title\"\nfirst_paragraph = \"flush\"\n",
+            ),
+            Template::Memoir => scaffold_kind(root, title, &shape, "memoir", ""),
+            Template::NonFiction => scaffold_kind(root, title, &shape, "non-fiction", ""),
+            Template::Article => scaffold_sections(root, title, &shape, false),
+            Template::Essay => scaffold_sections(root, title, &shape, true),
         }
     }
 
@@ -1851,6 +2026,10 @@ impl Template {
         match s.trim_start_matches('-').to_lowercase().as_str() {
             "novel" => Some(Template::Novel),
             "short-story" | "short" | "story" => Some(Template::ShortStory),
+            "poetry" | "poems" => Some(Template::Poetry),
+            "memoir" => Some(Template::Memoir),
+            "non-fiction" | "nonfiction" => Some(Template::NonFiction),
+            "article" => Some(Template::Article),
             "essay" => Some(Template::Essay),
             "blank" | "empty" => Some(Template::Blank),
             _ => None,
@@ -1858,10 +2037,17 @@ impl Template {
     }
 }
 
+const ARTICLE: [&str; 3] = ["Opening", "Body", "Ending"];
+const ESSAY: [&str; 3] = ["Introduction", "Body", "Conclusion"];
+
 fn empty_scenes(n: usize, target: Option<usize>) -> Vec<ShapeScene> {
+    empty_pieces("Scene", n, target)
+}
+
+fn empty_pieces(word: &str, n: usize, target: Option<usize>) -> Vec<ShapeScene> {
     (1..=n)
         .map(|s| ShapeScene {
-            title: crate::manuscript::numbered("Scene", s),
+            title: crate::manuscript::numbered(word, s),
             status: "outline",
             target,
             body: String::new(),
@@ -1883,7 +2069,94 @@ impl Shape {
                     })
                     .collect(),
             }],
+            part_label: PART_WORDS[0].into(),
             target_words: 5_000,
+            daily_target: 500,
+        }
+    }
+
+    /// Parts of `chapters` chapters each, called `word` and numbered straight
+    /// through the book, with the same `inside` every one of them.
+    fn in_parts(word: &str, chapters: usize, inside: &[ShapeScene]) -> Vec<ShapePart> {
+        let mut n = 0;
+        (1..=PARTS)
+            .map(|part| ShapePart {
+                title: Some(crate::manuscript::numbered(PART_WORDS[0], part)),
+                chapters: (1..=chapters)
+                    .map(|_| {
+                        n += 1;
+                        ShapeChapter {
+                            title: crate::manuscript::numbered(word, n),
+                            scenes: inside.to_vec(),
+                        }
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// A book of poems: each is a chapter of its own, so each starts a page
+    /// and is headed by its name.
+    pub fn poetry() -> Shape {
+        Shape {
+            parts: Shape::in_parts("Poem", 10, &empty_pieces("Page", 1, None)),
+            part_label: PART_WORDS[0].into(),
+            target_words: 6_000,
+            daily_target: 200,
+        }
+    }
+
+    pub fn memoir() -> Shape {
+        Shape {
+            parts: Shape::in_parts("Chapter", 8, &empty_scenes(3, Some(1_000))),
+            part_label: PART_WORDS[0].into(),
+            target_words: 70_000,
+            daily_target: 1_000,
+        }
+    }
+
+    /// An introduction and an afterword, which aren't numbered, around three
+    /// parts.
+    pub fn non_fiction() -> Shape {
+        let sections = empty_pieces("Section", 3, Some(1_800));
+        let alone = |title: &str| ShapePart {
+            title: None,
+            chapters: vec![ShapeChapter {
+                title: title.into(),
+                scenes: sections.clone(),
+            }],
+        };
+        let mut parts = Shape::in_parts("Chapter", 3, &sections);
+        parts.insert(0, alone("Introduction"));
+        parts.push(alone("Afterword"));
+        Shape {
+            parts,
+            part_label: PART_WORDS[0].into(),
+            target_words: 60_000,
+            daily_target: 1_000,
+        }
+    }
+
+    /// A short piece in named sections, with no chapters around them.
+    fn in_sections(names: &[&str], target_words: usize) -> Shape {
+        Shape {
+            parts: vec![ShapePart {
+                title: None,
+                chapters: vec![ShapeChapter {
+                    title: String::new(),
+                    scenes: names
+                        .iter()
+                        .map(|name| ShapeScene {
+                            title: (*name).into(),
+                            status: "outline",
+                            target: None,
+                            body: String::new(),
+                        })
+                        .collect(),
+                }],
+            }],
+            part_label: PART_WORDS[0].into(),
+            target_words,
             daily_target: 500,
         }
     }
@@ -1892,9 +2165,21 @@ impl Shape {
     pub fn blank() -> Shape {
         Shape {
             parts: Vec::new(),
+            part_label: PART_WORDS[0].into(),
             target_words: 80_000,
             daily_target: 1_000,
         }
+    }
+
+    /// This shape in a book that calls its largest division `word`.
+    pub fn calling_parts(mut self, word: &str) -> Shape {
+        let mut n = 0;
+        for title in self.parts.iter_mut().filter_map(|p| p.title.as_mut()) {
+            n += 1;
+            *title = crate::manuscript::numbered(word, n);
+        }
+        self.part_label = word.into();
+        self
     }
 
     /// The three-part shape every new book starts with: every chapter named
@@ -1902,11 +2187,12 @@ impl Shape {
     pub fn novel() -> Shape {
         let mut chapter = 0usize;
         Shape {
+            part_label: PART_WORDS[0].into(),
             target_words: 80_000,
             daily_target: 1_000,
             parts: (1..=PARTS)
                 .map(|part| ShapePart {
-                    title: Some(crate::manuscript::numbered("Part", part)),
+                    title: Some(crate::manuscript::numbered(PART_WORDS[0], part)),
                     chapters: (1..=CHAPTERS_PER_PART)
                         .map(|_| {
                             // Chapters are numbered straight through the book,
@@ -1924,7 +2210,7 @@ impl Shape {
     }
 }
 
-/// Create a new book: every section, the three-part shape with every chapter
+/// Create a new book: every section, the three-act shape with every chapter
 /// named and three empty scenes in each, starter front matter for each
 /// edition, and the template sheets.
 pub fn scaffold(root: &Path) -> Result<()> {
@@ -1938,7 +2224,10 @@ fn scaffold_title(root: &Path, title: Option<&str>) -> String {
         .unwrap_or_else(|| "Untitled".into())
 }
 
-fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
+/// An essay or an article: its sections straight in the manuscript, room for
+/// notes, research and sources, and none of a book's front matter. The two
+/// differ in how they're set: only an essay starts as an `mla` paper.
+fn scaffold_sections(root: &Path, title: Option<&str>, shape: &Shape, mla: bool) -> Result<()> {
     crate::projects_shelf::check_project_destination(root)?;
     let manuscript = Area::Manuscript.path(root);
     let settings = project_files::new_path(root, FileKind::Settings);
@@ -1963,22 +2252,33 @@ fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
     write_new(
         &settings,
         &format!(
-            "{title}author = \"\"\ndraft = \"1\"\ntemplate = \"essay\"\nexport_profile = \"mla-9\"\n\
-             target_words = 3000\ndaily_target = 500\n"
+            "{title}author = \"\"\ndraft = \"1\"\ntemplate = \"essay\"\n{}\
+             target_words = {}\ndaily_target = {}\n",
+            if mla {
+                "export_profile = \"mla-9\"\n"
+            } else {
+                ""
+            },
+            shape.target_words,
+            shape.daily_target
         ),
     )?;
     write_new(&sources, "[]\n")?;
     write_new(
         &guide,
-        "# Essay\n\nWrite in the three sections under Manuscript. Rename, reorder or add sections as needed.\n\
-         Keep claims and quotes in Notes or Research. Project sources are saved in sources.json.\n",
+        &format!(
+            "# {}\n\nWrite in the three sections under Manuscript. Rename, reorder or add sections as needed.\n\
+             Keep claims and quotes in Notes or Research. Project sources are saved in sources.json.\n",
+            if mla { "Essay" } else { "Article" }
+        ),
     )?;
-    write_new(&root.join(".gitignore"), ".grimoire/\n")?;
+    write_new(&root.join(".gitignore"), DEFAULT_GITIGNORE)?;
     crate::sessions::assign_id(root, false)?;
 
     fs::create_dir(&manuscript).with_context(|| format!("creating {}", manuscript.display()))?;
-    for title in ["Introduction", "Body", "Conclusion"] {
-        create(&manuscript, title, false)?;
+    let chapters = shape.parts.iter().flat_map(|part| &part.chapters);
+    for section in chapters.flat_map(|chapter| &chapter.scenes) {
+        create(&manuscript, &section.title, false)?;
     }
     Ok(())
 }
@@ -1987,6 +2287,18 @@ fn scaffold_essay(root: &Path, title: Option<&str>) -> Result<()> {
 /// after its folder). An empty shape gets only a manuscript folder; other
 /// shapes get the sections and starter pages.
 pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<()> {
+    scaffold_kind(root, title, shape, "", "")
+}
+
+/// [`scaffold_with`], saying in the settings what `kind` of project it is
+/// (nothing for a story) and ending them with `more`.
+fn scaffold_kind(
+    root: &Path,
+    title: Option<&str>,
+    shape: &Shape,
+    kind: &str,
+    more: &str,
+) -> Result<()> {
     crate::projects_shelf::check_project_destination(root)?;
     if root.join("manuscript").is_dir() {
         anyhow::bail!("{} already contains a manuscript/", root.display());
@@ -1999,19 +2311,26 @@ pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<
     }
 
     let title = scaffold_title(root, title);
-    let quoted = |t: &str| t.replace('"', "'");
     // A TOML string, escaped as TOML wants (a `\` in a title would otherwise
     // leave a project.toml that can't be read).
-    let toml_title = toml::Value::String(title.clone()).to_string();
+    let quoted = |words: &str| toml::Value::String(words.to_string()).to_string();
 
     fs::create_dir_all(root).with_context(|| format!("creating {}", root.display()))?;
     write_new(
         &project_files::new_path(root, FileKind::Settings),
         &format!(
-            "title = {}\nauthor = \"\"\ndraft = \"1\"\ntarget_words = {}\ndaily_target = {}\n\n\
+            "title = {}\nauthor = \"\"\ndraft = \"1\"\n{}target_words = {}\ndaily_target = {}\n\n\
              # What this project calls its largest division: Part, Act, Book…\n\
-             part_label = \"Part\"\n",
-            toml_title, shape.target_words, shape.daily_target
+             part_label = {}\n{more}",
+            quoted(&title),
+            if kind.is_empty() {
+                String::new()
+            } else {
+                format!("template = {}\n", quoted(kind))
+            },
+            shape.target_words,
+            shape.daily_target,
+            quoted(&shape.part_label)
         ),
     )?;
 
@@ -2031,7 +2350,10 @@ pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<
         let part_dir = match &part.title {
             Some(t) => {
                 place += 1;
-                folder(&manuscript, place, t, "")
+                let dir = folder(&manuscript, place, t, "");
+                fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+                crate::titles::put_folder_title(&dir, Some(t))?;
+                dir
             }
             None => manuscript.clone(),
         };
@@ -2045,6 +2367,7 @@ pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<
             let ch_dir = folder(&part_dir, n, &chapter.title, "");
             fs::create_dir_all(&ch_dir)
                 .with_context(|| format!("creating {}", ch_dir.display()))?;
+            crate::titles::put_folder_title(&ch_dir, Some(&chapter.title))?;
             for (i, scene) in chapter.scenes.iter().enumerate() {
                 let path = folder(&ch_dir, i + 1, &scene.title, ".md");
                 let target = scene
@@ -2055,8 +2378,8 @@ pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<
                 write_new(
                     &path,
                     &format!(
-                        "---\ntitle: \"{}\"\npov:\nstatus: {}\nsynopsis:\n{target}---\n\n{body}{}",
-                        quoted(&scene.title),
+                        "---\ntitle: {}\npov:\nstatus: {}\nsynopsis:\n{target}---\n\n{body}{}",
+                        front::quoted(&scene.title),
                         scene.status,
                         if body.is_empty() { "" } else { "\n" }
                     ),
@@ -2066,7 +2389,7 @@ pub fn scaffold_with(root: &Path, title: Option<&str>, shape: &Shape) -> Result<
     }
 
     add_sections(root, true)?;
-    write_new(&root.join(".gitignore"), ".grimoire/\n")?;
+    write_new(&root.join(".gitignore"), DEFAULT_GITIGNORE)?;
     Ok(())
 }
 
@@ -2077,6 +2400,9 @@ fn add_sections(root: &Path, fresh: bool) -> Result<Vec<String>> {
     let mut added = Vec::new();
     for area in Area::ALL {
         let path = area.path(root);
+        if area == Area::Trash && checked_trash(root).is_err() {
+            continue;
+        }
         if area == Area::Format {
             if !path.exists() {
                 write_new(&path, starter::NOVEL_FORMAT)?;
@@ -2149,7 +2475,8 @@ fn add_sections(root: &Path, fresh: bool) -> Result<Vec<String>> {
 fn has_folder(dir: &Path, name: &str) -> bool {
     fs::read_dir(dir).is_ok_and(|rd| {
         rd.flatten()
-            .any(|e| e.path().is_dir() && display_title(&e.path(), None).eq_ignore_ascii_case(name))
+            .map(|e| e.path())
+            .any(|p| p.is_dir() && crate::titles::of_folder(&p).eq_ignore_ascii_case(name))
     })
 }
 
@@ -2161,6 +2488,9 @@ fn has_folder(dir: &Path, name: &str) -> bool {
 /// Returns what it did, for the status line; empty when the book was already
 /// in shape.
 pub fn upgrade(root: &Path) -> Result<Vec<String>> {
+    if !is_here(root) {
+        bail!(AWAY);
+    }
     if !root.join("manuscript").is_dir() {
         return Ok(Vec::new());
     }
@@ -2177,11 +2507,8 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
 
     // Out of the notebook, into sections.
     let notes = Area::Notes.path(root);
-    for dir in tree_entries_in(&notes, Some(root))
-        .into_iter()
-        .filter(|p| p.is_dir())
-    {
-        let area = match display_title(&dir, None).to_lowercase().as_str() {
+    for dir in tree_entries(&notes).into_iter().filter(|p| p.is_dir()) {
+        let area = match crate::titles::of_folder(&dir).to_lowercase().as_str() {
             "characters" => Area::Characters,
             "places" => Area::Places,
             "research" => Area::Research,
@@ -2195,14 +2522,14 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
                 fs::remove_dir(&target)
                     .with_context(|| format!("replacing {}", target.display()))?;
             }
-            fs::rename(&dir, &target).with_context(|| format!("moving {}", dir.display()))?;
+            move_up(&dir, &target).with_context(|| format!("moving {}", dir.display()))?;
             renames.push((dir.clone(), target));
         } else {
             // Merge what doesn't collide; anything that would is left where it is.
-            for item in tree_entries_in(&dir, Some(root)) {
+            for item in tree_entries(&dir) {
                 let to = target.join(item.file_name().unwrap_or_default());
                 if !to.exists() {
-                    fs::rename(&item, &to).with_context(|| format!("moving {}", item.display()))?;
+                    move_up(&item, &to).with_context(|| format!("moving {}", item.display()))?;
                     renames.push((item, to));
                 }
             }
@@ -2231,8 +2558,28 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
     }
     if !renames.is_empty() {
         rewrite_links(root, &renames);
+        if let Ok(mut pins) = crate::pins::Store::load(root) {
+            let _ = pins.update(|state| Ok(state.follow(root, &renames)));
+        }
     }
     Ok(done)
+}
+
+/// Move one thing out of the notebook, and all that's kept for it. Nothing is
+/// at `to`.
+fn move_up(from: &Path, to: &Path) -> Result<()> {
+    let renames = [(from.to_path_buf(), to.to_path_buf())];
+    crate::recovery::while_moving(&renames, || {
+        crate::review_notes::MoveGuard::moving(&renames, || {
+            match atomic::publish_new(from, to) {
+                // Some drives can't do that with a folder.
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => fs::rename(from, to)?,
+                done => done?,
+            }
+            Ok(())
+        })
+    })
+    .map(|guard| _ = crate::review_notes::MoveGuard::warning(guard))
 }
 
 /// For a book with no `part_label` whose manuscript is divided into pages
@@ -2240,38 +2587,27 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
 /// so new ones match. `Some(what it did)`, for the status line.
 fn keep_page_label(root: &Path) -> Result<Option<String>> {
     let toml_path = project_files::path(root, FileKind::Settings);
-    // A novel.toml that can't be read (an online-only file not downloaded
-    // yet) is not an empty one: writing "part_label" into it would replace
-    // the book's title and targets with a single line.
-    let text = match fs::read_to_string(&toml_path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    // One that can't be read (an online-only file not downloaded yet) or has a mistake in it is
+    // left alone, not taken for an empty one: writing "part_label" into that would replace the
+    // project's title and targets with a single line.
+    let table = match fs::read_to_string(&toml_path) {
+        Ok(text) => match toml::from_str::<toml::Table>(&text) {
+            Ok(table) => table,
+            Err(_) => return Ok(None),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
         Err(_) => return Ok(None),
-    };
-    // A novel.toml that doesn't parse is left alone rather than appended to on
-    // every launch.
-    let Ok(table) = toml::from_str::<toml::Table>(&text) else {
-        return Ok(None);
     };
     if table.contains_key("part_label") {
         return Ok(None);
     }
-    let pages = tree_entries_in(&Area::Manuscript.path(root), Some(root))
+    let in_pages = tree_entries(&Area::Manuscript.path(root))
         .into_iter()
-        .filter(|p| p.is_dir() && is_page_folder(p))
-        .count();
-    if pages == 0 {
+        .any(|p| p.is_dir() && is_page_folder(&p));
+    if !in_pages {
         return Ok(None);
     }
-    let mut text = text;
-    if !text.is_empty() && !text.ends_with('\n') {
-        text.push('\n');
-    }
-    text.push_str(
-        "\n# What this project calls its largest division: Part, Act, Book…\n\
-         part_label = \"Page\"\n",
-    );
-    write_atomic(&toml_path, &text)?;
+    crate::submission::save_part_label(root, "Page")?;
     Ok(Some(
         "this project counts in pages, as its folders do".into(),
     ))
@@ -2357,7 +2693,8 @@ fn write_new(path: &Path, body: &str) -> Result<()> {
     if path.exists() {
         return Ok(());
     }
-    write_atomic(path, body)
+    // One that came just now stays too.
+    sync::save_guarded(path, body, None).map(|_| ())
 }
 
 /// Make a new scene (`.md`) or folder at the end of `dir`, numbered after
@@ -2375,8 +2712,13 @@ pub fn create_with(
     folder: bool,
     before: &dyn Fn(&Path) -> Result<()>,
 ) -> Result<PathBuf> {
-    let name = name.trim();
-    let name = if name.is_empty() { "Untitled" } else { name };
+    let name = one_line(name);
+    let name = if name.is_empty() { "Untitled" } else { &name };
+    // The folder can be missing from a project that's there. A missing project
+    // isn't made again around it.
+    if !dir.exists() && book_root(dir).is_none() {
+        bail!(AWAY);
+    }
     fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     let prefix = format!("{:02}-", next_number(dir)?);
     let ext = if folder { "" } else { ".md" };
@@ -2396,83 +2738,37 @@ pub fn create_with(
             before(&path)?;
         }
         fs::create_dir(&path).with_context(|| format!("creating {}", path.display()))?;
+        if crate::titles::is_manuscript_folder(&path)
+            && let Err(error) = crate::titles::put_folder_title(&path, Some(name))
+        {
+            let _ = fs::remove_dir(&path);
+            return Err(error);
+        }
         return Ok(path);
     }
+    let taken = || anyhow::anyhow!("{} already exists", path.display());
     if path.exists() {
-        anyhow::bail!("{} already exists", path.display());
+        return Err(taken());
     }
     before(&path)?;
     // The title is kept exactly as typed; only the filename is tidied.
-    let title = name.replace('"', "'");
-    write_atomic(
-        &path,
-        &format!("---\ntitle: \"{title}\"\npov:\nstatus: draft\nsynopsis:\n---\n\n"),
-    )?;
-    Ok(path)
+    let title = front::quoted(name);
+    let text = format!("---\ntitle: {title}\npov:\nstatus: draft\nsynopsis:\n---\n\n");
+    match sync::save_guarded(&path, &text, None)? {
+        SaveOutcome::Written => Ok(path),
+        SaveOutcome::Conflict { .. } => Err(taken()),
+    }
 }
 
-/// Rename a scene or folder where it stands, keeping its leading number so
-/// nothing else in the folder shifts. A scene's frontmatter `title:` is
-/// rewritten to match, because that is the name the tree shows.
+pub use crate::rename::{Renamed, rename_back, rename_with_dictionary};
+
+/// Rename a scene or folder where it stands.
 pub fn rename(path: &Path, name: &str) -> Result<PathBuf> {
-    let name = name.trim();
-    if name.is_empty() {
-        anyhow::bail!("it needs a name");
-    }
-    let parent = path.parent().context("that has no folder to sit in")?;
-    let prefix = leading_number(path)
-        .map(|n| format!("{n:02}-"))
-        .unwrap_or_default();
-    let folder = path.is_dir();
-    let ext = if folder { "" } else { ".md" };
-    let file = crate::names::fit(parent, &prefix, &crate::names::stem(name), ext);
-    let target = parent.join(&file);
-    let mut renamed: Vec<(PathBuf, PathBuf)> = Vec::new();
-    if target != path {
-        // Capitals or accents apart from a neighbour is still a collision on
-        // a Mac, on Windows and in Box; only this item's own name may change
-        // case.
-        if let Some(other) = crate::names::clash(parent, &file, Some(path)) {
-            anyhow::bail!("{}", clash_message(&file, &other));
-        }
-        if target.exists() && !crate::names::same_file(&target, path) {
-            anyhow::bail!("{} already exists", target.display());
-        }
-        let copies = if folder {
-            Vec::new()
-        } else {
-            sync::copies_of(path)
-        };
-        crate::review_notes::tracked_rename(path, &target)
-            .with_context(|| format!("renaming {}", path.display()))?;
-        renamed.push((path.to_path_buf(), target.clone()));
-        // Its conflict copies follow it under the new name.
-        let new_stem = target
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        for (copy, c) in copies {
-            let to = parent.join(format!("{new_stem}{}.md", c.suffix));
-            if !to.exists() && fs::rename(&copy, &to).is_ok() {
-                renamed.push((copy, to));
-            }
-        }
-    }
-    // A file that isn't UTF-8 keeps its bytes: renamed, never rewritten.
-    if !folder
-        && let Ok(raw) = fs::read_to_string(&target)
-        && let Some(updated) = retitle(&raw, name)
-    {
-        write_atomic(&target, &updated)?;
-    }
-    // `[[links]]` to it follow, as they do for a move; renaming it back
-    // brings them back.
-    if !renamed.is_empty()
-        && let Some(root) = book_root(parent)
-    {
-        rewrite_links(&root, &renamed);
-    }
-    Ok(target)
+    rename_with_links(path, name).map(|(path, _)| path)
+}
+
+pub fn rename_with_links(path: &Path, name: &str) -> Result<(PathBuf, Vec<PathBuf>)> {
+    rename_with_dictionary(path, name, &|_| false).map(|done| (done.to, done.pending))
 }
 
 /// The book `dir` is in: the nearest folder above it (or it) with a
@@ -2489,68 +2785,117 @@ pub(crate) fn book_root(dir: &Path) -> Option<PathBuf> {
 
 /// Why a name can't be used: `file` would be the same file as `other` to a
 /// client that ignores capitals and accents.
-fn clash_message(file: &str, other: &Path) -> String {
+pub(crate) fn clash_message(file: &str, other: &Path) -> String {
     let theirs = other.file_name().unwrap_or_default().to_string_lossy();
     format!(
-        "“{file}” would clash with “{theirs}” — Dropbox, Box, Macs and Windows treat names \
+        "“{file}” would clash with “{theirs}”: Dropbox, Box, Macs and Windows treat names \
          that differ only in capitals or accents as one file"
     )
 }
 
-/// Swap the `title:` line inside a frontmatter block. `None` when there is no
-/// block or no title in it — then the filename is already the name.
-fn retitle(raw: &str, name: &str) -> Option<String> {
-    let (front, body) = split_frontmatter(raw);
-    let front = front?;
-    let eol = eol_of(raw.strip_prefix('\u{feff}').unwrap_or(raw));
-    let mut done = false;
-    let mut out = String::new();
-    for line in front.lines() {
-        if !done
-            && line
-                .split_once(':')
-                .is_some_and(|(k, _)| k.trim() == "title")
-        {
-            out.push_str(&format!("title: \"{}\"{eol}", name.replace('"', "'")));
-            done = true;
-        } else {
-            out.push_str(line);
-            out.push_str(eol);
-        }
+/// Why nothing is written while [`is_here`] says no.
+pub const AWAY: &str = "the project's folder isn't there just now";
+
+/// Is the book there? It isn't when its drive was pulled out, when a network
+/// drive dropped, or when its folder was moved while it was open. What's left
+/// then is nothing, or the empty folder the drive was attached to. None of its
+/// scenes were deleted, and nothing may be made where they were: it would be
+/// hidden as soon as the drive is back, and the words in it with it.
+pub fn is_here(root: &Path) -> bool {
+    fs::read_dir(root).is_ok_and(|mut entries| {
+        entries.any(|e| e.is_ok_and(|e| !e.file_name().as_encoded_bytes().starts_with(b".")))
+    })
+}
+
+/// The folder for one of WrOS's own files in the project, made if it's needed. Nothing is made for a
+/// project whose folder has gone: an empty skeleton would stand where it was.
+pub(crate) fn room_for(root: &Path, file: &Path) -> Result<()> {
+    if !is_here(root) && !root.join(".grimoire").is_dir() {
+        bail!(AWAY);
     }
-    done.then(|| format!("---{eol}{out}---{eol}{eol}{body}"))
+    let dir = file.parent().context("the file has no folder")?;
+    fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))
+}
+
+/// A folder of Grimoire's own in the book, made if it's needed:
+/// `.grimoire/<name>`, or `.grimoire` itself for "". Never made for a book
+/// that isn't there.
+pub(crate) fn own_dir(root: &Path, name: &str) -> Result<PathBuf> {
+    if !is_here(root) {
+        bail!(AWAY);
+    }
+    let dir = if name == "trash" {
+        checked_trash(root)?
+    } else {
+        root.join(".grimoire").join(name)
+    };
+    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    Ok(dir)
 }
 
 /// Move something out of the tree rather than destroying it. `.grimoire/` is
 /// gitignored, so the trash never reaches a commit — and with no undo in the
 /// editor yet, a delete key must not be the last word. Returns where it went.
 pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
-    let dir = root.join(".grimoire/trash");
-    fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    trash_checked(root, path, path, || Ok(()))
+}
+
+/// Use the held source for the move and the original path for notes and Restore.
+pub fn trash_pinned(root: &Path, path: &Path, source: &Path) -> Result<PathBuf> {
+    trash_checked(root, path, source, || Ok(()))
+}
+
+fn trash_checked(
+    root: &Path,
+    path: &Path,
+    source: &Path,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<PathBuf> {
+    let dir = own_dir(root, "trash")?;
     let name = path
         .file_name()
         .context("there is nothing there to delete")?
-        .to_string_lossy()
-        .to_string();
+        .to_string_lossy();
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
     // Every chapter's first scene has the same file name, so two deletes in
     // one second would share a name — and a rename onto a file replaces it.
-    let mut target = dir.join(format!("{stamp}-{name}"));
-    let mut n = 2;
-    while target.symlink_metadata().is_ok() {
-        target = dir.join(format!("{stamp}-{n}-{name}"));
-        n += 1;
-    }
+    // The first name that's free: its revision notes have to know it before anything moves.
+    let mut n = 1;
+    let target = loop {
+        let before = match n {
+            1 => format!("{stamp}-"),
+            n if n >= 10 => format!("{stamp}-#{n}-"),
+            n => format!("{stamp}-{n}-"),
+        };
+        let free = names::squeezed(&before, &name, |name| {
+            let target = dir.join(name);
+            match target.symlink_metadata() {
+                Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+                Err(e) if e.kind() == std::io::ErrorKind::InvalidFilename => Err(e),
+                Err(_) => Ok(target),
+            }
+        });
+        match free {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            free => {
+                break free.with_context(|| format!("moving {} to the trash", path.display()))?;
+            }
+        }
+    };
     // Words another window is setting aside for it right now have to go along.
     let _turn = crate::recovery::take_turn(root)?;
     let waiting = crate::recovery::set_aside_folders(root)?;
-    let guard = crate::review_notes::MoveGuard::prepare(&[(path.into(), target.clone())])
-        .with_context(|| format!("moving {} to the trash", path.display()))?;
-    fs::rename(path, &target).with_context(|| format!("moving {} to the trash", path.display()))?;
-    crate::recovery::follow_from(root, &[(path.into(), target.clone())], &waiting);
+    let renames = [(path.into(), target.clone())];
+    let guard = crate::review_notes::MoveGuard::moving(&renames, || {
+        check()?;
+        // Never over something that took the name meanwhile.
+        Ok(atomic::publish_new(source, &target)?)
+    })
+    .with_context(|| format!("moving {} to the trash", path.display()))?;
+    crate::recovery::follow_from(root, &renames, &waiting);
     // Where it came from, so Restore can put it back there. A hidden file,
     // so the Trash section never shows it.
     note_trash_origin(root, &target, path);
@@ -2567,6 +2912,28 @@ pub fn trash(root: &Path, path: &Path) -> Result<PathBuf> {
 #[derive(Debug)]
 pub struct TrashedTo {
     pub target: PathBuf,
+}
+
+/// A late revision-note failure changes the message, but the path did move.
+pub fn trash_with_note(root: &Path, path: &Path) -> Result<(PathBuf, Option<String>)> {
+    trash_checked_with_note(root, path, || Ok(()))
+}
+
+fn trash_checked_with_note(
+    root: &Path,
+    path: &Path,
+    check: impl FnOnce() -> Result<()>,
+) -> Result<(PathBuf, Option<String>)> {
+    match trash_checked(root, path, path, check) {
+        Ok(to) => Ok((to, None)),
+        Err(e) => match e.downcast_ref::<TrashedTo>() {
+            Some(moved) => Ok((
+                moved.target.clone(),
+                Some("Reconnect the revision notes.".into()),
+            )),
+            None => Err(e),
+        },
+    }
 }
 
 impl std::fmt::Display for TrashedTo {
@@ -2640,6 +3007,97 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
     note_origin(root, went, from, &|file| fs::remove_file(file));
 }
 
+/// Keep the home of a trashed item with its folder when the outline moves.
+pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Option<String> {
+    let trash = trash_dir(root);
+    let folders: Vec<_> = renames
+        .iter()
+        .filter(|(from, to)| {
+            !from.starts_with(&trash)
+                && !to.starts_with(&trash)
+                && to.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        })
+        .collect();
+    if folders.is_empty() || !trash.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return None;
+    }
+    let warning = "Couldn't update the original folders in the Trash.";
+    let lock = TrashLock::take(&trash);
+    let origins = read_origins(&trash);
+    if !lock.may_rewrite() || !origins.whole || !origins.complete {
+        return Some(warning.into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut changed = std::collections::HashMap::new();
+    let mut changes = String::new();
+    for (name, was) in origins
+        .text
+        .lines()
+        .rev()
+        .filter_map(|line| line.split_once('\t'))
+    {
+        if !seen.insert(name) || !is_safe_rel_path(Path::new(was)) {
+            continue;
+        }
+        let was = root.join(was);
+        if let Some(now) = folders.iter().find_map(|(from, to)| {
+            let rest = was.strip_prefix(from).ok()?;
+            (!rest.as_os_str().is_empty()).then(|| to.join(rest))
+        }) && let Ok(now) = now.strip_prefix(root)
+        {
+            use std::fmt::Write;
+            let _ = writeln!(changes, "{name}\t{}", now.display());
+            changed.insert(name, format!("{name}\t{}", now.display()));
+        }
+    }
+    if changes.is_empty() {
+        return None;
+    }
+    if queue_origins(&trash, origins.last, &changes).is_ok() {
+        #[cfg(test)]
+        if let Some(other) = BEFORE_SETTLED.take() {
+            other(&trash);
+        }
+        let settled = read_origins(&trash);
+        // What something else added meanwhile goes into the record as it is. If it changed the
+        // record itself, the lines that wait are enough.
+        let added = (settled.text)
+            .strip_prefix(&origins.text)
+            .and_then(|rest| rest.split_once(&changes));
+        if let Some((before, after)) = added.filter(|_| settled.whole && settled.complete) {
+            // Keep the last entry in its original slot, including across undo.
+            let mut kept = std::collections::HashSet::new();
+            let mut lines: Vec<_> = origins
+                .text
+                .lines()
+                .rev()
+                .filter_map(|line| {
+                    if let Some((name, _)) = line.split_once('\t')
+                        && let Some(update) = changed.get(name)
+                    {
+                        return kept.insert(name).then_some(update.as_str());
+                    }
+                    Some(line)
+                })
+                .collect();
+            lines.reverse();
+            let text = format!("{}\n{before}{after}", lines.join("\n"));
+            write_origins(&trash, &text, &settled.waiting, &|file| {
+                fs::remove_file(file)
+            });
+        }
+        None
+    } else {
+        Some(warning.into())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Something else deletes a scene while the record is brought up to date.
+    static BEFORE_SETTLED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 /// `clear` removes a line that has joined the record; tests use it to be a power cut.
 fn note_origin(
     root: &Path,
@@ -2647,8 +3105,6 @@ fn note_origin(
     from: &Path,
     clear: &dyn Fn(&Path) -> std::io::Result<()>,
 ) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
     let (Ok(rel), Some(went)) = (from.strip_prefix(root), went.file_name()) else {
         return;
     };
@@ -2663,7 +3119,18 @@ fn note_origin(
     // It waits in a file of its own first, behind any others, and counts from then on. The last line
     // about a name is the one that holds. If the power goes while they join the record, those still
     // waiting are read again after it, and this one is still the last.
-    let last = read_origins(&trash).last;
+    let _ = queue_origins(&trash, read_origins(&trash).last, &line);
+    // If something else has the lock, the writer goes on. The next change that has it takes the
+    // line into the record.
+    let origins = read_origins(&trash);
+    if lock.may_rewrite() && origins.whole && origins.complete {
+        write_origins(&trash, &origins.text, &origins.waiting, clear);
+    }
+}
+
+fn queue_origins(trash: &Path, last: u128, lines: &str) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -2673,13 +3140,7 @@ fn note_origin(
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
-    let _ = crate::atomic::write_text(&own, &line);
-    // If something else has the lock, the writer goes on. The next change that has it takes the
-    // line into the record.
-    let origins = read_origins(&trash);
-    if lock.may_rewrite() && origins.whole && origins.complete {
-        write_origins(&trash, &origins.text, &origins.waiting, clear);
-    }
+    crate::atomic::write_text(&own, lines)
 }
 
 #[derive(Default)]
@@ -2808,7 +3269,7 @@ fn is_safe_rel_path(path: &Path) -> bool {
     has_part
 }
 
-fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
+pub(crate) fn reject_linked_ancestors(root: &Path, dir: &Path, label: &str) -> Result<()> {
     check_ancestors(root, dir, label, false)
 }
 
@@ -2891,10 +3352,33 @@ pub fn restore(root: &Path, trashed: &Path) -> Result<PathBuf> {
     restore_with_note(root, trashed).map(|(to, _)| to)
 }
 
+fn notebook_section(rel: &Path) -> Option<Area> {
+    Area::ALL
+        .into_iter()
+        .filter(|area| area.is_notebook())
+        .find(|area| rel.starts_with(area.path(Path::new(""))))
+}
+
 /// [`restore`], plus a word for the writer when it couldn't go exactly where
 /// it was: a scene taken out of a deleted chapter whose folder is gone goes to
 /// the top of the manuscript (or notes) instead, and the note says so.
 pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option<String>)> {
+    restore_with_moves(root, trashed).map(|done| (done.path, done.note))
+}
+
+/// Restore with the complete batch, if neighbours had to move to make room.
+pub struct Restored {
+    pub path: PathBuf,
+    pub moves: Vec<(PathBuf, PathBuf)>,
+    pub note: Option<String>,
+}
+
+pub fn restore_with_moves(root: &Path, trashed: &Path) -> Result<Restored> {
+    // The Trash can be all that's left of a project, and then it's there.
+    let in_trash = trashed.starts_with(trash_dir(root)) && trashed.symlink_metadata().is_ok();
+    if !in_trash && !is_here(root) {
+        bail!(AWAY);
+    }
     let top = trashed.parent() == Some(trash_dir(root).as_path());
     let name = trashed
         .file_name()
@@ -2906,28 +3390,24 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     // same second.
     // Only things at the top of the Trash wear a stamp; what's inside a
     // deleted folder keeps its own name.
-    let digits = |h: &str| !h.is_empty() && h.chars().all(|c| c.is_ascii_digit());
-    let after_stamp = match name.split_once('-') {
-        Some((h, t)) if top && h.len() >= 9 && digits(h) => t,
-        _ => name.as_str(),
+    let original_name = if top {
+        crate::titles::without_stamp(&name)
+    } else {
+        name.as_str()
     };
-    let original_name = match after_stamp.split_once('-') {
-        Some((h, t)) if top && h.len() == 1 && digits(h) => t,
-        _ => after_stamp,
-    }
-    .to_string();
     if let Some(source_parent) = trashed.parent() {
         reject_linked_ancestors(root, source_parent, "trash")?;
     }
     // From here to the end: a restore from backup can put the same item back meanwhile, and its
     // record must not go with this one's. Two at once could also choose the same free name.
+    let turn = outline_lock(root)?;
     let lock = TrashLock::take(&trash_dir(root));
     anyhow::ensure!(
         lock.may_rewrite(),
         "something else is using the Trash · try again in a moment"
     );
     let mut wanted = trashed_from_checked(root, trashed)?
-        .unwrap_or_else(|| root.join("manuscript").join(&original_name));
+        .unwrap_or_else(|| root.join("manuscript").join(original_name));
     let wanted_parent = wanted.parent().context("nowhere to put it back")?;
     check_ancestors(root, wanted_parent, "restore", !top)?;
     let mut note = None;
@@ -2937,11 +3417,17 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         let section = wanted
             .strip_prefix(root)
             .ok()
-            .and_then(|r| r.components().next())
-            .map(|c| c.as_os_str().to_string_lossy().to_string())
-            .filter(|s| root.join(s).is_dir() && !s.starts_with('.'))
-            .unwrap_or_else(|| "manuscript".into());
-        wanted = root.join(&section).join(&original_name);
+            .and_then(|rel| {
+                if let Some(area) = notebook_section(rel) {
+                    return Some(area.path(root));
+                }
+                let name = rel.components().next()?.as_os_str();
+                let dir = root.join(name);
+                (dir.is_dir() && !name.as_encoded_bytes().starts_with(b".")).then_some(dir)
+            })
+            .unwrap_or_else(|| Area::Manuscript.path(root));
+        wanted = section.join(original_name);
+        let section = section.file_name().unwrap_or_default().to_string_lossy();
         note = Some(format!(
             "its old folder is gone, so it's at the top of {section} now"
         ));
@@ -2954,7 +3440,11 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
     fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
     let mut target = wanted.clone();
     let mut n = 2;
-    while target.symlink_metadata().is_ok() {
+    let taken = |target: &Path| {
+        let name = target.file_name().unwrap_or_default().to_string_lossy();
+        target.symlink_metadata().is_ok() || crate::names::clash(&dir, &name, None).is_some()
+    };
+    while taken(&target) {
         let stem = wanted
             .file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -2974,28 +3464,50 @@ pub fn restore_with_note(root: &Path, trashed: &Path) -> Result<(PathBuf, Option
         .filter(|l| l.split_once('\t').is_some_and(|(went, _)| went == name))
         .map(str::to_string)
         .collect();
-    crate::review_notes::tracked_rename(trashed, &target)
-        .with_context(|| format!("moving {} out of the trash", trashed.display()))?;
+    let renames = match crate::moving::restore_number(&dir, trashed, &wanted, &target)? {
+        Some(renames) => renames,
+        None => vec![(trashed.to_path_buf(), target)],
+    };
+    let target = renames[0].1.clone();
+    let warning = if renames.len() == 1 {
+        crate::review_notes::tracked_rename(trashed, &target)
+    } else {
+        apply_moves_checked(root, &renames, &turn)
+    }
+    .with_context(|| format!("moving {} out of the trash", trashed.display()))?;
+    rewrite_links(root, &renames[1..]);
+    if let Some(warning) = warning {
+        note = Some(note.map_or_else(|| warning.clone(), |note| format!("{note}. {warning}")));
+    }
     // The record belongs to what was deleted; a scene out of a deleted
     // chapter leaves the chapter's record for the rest of it.
-    if !top {
-        return Ok((target, note));
+    if top {
+        // A record left behind is for a name that is gone, and does no harm.
+        let trash = trash_dir(root);
+        let Origins {
+            text,
+            waiting,
+            whole,
+            complete,
+            ..
+        } = read_origins(&trash);
+        if lock.may_rewrite() && whole && complete && !text.is_empty() {
+            write_origins(&trash, &without_lines(&text, ours), &waiting, &|file| {
+                fs::remove_file(file)
+            });
+        }
     }
-    // A record left behind is for a name that is gone, and does no harm.
-    let trash = trash_dir(root);
-    let Origins {
-        text,
-        waiting,
-        whole,
-        complete,
-        ..
-    } = read_origins(&trash);
-    if lock.may_rewrite() && whole && complete && !text.is_empty() {
-        write_origins(&trash, &without_lines(&text, ours), &waiting, &|file| {
-            fs::remove_file(file)
-        });
-    }
-    Ok((target, note))
+    drop(lock);
+    let origins = follow_trash_origins(root, &renames[1..]);
+    let note = match (note, origins) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
+    };
+    Ok(Restored {
+        path: target,
+        moves: renames,
+        note,
+    })
 }
 
 /// `text` without `gone`, each of which goes once.
@@ -3087,6 +3599,53 @@ fn own_identity(path: &Path) -> Option<[i64; 4]> {
     }
 }
 
+/// Put a scene or note that isn't in the project any more back into it, as a
+/// new file that says `text`: in its old folder, or the nearest one above it
+/// that's still there (remaking the section for a note if needed). It keeps
+/// its old name, numbered if that name has been
+/// taken since. Never over a file. `rel` is where it was, from the project's
+/// folder. Returns where it went.
+pub fn bring_back(root: &Path, rel: &Path, text: &str) -> Result<PathBuf> {
+    if !is_here(root) {
+        bail!(AWAY);
+    }
+    anyhow::ensure!(is_safe_rel_path(rel), "it wasn't inside the project");
+    // Never through a link: the folder it leads to isn't the project's.
+    let dir = rel
+        .ancestors()
+        .skip(1)
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| root.join(d))
+        .find(|d| d.is_dir() && reject_linked_ancestors(root, d, "restore").is_ok())
+        .unwrap_or_else(|| notebook_section(rel).unwrap_or(Area::Manuscript).path(root));
+    reject_linked_ancestors(root, &dir, "restore")?;
+    fs::create_dir_all(&dir).with_context(|| format!("making {} again", dir.display()))?;
+    let stem = rel
+        .file_stem()
+        .context("it has no name to go by")?
+        .to_string_lossy();
+    for n in 1..1000 {
+        let file = match n {
+            1 => format!("{stem}.md"),
+            n => {
+                let tail = format!("-{n}.md");
+                let short = crate::names::cut(&stem, 255 - tail.len());
+                crate::names::fit(&dir, "", &short, &tail)
+            }
+        };
+        let path = dir.join(&file);
+        if path.symlink_metadata().is_ok() || crate::names::clash(&dir, &file, None).is_some() {
+            continue;
+        }
+        // Somebody else's file may turn up under the name at this very
+        // moment; then it's the next name's turn.
+        if matches!(sync::save_guarded(&path, text, None)?, SaveOutcome::Written) {
+            return Ok(path);
+        }
+    }
+    bail!("there are too many files called {stem} already")
+}
+
 /// Remove something for good. Only ever reached for what is already in the
 /// trash — everywhere else, deleting moves things there instead.
 pub fn destroy(path: &Path) -> Result<()> {
@@ -3098,88 +3657,12 @@ pub fn destroy(path: &Path) -> Result<()> {
     .with_context(|| format!("deleting {}", path.display()))
 }
 
-/// What a move did on disk: every rename in order (old path → new path), where
-/// the moved item ended up, and how many files had links rewritten.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Moved {
-    pub renames: Vec<(PathBuf, PathBuf)>,
-    pub target: PathBuf,
-    pub links: usize,
-}
-
-/// What the tree orders in a folder: subfolders and `.md` files, nothing
-/// hidden — and no conflict copies, which aren't places in the book but
-/// versions of one, and travel with their original (see [`with_copies`]).
-#[cfg(test)]
-fn tree_entries(dir: &Path) -> Vec<PathBuf> {
-    tree_entries_in(dir, project_root_of(dir))
-}
-
-fn tree_entries_in(dir: &Path, root: Option<&Path>) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = fs::read_dir(dir)
-        .map(|rd| {
-            rd.flatten()
-                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
-                .filter(|e| {
-                    e.file_type().is_ok_and(|ft| {
-                        ft.is_dir()
-                            || (ft.is_file()
-                                && e.path().extension().and_then(|s| s.to_str()) == Some("md"))
-                            || (ft.is_symlink()
-                                && root.is_some_and(|r| allowed_symlink_md(&e.path(), r)))
-                    })
-                })
-                .map(|e| e.path())
-                .collect()
-        })
-        .unwrap_or_default();
-    let stems: std::collections::HashSet<String> = v
-        .iter()
-        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("md"))
-        .filter_map(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-        .collect();
-    let hint = sync::provider_of(dir);
-    v.retain(|p| {
-        fs::symlink_metadata(p).is_ok_and(|m| m.is_dir())
-            || p.file_stem().is_none_or(|s| {
-                sync::copy_of(&s.to_string_lossy(), &|x| stems.contains(x), hint).is_none()
-            })
-    });
-    v.sort_by(|a, b| {
-        let name = |p: &PathBuf| {
-            p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string()
-        };
-        order_names(&name(a), &name(b))
-    });
-    v
-}
-
-/// The order of things in a folder, everywhere the book decides it: by the
-/// leading number as a number (so `100-` comes after `99-`, not after `10-`),
-/// then by name. Anything without a number comes after the numbered ones.
-pub fn order_names(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let number = |s: &str| -> Option<u128> {
-        let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
-        s[..end].parse().ok()
-    };
-    match (number(a), number(b)) {
-        (Some(x), Some(y)) => x.cmp(&y).then_with(|| a.cmp(b)),
-        (Some(_), None) => Ordering::Less,
-        (None, Some(_)) => Ordering::Greater,
-        (None, None) => a.cmp(b),
-    }
-}
-
 /// A scene that moves or is renamed takes its conflict copies with it,
 /// renamed to follow ("01-Scene-One (Ada's conflicted copy).md" becomes
 /// "02-Scene-One (Ada's conflicted copy).md"), so a copy is never left
 /// behind under a number that now belongs to something else.
-fn with_copies(renames: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
-    let mut out = renames.to_vec();
+pub(crate) fn with_copies(renames: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (from, to) in renames {
         if !from.is_file() {
             continue;
@@ -3187,277 +3670,26 @@ fn with_copies(renames: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
         let (Some(dir), Some(stem)) = (to.parent(), to.file_stem()) else {
             continue;
         };
-        let stem = stem.to_string_lossy().to_string();
+        let stem = stem.to_string_lossy();
         for (copy, c) in sync::copies_of(from) {
-            let dest = dir.join(format!("{stem}{}.md", c.suffix));
-            // Never onto something already there: a copy left where it was
-            // is still a copy, but a rename onto a file replaces it.
-            let taken = dest.exists() && !out.iter().any(|(f, _)| *f == dest);
-            if taken || out.iter().any(|(f, _)| *f == copy) {
-                continue;
+            if !renames.iter().chain(&copies).any(|(f, _)| *f == copy) {
+                let to = dir.join(c.name_beside(&copy, &stem));
+                copies.push((copy, to));
             }
-            out.push((copy, dest));
         }
     }
+    // Never onto something that's there and stays: a copy left where it was is
+    // still a copy, but a rename onto a file replaces it. Looked at once all of
+    // them are known, as two scenes that swap places swap their copies too.
+    let stays = |at: &Path, copies: &[(PathBuf, PathBuf)]| {
+        at.exists() && !renames.iter().chain(copies).any(|(f, _)| f == at)
+    };
+    while let Some(i) = copies.iter().position(|(_, to)| stays(to, &copies)) {
+        copies.remove(i);
+    }
+    let mut out = renames.to_vec();
+    out.append(&mut copies);
     out
-}
-
-/// `07-Low-Tide.md` → (7, 2, "Low-Tide.md").
-fn split_number(path: &Path) -> Option<(usize, usize, String)> {
-    let name = path.file_name()?.to_string_lossy().to_string();
-    let digits: String = name.chars().take_while(|c| c.is_ascii_digit()).collect();
-    if digits.is_empty() {
-        return None;
-    }
-    let rest = name[digits.len()..]
-        .trim_start_matches(['-', '_', ' '])
-        .to_string();
-    Some((digits.parse().ok()?, digits.len(), rest))
-}
-
-fn numbered_name(n: usize, width: usize, rest: &str) -> String {
-    format!("{n:0width$}-{rest}")
-}
-
-/// Move a scene or folder one place up or down. Within its folder it swaps
-/// numbers with its neighbour; at the top or bottom it crosses into the
-/// neighbouring chapter (or act, for a chapter) — onto the end going up, the
-/// start going down. Only files whose number has to change are renamed, and
-/// `[[links]]` to anything renamed are rewritten across the book.
-pub fn move_item(root: &Path, path: &Path, up: bool) -> Result<Moved> {
-    let parent = path.parent().context("that has no folder")?.to_path_buf();
-    let top: Vec<PathBuf> = Area::ALL.iter().map(|a| a.path(root)).collect();
-    if top.contains(&path.to_path_buf()) || path.starts_with(root.join(".grimoire")) {
-        anyhow::bail!("that can't be moved");
-    }
-    // Order lives in the leading number. A folder where something has none
-    // (a note made in another app, say) is numbered first, in the order it
-    // shows, so the move has numbers to swap.
-    let mut numbering: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let entries = tree_entries_in(&parent, Some(root));
-    let at = entries
-        .iter()
-        .position(|p| p == path)
-        .context("it isn't in its folder any more")?;
-    let beside = if up {
-        at.checked_sub(1)
-    } else {
-        (at + 1 < entries.len()).then_some(at + 1)
-    };
-    if beside.is_some_and(|b| split_number(path).is_none() || split_number(&entries[b]).is_none()) {
-        let width = entries.len().to_string().len().max(2);
-        for (i, p) in entries.iter().enumerate() {
-            let name = p
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string();
-            let rest = split_number(p).map_or(name, |(_, _, r)| r);
-            let to = parent.join(numbered_name(i + 1, width, &rest));
-            if to != *p {
-                numbering.push((p.clone(), to));
-            }
-        }
-        numbering = with_copies(&numbering);
-        rename_all(&numbering)?;
-    }
-    let path = &numbering
-        .iter()
-        .find(|(f, _)| f == path)
-        .map_or(path.to_path_buf(), |(_, t)| t.clone());
-    let siblings = tree_entries_in(&parent, Some(root));
-    let Some(pos) = siblings.iter().position(|p| p == path) else {
-        // Numbering can leave an alias pointing at a name that's gone, so it
-        // drops out of the listing. Put the names back rather than leave
-        // renames nobody can undo.
-        if !numbering.is_empty() {
-            let back: Vec<(PathBuf, PathBuf)> = numbering
-                .iter()
-                .rev()
-                .map(|(from, to)| (to.clone(), from.clone()))
-                .collect();
-            rename_all(&back)
-                .context("it isn't in its folder any more, and numbering couldn't be put back")?;
-        }
-        anyhow::bail!("it isn't in its folder any more");
-    };
-    // Links follow the numbering only once the move can go on, so a failed
-    // move leaves every link as it was.
-    if !numbering.is_empty() {
-        rewrite_links(root, &numbering);
-    }
-    let neighbour = if up {
-        pos.checked_sub(1)
-    } else {
-        (pos + 1 < siblings.len()).then_some(pos + 1)
-    };
-
-    let mut renames: Vec<(PathBuf, PathBuf)> = Vec::new();
-    let target;
-    if let Some(n) = neighbour.map(|i| siblings[i].clone()) {
-        // Swap numbers with the neighbour.
-        let (a_num, a_w, a_rest) = split_number(path)
-            .context("only numbered items can be moved — give it a number first")?;
-        let (b_num, b_w, b_rest) = split_number(&n)
-            .context("its neighbour has no number, so there's nothing to swap with")?;
-        let (a_num, b_num) = if a_num == b_num {
-            // Same number (it happens): order by name, so just nudge. The
-            // mover takes `b_num`; going up it keeps the number and the one
-            // above steps down a place, going down it steps down itself.
-            if up {
-                (a_num + 1, a_num)
-            } else {
-                (a_num, a_num + 1)
-            }
-        } else {
-            (a_num, b_num)
-        };
-        let a_to = parent.join(numbered_name(b_num, a_w.max(b_w), &a_rest));
-        let b_to = parent.join(numbered_name(a_num, a_w.max(b_w), &b_rest));
-        renames.push((path.to_path_buf(), a_to.clone()));
-        renames.push((n, b_to));
-        target = a_to;
-    } else {
-        // Cross into the neighbouring folder at the parent's level.
-        if top.contains(&parent) || parent == root {
-            anyhow::bail!(if up {
-                "it's already first"
-            } else {
-                "it's already last"
-            });
-        }
-        let grand = parent.parent().context("no folder above")?;
-        let uncles: Vec<PathBuf> = tree_entries_in(grand, Some(root))
-            .into_iter()
-            .filter(|p| p.is_dir())
-            .collect();
-        let at = uncles
-            .iter()
-            .position(|p| *p == parent)
-            .context("its folder moved")?;
-        let dest = if up {
-            at.checked_sub(1)
-        } else {
-            (at + 1 < uncles.len()).then_some(at + 1)
-        }
-        .map(|i| uncles[i].clone())
-        .or_else(|| cousin_folder(root, &parent, up))
-        .with_context(|| {
-            if up {
-                "it's already first"
-            } else {
-                "it's already last"
-            }
-        })?;
-        let (_, width, rest) = split_number(path).unwrap_or((
-            0,
-            2,
-            path.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_string(),
-        ));
-        let there = tree_entries_in(&dest, Some(root));
-        let numbers: Vec<(usize, usize)> = there
-            .iter()
-            .filter_map(|p| split_number(p).map(|(n, w, _)| (n, w)))
-            .collect();
-        let width = numbers
-            .iter()
-            .map(|&(_, w)| w)
-            .max()
-            .unwrap_or(width)
-            .max(width);
-        let number = if up {
-            numbers.iter().map(|&(n, _)| n).max().unwrap_or(0) + 1
-        } else {
-            let min = numbers.iter().map(|&(n, _)| n).min().unwrap_or(2);
-            if min >= 2 {
-                min - 1
-            } else {
-                // No room before the first: shift everything there along one.
-                for p in there.iter().rev() {
-                    if let Some((n, w, r)) = split_number(p) {
-                        renames
-                            .push((p.clone(), dest.join(numbered_name(n + 1, w.max(width), &r))));
-                    }
-                }
-                1
-            }
-        };
-        let to = dest.join(numbered_name(number, width, &rest));
-        renames.push((path.to_path_buf(), to.clone()));
-        target = to;
-    }
-
-    let renames = with_copies(&renames);
-    for (_, to) in &renames {
-        if to.exists() && !renames.iter().any(|(from, _)| from == to) {
-            anyhow::bail!("{} already exists", to.display());
-        }
-    }
-    rename_all(&renames)?;
-    let links = rewrite_links(root, &renames);
-    // Report it as one set of moves from where everything started.
-    let renames = compose(&numbering, &renames);
-    Ok(Moved {
-        renames,
-        target,
-        links,
-    })
-}
-
-/// `first` then `then`, as one list from the original paths to the final ones.
-fn compose(first: &[(PathBuf, PathBuf)], then: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
-    if first.is_empty() {
-        return then.to_vec();
-    }
-    let mut out: Vec<(PathBuf, PathBuf)> = first
-        .iter()
-        .map(|(a, b)| {
-            (
-                a.clone(),
-                then.iter()
-                    .find(|(f, _)| f == b)
-                    .map_or(b.clone(), |(_, t)| t.clone()),
-            )
-        })
-        .collect();
-    for (f, t) in then {
-        if !first.iter().any(|(_, b)| b == f) {
-            out.push((f.clone(), t.clone()));
-        }
-    }
-    out
-}
-
-/// At the edge of an act, the chapter before or after is in the neighbouring
-/// act: the last folder of the previous one, or the first of the next.
-fn cousin_folder(root: &Path, folder: &Path, up: bool) -> Option<PathBuf> {
-    let grand = folder.parent()?;
-    let great = grand.parent()?;
-    if great == root {
-        return None;
-    }
-    let aunts: Vec<PathBuf> = tree_entries_in(great, Some(root))
-        .into_iter()
-        .filter(|p| p.is_dir())
-        .collect();
-    let at = aunts.iter().position(|p| p == grand)?;
-    let aunt = if up {
-        at.checked_sub(1)?
-    } else {
-        (at + 1 < aunts.len()).then_some(at + 1)?
-    };
-    let kids: Vec<PathBuf> = tree_entries_in(&aunts[aunt], Some(root))
-        .into_iter()
-        .filter(|p| p.is_dir())
-        .collect();
-    if up {
-        kids.last().cloned()
-    } else {
-        kids.first().cloned()
-    }
 }
 
 /// Track TOML multiline string delimiters (`"""` or `'''`) across lines,
@@ -3700,10 +3932,10 @@ pub fn save_section_order(root: &Path, order: &[Area]) -> Result<()> {
     if !toml_tables_equal_with_nan(&old_without, &new_table) {
         anyhow::bail!("updating section order would alter unrelated settings in {fname}");
     }
-    write_atomic(&path, &out)
+    crate::novel_toml::save_read_settings(&path, &old, &out)
 }
 
-fn toml_tables_equal_with_nan(a: &toml::Table, b: &toml::Table) -> bool {
+pub(crate) fn toml_tables_equal_with_nan(a: &toml::Table, b: &toml::Table) -> bool {
     a.len() == b.len()
         && a.iter()
             .all(|(k, v)| b.get(k).is_some_and(|ov| toml_values_equal_with_nan(v, ov)))
@@ -3743,6 +3975,7 @@ pub enum Settle {
 /// back: files moved (the trash counts), and files whose text changed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Settled {
+    pub warning: Option<String>,
     pub moves: Vec<(PathBuf, PathBuf)>,
     /// (file, text before, text after) — at the file's path after the moves.
     pub texts: Vec<(PathBuf, String, String)>,
@@ -3758,78 +3991,165 @@ pub struct Settled {
 /// never overwritten. Nothing is ever deleted: what's let go goes to the
 /// trash, and the original's text to its history.
 pub fn settle(root: &Path, copy: &Path, how: Settle, seen: Option<Fingerprint>) -> Result<Settled> {
-    let of = sync::copy_of_path(copy).context("that isn't a conflict copy")?;
+    // Callers without a comparison can take the scene as it is now.
+    // In settle_compared, None means the writer saw no scene.
+    let seen = seen.or_else(|| {
+        sync::copy_of_path(copy)
+            .and_then(|of| Fingerprint::read(&copy.with_file_name(format!("{}.md", of.original))))
+    });
+    settle_compared(root, copy, how, seen, Fingerprint::read(copy))
+}
+
+fn check_compared(path: &Path, seen: Option<Fingerprint>) -> Result<()> {
+    let now = match atomic::read_ordinary(path) {
+        Ok(bytes) => Some(Fingerprint::of_bytes(&bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e).with_context(|| format!("checking {}", path.display())),
+    };
+    anyhow::ensure!(
+        now == seen,
+        "{} changed. Compare them again",
+        path.display()
+    );
+    Ok(())
+}
+
+pub fn settle_compared(
+    root: &Path,
+    copy: &Path,
+    how: Settle,
+    seen: Option<Fingerprint>,
+    copy_seen: Option<Fingerprint>,
+) -> Result<Settled> {
+    let turn = (how == Settle::KeepBoth)
+        .then(|| outline_lock(root))
+        .transpose()?;
+    let of = sync::copy_of_path(copy)
+        .context("it's a scene of its own now, not a version of another one")?;
     let dir = copy.parent().context("it has no folder")?;
     let original = dir.join(format!("{}.md", of.original));
+    let check_both = || {
+        check_compared(&original, seen)?;
+        check_compared(copy, copy_seen)
+    };
+    check_both()?;
     let mut out = Settled::default();
     match how {
         Settle::KeepOriginal => {
-            let to = trash(root, copy)?;
+            let (to, warning) = trash_checked_with_note(root, copy, check_both)?;
             out.moves.push((copy.to_path_buf(), to));
+            out.warning = warning;
+        }
+        // The scene is gone: the copy takes its place, and its name.
+        Settle::TakeCopy if seen.is_none() => {
+            let _turn = crate::recovery::take_turn(root)?;
+            let renames = [(copy.to_path_buf(), original.clone())];
+            let moved = crate::history::while_moving(&renames, || {
+                Ok(crate::atomic::publish_new(copy, &original)?)
+            });
+            moved.with_context(|| {
+                if original.symlink_metadata().is_ok() {
+                    "The scene is back. Compare the two again.".to_string()
+                } else {
+                    format!("putting it in the place of {}", original.display())
+                }
+            })?;
+            out.moves.push((copy.to_path_buf(), original.clone()));
         }
         Settle::TakeCopy => {
             let theirs =
                 fs::read_to_string(copy).with_context(|| format!("reading {}", copy.display()))?;
+            anyhow::ensure!(
+                Some(Fingerprint::of(&theirs)) == copy_seen,
+                "the copy changed. Compare it again"
+            );
             let ours = fs::read_to_string(&original)
                 .with_context(|| format!("reading {}", original.display()))?;
+            anyhow::ensure!(
+                Some(Fingerprint::of(&ours)) == seen,
+                "the scene changed. Compare it again"
+            );
             crate::history::snapshot(root, &original, &ours, None)?;
-            let seen = seen.or(Some(Fingerprint::of(&ours)));
             match sync::save_guarded(&original, &theirs, seen)? {
                 SaveOutcome::Written => {}
                 SaveOutcome::Conflict { .. } => anyhow::bail!(
-                    "{} changed on disk just now — read it again first",
+                    "{} changed on disk just now. Compare them again",
                     display_title(&original, None)
                 ),
             }
             out.texts.push((original.clone(), ours, theirs));
-            let to = trash(root, copy)?;
-            out.moves.push((copy.to_path_buf(), to));
-        }
-        Settle::KeepBoth => {
-            let label = format!("{} copy", of.source.name());
-            let name = match split_number(&original) {
-                Some((n, width, rest)) => {
-                    let rest = rest.strip_suffix(".md").unwrap_or(&rest).to_string();
-                    // Everything after the original moves down one, so the
-                    // copy can stand right after it.
-                    let mut renames: Vec<(PathBuf, PathBuf)> = tree_entries_in(dir, Some(root))
-                        .into_iter()
-                        .filter_map(|p| {
-                            let (m, w, r) = split_number(&p)?;
-                            (m > n).then(|| (p.clone(), dir.join(numbered_name(m + 1, w, &r))))
-                        })
-                        .collect();
-                    renames.sort_by_key(|(from, _)| std::cmp::Reverse(from.clone()));
-                    let to = dir.join(numbered_name(
-                        n + 1,
-                        width,
-                        &format!("{rest}-{}.md", crate::names::stem(&label)),
-                    ));
-                    renames.push((copy.to_path_buf(), to.clone()));
-                    (renames, to)
+            match trash_checked_with_note(root, copy, || check_compared(copy, copy_seen)) {
+                Ok((to, warning)) => {
+                    out.moves.push((copy.to_path_buf(), to));
+                    if let Some(warning) = warning {
+                        out.warning = Some(format!("The copy is in the Trash. {warning}"));
+                    }
                 }
-                None => {
-                    let to = dir.join(format!("{}-{}.md", of.original, crate::names::stem(&label)));
-                    (vec![(copy.to_path_buf(), to.clone())], to)
-                }
-            };
-            let (renames, to) = name;
-            let renames = with_copies(&renames);
-            for (_, dest) in &renames {
-                if dest.exists() && !renames.iter().any(|(from, _)| from == dest) {
-                    anyhow::bail!("{} already exists", dest.display());
+                Err(e) => {
+                    out.warning = Some(format!(
+                        "Scene replaced. Its earlier text is in history. The conflict copy remains beside it. Undo restores the scene. Trash: {e}"
+                    ))
                 }
             }
-            rename_all(&renames)?;
-            rewrite_links(root, &renames);
+        }
+        Settle::KeepBoth => {
+            let turn = turn.as_ref().context("the outline is not ready")?;
+            let label = format!("{} copy", of.source.name());
+            let stem = crate::names::stem(&label);
+            // A very long name has to leave room for what's added.
+            let short = |name: &str| crate::names::cut(name, 200);
+            // Only our own link rewrite may advance the compared version.
+            let mut copy_seen = copy_seen;
+            let mut follow = |to: &Path, moves: &[(PathBuf, PathBuf)]| {
+                let updates = follow_links(root, moves, &LinkNames::new(), &[], &mut Vec::new());
+                for update in &updates {
+                    if update.file == to
+                        && update.before.as_deref().map(Fingerprint::of) == copy_seen
+                        && update.before.is_some()
+                    {
+                        copy_seen = Some(update.after);
+                    }
+                }
+                updates.iter().filter(|u| u.before.is_some()).count()
+            };
+            let (renames, to) = match split_number(&original) {
+                // Right after the original. Whatever has that number already
+                // moves along.
+                Some((_, _, rest)) => {
+                    let rest = rest.strip_suffix(".md").unwrap_or(&rest);
+                    let name = format!("{}-{stem}.md", short(rest));
+                    let moved = moving::place_after(root, copy, &original, name, turn, follow)?;
+                    if !moved.warnings.is_empty() {
+                        out.warning = Some(moved.warnings.join(" "));
+                    }
+                    (moved.renames, moved.target)
+                }
+                None => {
+                    let to = dir.join(format!("{}-{stem}.md", short(&of.original)));
+                    let renames = with_copies(&[(copy.to_path_buf(), to.clone())]);
+                    out.warning = apply_moves_in_turn(root, &renames, false, turn)?;
+                    follow(&to, &renames);
+                    (renames, to)
+                }
+            };
             out.links = true;
             out.moves = renames;
             // Titled as what it is, so the tree tells the two apart.
             if let Ok(before) = fs::read_to_string(&to) {
                 let title = front_title(&before).unwrap_or_else(|| display_title(&original, None));
-                if let Some(after) = retitle(&before, &format!("{title} — {label}")) {
-                    write_atomic(&to, &after)?;
-                    out.texts.push((to.clone(), before, after));
+                if let Some(after) = front::retitled(&before, &format!("{title} — {label}"))
+                    && copy_seen == Some(Fingerprint::of(&before))
+                {
+                    match sync::save_guarded(&to, &after, copy_seen) {
+                        Ok(SaveOutcome::Written) => out.texts.push((to.clone(), before, after)),
+                        _ => {
+                            let warning = out.warning.get_or_insert_default();
+                            if !warning.is_empty() {
+                                warning.push(' ');
+                            }
+                            warning.push_str("The copy was moved. Its title was left alone.");
+                        }
+                    }
                 }
             }
             out.kept = Some(to);
@@ -3839,7 +4159,7 @@ pub fn settle(root: &Path, copy: &Path, how: Settle, seen: Option<Fingerprint>) 
 }
 
 /// The `title:` in a file's frontmatter, if it has one.
-fn front_title(raw: &str) -> Option<String> {
+pub(crate) fn front_title(raw: &str) -> Option<String> {
     let (front, _) = split_frontmatter(raw);
     front.as_deref().and_then(|f| front_get(f, "title"))
 }
@@ -3848,15 +4168,78 @@ fn front_title(raw: &str) -> Option<String> {
 /// reversed). Refuses before touching anything if a source has gone or a
 /// destination is taken. `links` rewrites `[[links]]` to follow, as a move or
 /// rename did the first time; a trip to or from the trash leaves them alone.
-pub fn apply_moves(root: &Path, renames: &[(PathBuf, PathBuf)], links: bool) -> Result<()> {
+pub fn apply_moves(
+    root: &Path,
+    renames: &[(PathBuf, PathBuf)],
+    links: bool,
+) -> Result<Option<String>> {
+    if renames.is_empty() {
+        return Ok(None);
+    }
+    let turn = outline_lock(root)?;
+    apply_moves_in_turn(root, renames, links, &turn)
+}
+
+pub(crate) fn apply_moves_in_turn(
+    root: &Path,
+    renames: &[(PathBuf, PathBuf)],
+    links: bool,
+    turn: &OutlineTurn,
+) -> Result<Option<String>> {
+    let warning = apply_moves_checked(root, renames, turn)?;
+    let trash = trash_dir(root);
     for (from, to) in renames {
+        if !from.starts_with(&trash) && to.parent() == Some(trash.as_path()) {
+            note_trash_origin(root, to, from);
+        }
+    }
+    let origins = follow_trash_origins(root, renames);
+    if links {
+        let visible: Vec<_> = renames
+            .iter()
+            .filter(|(from, to)| !from.starts_with(&trash) && !to.starts_with(&trash))
+            .cloned()
+            .collect();
+        rewrite_links(root, &visible);
+    }
+    Ok(match (warning, origins) {
+        (Some(a), Some(b)) => Some(format!("{a} {b}")),
+        (a, b) => a.or(b),
+    })
+}
+
+fn apply_moves_checked(
+    root: &Path,
+    renames: &[(PathBuf, PathBuf)],
+    turn: &OutlineTurn,
+) -> Result<Option<String>> {
+    for (from, to) in renames {
+        for path in [from, to] {
+            let parent = path.parent().context("the outline item has no folder")?;
+            reject_linked_ancestors(root, parent, "outline")?;
+        }
         if !from.exists() {
             anyhow::bail!(
                 "{} isn't there any more",
                 from.file_name().unwrap_or_default().to_string_lossy()
             );
         }
-        if to.exists() && !renames.iter().any(|(f, _)| f == to) {
+        #[cfg(unix)]
+        if from.parent() != to.parent()
+            && from.symlink_metadata()?.is_symlink()
+            && let link = fs::read_link(from)?
+            && link.is_relative()
+        {
+            let target = from.canonicalize()?;
+            let parent = to.parent().context("the outline item has no folder")?;
+            if parent.join(link).canonicalize().ok().as_ref() != Some(&target) {
+                bail!(
+                    "Moving this link would change where it points. The scene is still in its old folder."
+                );
+            }
+        }
+        let moves = |(f, _): &(PathBuf, PathBuf)| f == to || crate::names::same_file(f, to);
+        if to.exists() && !renames.iter().any(moves) {
             anyhow::bail!(
                 "{} is already taken",
                 to.file_name().unwrap_or_default().to_string_lossy()
@@ -3873,22 +4256,72 @@ pub fn apply_moves(root: &Path, renames: &[(PathBuf, PathBuf)], links: bool) -> 
             anyhow::bail!("{}", clash_message(&name.to_string_lossy(), &other));
         }
     }
-    rename_all(renames)?;
-    if links {
-        rewrite_links(root, renames);
-    }
-    Ok(())
+    rename_in_turn(renames, turn)
 }
 
 /// What a thing is called while a move is under way. The original name rides
 /// along, so a move cut short (a crash, a power cut) can be put back by
 /// [`restore_stranded`] under the name it had.
-const MOVING: &str = ".grimoire-moving-";
+pub(crate) const MOVING: &str = ".grimoire-moving-";
+
+/// Hold the book's outline: one window changes it at a time. `None` on a drive
+/// that has no locks, as some network drives don't; the change goes ahead.
+pub(crate) struct OutlineTurn(Option<fs::File>);
+
+pub(crate) fn outline_lock(root: &Path) -> Result<OutlineTurn> {
+    // A project whose only scene is in the trash has nothing but hidden folders in it, and the
+    // scene can still come back.
+    let own = root.join(".grimoire");
+    reject_linked_ancestors(root, &own, "outline")?;
+    let own = if own.is_dir() {
+        own
+    } else {
+        own_dir(root, "")?
+    };
+    let path = own.join("outline.lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        // In a shared folder it can be someone else's. Reading is enough.
+        .or_else(|_| fs::File::open(&path))?;
+    // A move takes a moment. It's worth waiting for one.
+    for _ in 0..10 {
+        let held = file.try_lock();
+        #[cfg(test)]
+        let held = if atomic::drive::cant().lock {
+            Err(fs::TryLockError::Error(atomic::drive::no()))
+        } else {
+            held
+        };
+        match held {
+            Ok(()) => return Ok(OutlineTurn(Some(file))),
+            Err(fs::TryLockError::Error(_)) => return Ok(OutlineTurn(None)),
+            Err(fs::TryLockError::WouldBlock) => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+    }
+    bail!("another window is rearranging this project right now")
+}
 
 /// Rename in two passes through temporary names, so a swap (or a shift along)
 /// never collides with itself. All or nothing: if any rename fails, the ones
 /// already made are undone, so nothing is left hidden under a temporary name.
+#[cfg(test)]
 fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
+    let Some(parent) = renames.first().and_then(|(from, _)| from.parent()) else {
+        return Ok(());
+    };
+    let turn = outline_lock(&book_root(parent).unwrap_or_else(|| parent.to_owned()))?;
+    rename_in_turn(renames, &turn).map(|_| ())
+}
+
+pub(crate) fn rename_in_turn(
+    renames: &[(PathBuf, PathBuf)],
+    _turn: &OutlineTurn,
+) -> Result<Option<String>> {
     let renames = &with_copies(renames);
     let mut seen_from = std::collections::HashSet::new();
     let mut seen_to = std::collections::HashSet::new();
@@ -3901,32 +4334,59 @@ fn rename_all(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
         }
     }
     let note_move = crate::recovery::while_moving(renames, || {
-        let note_move = crate::review_notes::MoveGuard::prepare(renames)?;
-        rename_files(renames)?;
-        Ok(note_move)
+        crate::review_notes::MoveGuard::moving(renames, || rename_files(renames))
     })?;
-    crate::review_notes::MoveGuard::finish(note_move)
+    Ok(crate::review_notes::MoveGuard::warning(note_move))
 }
 
-/// The two passes of [`rename_all`].
+/// The two passes of [`rename_in_turn`]. Nothing lands on a file that's in the way.
 fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
     let pid = std::process::id();
     // (where it was, where it waits, where it's going)
     let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
-    let unstage = |staged: &[(PathBuf, PathBuf, PathBuf)]| {
-        for (from, tmp, _) in staged.iter().rev() {
-            let _ = fs::rename(tmp, from);
+    let rollback = |staged: &[(PathBuf, PathBuf, PathBuf)], landed: usize, err: anyhow::Error| {
+        let mut failures = Vec::new();
+        let mut back = |was: &Path, to: &Path| {
+            if let Err(e) = atomic::publish_new(was, to) {
+                failures.push(format!(
+                    "Could not move {} back to {}: {e}",
+                    was.display(),
+                    to.display()
+                ));
+                return false;
+            }
+            true
+        };
+        let restored: Vec<_> = staged[..landed]
+            .iter()
+            .rev()
+            .map(|(_, tmp, to)| back(to, tmp))
+            .collect();
+        for (i, (from, tmp, _)) in staged.iter().enumerate().rev() {
+            if i >= landed || restored[landed - 1 - i] {
+                back(tmp, from);
+            }
+        }
+        if failures.is_empty() {
+            err
+        } else {
+            err.context(failures.join("\n"))
         }
     };
     let host = moving_host();
     for (i, (from, to)) in renames.iter().enumerate() {
         let name = from.file_name().unwrap_or_default().to_string_lossy();
-        let tmp = from.with_file_name(format!("{MOVING}{i}-{pid}~{host}-{name}"));
-        if let Err(e) = fs::rename(from, &tmp) {
-            unstage(&staged);
-            return Err(e).with_context(|| format!("moving {}", from.display()));
+        let waiting = names::squeezed(&format!("{MOVING}{i}-{pid}~{host}-"), &name, |name| {
+            let tmp = from.with_file_name(name);
+            atomic::publish_new(from, &tmp).map(|()| tmp)
+        });
+        match waiting {
+            Ok(tmp) => staged.push((from.clone(), tmp, to.clone())),
+            Err(e) => {
+                let err = anyhow::Error::from(e).context(format!("moving {}", from.display()));
+                return Err(rollback(&staged, 0, err));
+            }
         }
-        staged.push((from.clone(), tmp, to.clone()));
     }
     let mut made: Vec<PathBuf> = Vec::new();
     for (k, (_, tmp, to)) in staged.iter().enumerate() {
@@ -3941,18 +4401,21 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
                 fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
                 made.append(&mut missing);
             }
-            fs::rename(tmp, to).with_context(|| format!("moving to {}", to.display()))
+            atomic::publish_new(tmp, to).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => {
+                    let name = to.file_name().unwrap_or_default().to_string_lossy();
+                    anyhow!("there's already something called {name} there")
+                }
+                _ => anyhow::Error::from(e).context(format!("moving to {}", to.display())),
+            })
         })();
         if let Err(e) = landed {
-            for (_, tmp, to) in staged[..k].iter().rev() {
-                let _ = fs::rename(to, tmp);
-            }
-            unstage(&staged);
+            let error = rollback(&staged, k, e);
             made.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
             for d in &made {
                 let _ = fs::remove_dir(d);
             }
-            return Err(e);
+            return Err(error);
         }
     }
     Ok(())
@@ -3962,12 +4425,51 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
 /// power cut between the two passes of [`rename_all`] — so a scene can never
 /// silently vanish from the tree. Each goes back beside where it was waiting,
 /// under its old name (or that name with "recovered" if the old one has since
-/// been taken). Returns where they went.
+/// been taken). Words that a save left hidden are
+/// [`crate::recovery::adopt_interrupted_saves`]'s. Returns where they went.
 pub fn restore_stranded(root: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    find_stranded(root, &mut found);
+    let back = restore_stranded_at(root, std::time::SystemTime::now());
+    crate::history::finish_moves(root);
+    back
+}
+
+pub(crate) fn restore_stranded_at(root: &Path, now: std::time::SystemTime) -> Vec<PathBuf> {
+    if find_stranded(root).is_empty() {
+        return Vec::new();
+    }
+    let Ok(lock) = outline_lock(root) else {
+        return Vec::new();
+    };
     let mut out = Vec::new();
-    for tmp in found {
+    let waiting = find_stranded(root);
+    let is_moving = |p: &Path| {
+        p.file_name()
+            .is_some_and(|n| n.as_encoded_bytes().starts_with(MOVING.as_bytes()))
+    };
+    // Finish a verified short copy before moves or save recovery take its source.
+    for log in waiting.iter().filter(|p| atomic::is_pending_pour(p)) {
+        if let Some(path) = atomic::resume_pour(log, root)
+            && !is_moving(&path)
+        {
+            out.push(path);
+        }
+    }
+    // Return both visible and staged names before processing the moves.
+    let mut moves = Vec::new();
+    for tmp in waiting {
+        if atomic::is_displacement(&tmp) {
+            if let Some(path) = atomic::restore_displacement(&tmp, Some(root)) {
+                if is_moving(&path) {
+                    moves.push(path);
+                } else {
+                    out.push(path);
+                }
+            }
+        } else if is_moving(&tmp) {
+            moves.push(tmp);
+        }
+    }
+    for tmp in moves {
         let raw = tmp
             .file_name()
             .unwrap_or_default()
@@ -3985,14 +4487,21 @@ pub fn restore_stranded(root: &Path) -> Vec<PathBuf> {
         // Another machine's move, arrived through a sync app: that machine
         // puts it back itself if it was cut short. Restoring it here would
         // make a second copy of the scene the moment the move finishes there.
-        if host.is_some_and(|h| h != moving_host()) {
+        let elsewhere = host.is_some_and(|h| h != moving_host());
+        // Whoever is in the middle of a move here holds the lock. Only on a
+        // drive without locks is there anything left to ask.
+        let under_way = lock.0.is_none()
+            && pid
+                .and_then(|p| p.parse::<u32>().ok())
+                .is_some_and(|p| p != std::process::id() && process_alive(p));
+        // No move takes a day. A machine can have been given a new name since,
+        // and the number of a program goes to the next one.
+        let a_day = std::time::Duration::from_secs(24 * 3600);
+        let long_ago = atomic::here_since(&tmp)
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > a_day);
+        if (elsewhere || under_way) && !long_ago {
             continue;
-        }
-        if pid
-            .and_then(|p| p.parse::<u32>().ok())
-            .is_some_and(|p| p != std::process::id() && process_alive(p))
-        {
-            continue; // another Grimoire is in the middle of this move
         }
         let name = match name {
             Some(n) if !n.is_empty() => n.to_string(),
@@ -4014,7 +4523,7 @@ pub fn restore_stranded(root: &Path) -> Vec<PathBuf> {
             to = tmp.with_file_name(format!("{stem}-{tag}{ext}"));
             n += 1;
         }
-        if fs::rename(&tmp, &to).is_ok() {
+        if atomic::publish_new(&tmp, &to).is_ok() {
             out.push(to);
         }
     }
@@ -4031,17 +4540,49 @@ fn moving_host() -> String {
     if host.is_empty() { "here".into() } else { host }
 }
 
-fn find_stranded(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(dir) else { return };
-    for e in rd.flatten() {
-        let path = e.path();
-        let name = e.file_name().to_string_lossy().to_string();
-        if name.starts_with(MOVING) {
-            out.push(path);
-        } else if name != ".git" && e.file_type().is_ok_and(|t| t.is_dir()) {
-            find_stranded(&path, out);
+/// The words without the names in links.
+fn but_for_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        while let Some((before, link)) = rest.split_once("[[")
+            && let Some((_, after)) = link.split_once("]]")
+        {
+            out.push_str(before);
+            out.push_str("[[]]");
+            rest = after;
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
+/// What moves that didn't finish left in a project under hidden names. Linked folders aren't
+/// looked into.
+fn find_stranded(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut to_do = vec![root.to_path_buf()];
+    if let Ok(dir) = checked_trash(root) {
+        to_do.push(dir);
+    }
+    while let Some(dir) = to_do.pop() {
+        let Ok(rd) = fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if name.starts_with(MOVING)
+                || atomic::is_displacement(&e.path())
+                || atomic::is_pending_pour(&e.path())
+            {
+                out.push(e.path());
+            } else if name != ".git"
+                && name != ".grimoire"
+                && e.file_type().is_ok_and(|t| t.is_dir())
+            {
+                to_do.push(e.path());
+            }
         }
     }
+    out
 }
 
 /// Is that process still running? Only answerable cheaply on Linux; elsewhere
@@ -4053,8 +4594,46 @@ fn process_alive(pid: u32) -> bool {
 /// Point `[[links]]` at the new names. Both Obsidian forms are handled: a bare
 /// file name (`[[02-Low-Tide]]`) and a path from the book's root
 /// (`[[manuscript/01-Act-One/02-Low-Tide|Low Tide]]`), including paths through
-/// a renamed folder. Returns how many files changed.
+/// a renamed folder. A file name that two chapters have could mean either, so
+/// that link stays. Returns how many files changed.
 pub fn rewrite_links(root: &Path, renames: &[(PathBuf, PathBuf)]) -> usize {
+    let seen = follow_links(root, renames, &LinkNames::new(), &[], &mut Vec::new());
+    seen.iter().filter(|f| f.before.is_some()).count()
+}
+
+/// Links by name that follow a rename. `None`: the name is another note's as
+/// well, so the link stays as it is and somebody has to look at it.
+pub(crate) type LinkNames = std::collections::HashMap<String, Option<Follow>>;
+
+/// What becomes of a link by name.
+pub(crate) struct Follow {
+    /// The target of a link that has its own words for the page
+    /// (`[[Wren|her]]`).
+    pub place: String,
+    /// The target of a link without: the page says what it says.
+    pub bare: String,
+    /// The words for the page, when `bare` isn't them.
+    pub label: Option<String>,
+}
+
+/// A file with links in it, after a rename.
+#[derive(Debug, Clone)]
+pub(crate) struct Followed {
+    pub file: PathBuf,
+    /// Its words before the links followed. None: they stayed as they were.
+    pub before: Option<String>,
+    pub after: Fingerprint,
+}
+
+/// Rewrite the links in every note and scene but `done`, for `renames` (made by
+/// now) and for `names`.
+pub(crate) fn follow_links(
+    root: &Path,
+    renames: &[(PathBuf, PathBuf)],
+    names: &LinkNames,
+    done: &[PathBuf],
+    pending: &mut Vec<PathBuf>,
+) -> Vec<Followed> {
     let rel = |p: &Path| -> String {
         let r = p
             .strip_prefix(root)
@@ -4071,27 +4650,67 @@ pub fn rewrite_links(root: &Path, renames: &[(PathBuf, PathBuf)]) -> usize {
             .to_string();
         n.strip_suffix(".md").map(str::to_string).unwrap_or(n)
     };
-    let pairs: Vec<(String, String, String, String)> = renames
-        .iter()
-        .map(|(f, t)| (rel(f), rel(t), stem(f), stem(t)))
-        .collect();
-
     let mut files = Vec::new();
     collect_md(root, &mut files);
-    let mut changed = 0;
+    // How many files had each name before, and have it now.
+    let mut had = std::collections::HashMap::<String, usize>::new();
+    let mut has = had.clone();
+    for now in &files {
+        let was = renames.iter().find(|(_, to)| to == now);
+        let was = was.map_or(now, |(from, _)| from);
+        *had.entry(stem(was)).or_default() += 1;
+        *has.entry(stem(now)).or_default() += 1;
+    }
+    let more_than_one = |of: &std::collections::HashMap<String, usize>, name: &str| {
+        of.get(name).is_some_and(|&n| n > 1)
+    };
+    let moves: Vec<LinkMove> = renames
+        .iter()
+        .map(|(from, to)| LinkMove {
+            from: rel(from),
+            to: rel(to),
+            file: (!to.is_dir()).then(|| {
+                let name = stem(to);
+                let taken = more_than_one(&has, &name);
+                (stem(from), if taken { rel(to) } else { name })
+            }),
+            shared: more_than_one(&had, &stem(from)),
+        })
+        .collect();
+    let mut followed = Vec::new();
     for file in files {
+        if done.contains(&file) {
+            continue;
+        }
         let Ok(text) = fs::read_to_string(&file) else {
             continue;
         };
         if !text.contains("[[") {
             continue;
         }
-        let new = relink(&text, &pairs);
-        if new != text && write_atomic(&file, &new).is_ok() {
-            changed += 1;
+        let (new, ambiguous) = relink(&text, &moves, names);
+        if ambiguous {
+            pending.push(file.clone());
+        }
+        let read = Fingerprint::of(&text);
+        if new == text {
+            followed.push(Followed {
+                file,
+                before: None,
+                after: read,
+            });
+            continue;
+        }
+        match sync::save_guarded(&file, &new, Some(read)) {
+            Ok(SaveOutcome::Written) => followed.push(Followed {
+                file,
+                before: Some(text),
+                after: Fingerprint::of(&new),
+            }),
+            _ => pending.push(file),
         }
     }
-    changed
+    followed
 }
 
 fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -4102,18 +4721,31 @@ fn collect_md(dir: &Path, out: &mut Vec<PathBuf>) {
         if name.starts_with('.') {
             continue;
         }
-        let Ok(ft) = e.file_type() else { continue };
-        if ft.is_dir() {
+        let Ok(kind) = e.file_type() else { continue };
+        if kind.is_dir() {
             collect_md(&p, out);
-        } else if ft.is_file() && name.ends_with(".md") {
+        } else if kind.is_file() && name.ends_with(".md") {
             out.push(p);
         }
     }
 }
 
+/// One rename as the links see it: paths from the book's root without `.md`.
+struct LinkMove {
+    from: String,
+    to: String,
+    /// The old file name, and what a link by it says now: the new one, or the
+    /// path when another file has that too. None for a folder: no link means
+    /// one.
+    file: Option<(String, String)>,
+    /// Another file had the old name too.
+    shared: bool,
+}
+
 /// Rewrite the targets of every `[[…]]` in `text`. The target is the part
-/// before `|` or `#`.
-fn relink(text: &str, pairs: &[(String, String, String, String)]) -> String {
+/// before `|` or `#`. Also says whether a link could mean two files.
+fn relink(text: &str, moves: &[LinkMove], names: &LinkNames) -> (String, bool) {
+    let mut ambiguous = false;
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(open) = rest.find("[[") {
@@ -4122,26 +4754,57 @@ fn relink(text: &str, pairs: &[(String, String, String, String)]) -> String {
         let Some(close) = rest.find("]]") else { break };
         let inner = &rest[..close];
         let cut = inner.find(['|', '#']).unwrap_or(inner.len());
-        let (target, tail) = inner.split_at(cut);
+        // A blank beside the brackets isn't part of the name, and it stays.
+        let start = cut - inner[..cut].trim_start().len();
+        let end = start + inner[..cut].trim().len();
+        out.push_str(&inner[..start]);
+        let (target, tail) = (&inner[start..end], &inner[end..]);
+        let ext = if target.ends_with(".md") { ".md" } else { "" };
+        let target = target.strip_suffix(".md").unwrap_or(target);
         let mut new_target = target.to_string();
-        for (old_rel, new_rel, old_stem, new_stem) in pairs {
-            if new_target == *old_rel {
-                new_target = new_rel.clone();
-                break;
-            } else if new_target == *old_stem {
-                new_target = new_stem.clone();
-                break;
-            } else if let Some(below) = new_target.strip_prefix(&format!("{old_rel}/")) {
-                new_target = format!("{new_rel}/{below}");
-                break;
+        let mut label = None;
+        if let Some(resolved) = names.get(target) {
+            match resolved {
+                Some(new) if tail.contains('|') => new_target.clone_from(&new.place),
+                Some(new) => {
+                    new_target.clone_from(&new.bare);
+                    label = new.label.as_deref();
+                }
+                None => ambiguous = true,
+            }
+        } else {
+            for m in moves {
+                let name = m.file.as_ref().filter(|(old, _)| *old == new_target);
+                if new_target == m.from {
+                    new_target.clone_from(&m.to);
+                    break;
+                } else if let Some((_, new)) = name {
+                    if m.shared {
+                        ambiguous = true;
+                    } else {
+                        new_target.clone_from(new);
+                    }
+                    break;
+                } else if let Some(below) = new_target
+                    .strip_prefix(m.from.as_str())
+                    .and_then(|r| r.strip_prefix('/'))
+                {
+                    new_target = format!("{}/{below}", m.to);
+                    break;
+                }
             }
         }
         out.push_str(&new_target);
+        out.push_str(ext);
         out.push_str(tail);
+        if let Some(label) = label {
+            out.push('|');
+            out.push_str(label);
+        }
         rest = &rest[close..];
     }
     out.push_str(rest);
-    out
+    (out, ambiguous)
 }
 
 /// One more than the highest leading number among the entries in `dir`.
@@ -4155,7 +4818,7 @@ fn next_number(dir: &Path) -> Result<usize> {
             top = top.max(n);
         }
     }
-    Ok(top + 1)
+    increment_number(top)
 }
 
 /// iCloud (before macOS 14) replaces a file it hasn't downloaded with a
@@ -4176,12 +4839,62 @@ pub fn icloud_stub(path: &Path) -> PathBuf {
 /// The `1` in `01-the-archive.md`, which is what orders the tree.
 pub fn leading_number(path: &Path) -> Option<usize> {
     let name = path.file_name()?.to_string_lossy();
-    let digits: String = name.chars().take_while(|c| c.is_ascii_digit()).collect();
-    digits.parse().ok()
+    crate::titles::order_number(&name).map(|(number, ..)| number)
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn r5_restoring_stranded_moves_skips_linked_trash() {
+        for link_at in [".grimoire", ".grimoire/trash", ""] {
+            let d = tempfile::tempdir().unwrap();
+            let outside = tempfile::tempdir().unwrap();
+            let root = d.path();
+            let trash = trash_dir(root);
+            let folder = match link_at {
+                ".grimoire" => {
+                    std::os::unix::fs::symlink(outside.path(), root.join(link_at)).unwrap();
+                    outside.path().join("trash")
+                }
+                ".grimoire/trash" => {
+                    fs::create_dir(root.join(".grimoire")).unwrap();
+                    std::os::unix::fs::symlink(outside.path(), root.join(link_at)).unwrap();
+                    outside.path().to_owned()
+                }
+                _ => trash.clone(),
+            };
+            fs::create_dir_all(&folder).unwrap();
+            let stranded = folder.join(format!("{MOVING}0-{}-01-Stone.md", std::process::id()));
+            fs::write(&stranded, "Original words").unwrap();
+            let recovered = restore_stranded(root);
+            if link_at.is_empty() {
+                assert_eq!(recovered, [trash.join("01-Stone.md")]);
+                assert_eq!(fs::read_to_string(&recovered[0]).unwrap(), "Original words");
+            } else {
+                assert!(recovered.is_empty(), "{link_at}");
+                assert_eq!(fs::read_to_string(&stranded).unwrap(), "Original words");
+            }
+        }
+    }
+    #[test]
+    fn r3_number_recovery() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("manuscript");
+        std::fs::create_dir(&dir).unwrap();
+        let name = format!("{}.md", "a".repeat(252));
+        std::fs::write(dir.join(&name), "first").unwrap();
+        let rel = std::path::Path::new("manuscript").join(name);
+        for word in ["second", "third"] {
+            let at = super::bring_back(d.path(), &rel, word).unwrap();
+            assert_eq!(std::fs::read_to_string(at).unwrap(), word);
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.join(rel.file_name().unwrap())).unwrap(),
+            "first"
+        );
+    }
+
     #[test]
     fn a_restore_leaves_the_record_of_what_took_its_name_in_the_trash() {
         let ours = "1-Dust.md\tmanuscript/Dust.md";
@@ -4343,6 +5056,137 @@ mod tests {
     }
 
     #[test]
+    fn review_note_rename_resolves_old_title_and_ambiguous_alias() {
+        let root =
+            std::env::temp_dir().join(format!("grimoire-old-note-index-{}", std::process::id()));
+        fs::create_dir_all(root.join("characters")).unwrap();
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        let note = root.join("characters/01-Wren.md");
+        fs::write(&note, "---\ntitle: Wren\naliases: [Bird]\n---\n").unwrap();
+        fs::write(
+            root.join("characters/02-Other.md"),
+            "---\ntitle: Bird\n---\n",
+        )
+        .unwrap();
+        let scene = root.join("manuscript/01-One.md");
+        fs::write(&scene, "[[Wren|her]] [[Bird]]").unwrap();
+        let (_, pending) = rename_with_links(&note, "Finch").unwrap();
+        assert_eq!(pending, vec![scene.clone()]);
+        assert_eq!(
+            fs::read_to_string(scene).unwrap(),
+            "[[characters/01-Finch|her]] [[Bird]]"
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn review_title_quotes_survive_create_rename_and_scaffold() {
+        let root =
+            std::env::temp_dir().join(format!("grimoire-title-quotes-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let mut shape = Shape::novel();
+        let title = r#"The "Witness" at C:\West"#;
+        shape.parts[0].chapters[0].scenes[0].title = title.into();
+        scaffold_with(&root, Some("Book"), &shape).unwrap();
+        assert!(
+            Project::load(&root)
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|n| n.title == title)
+        );
+        let file = create(&root.join("manuscript"), title, false).unwrap();
+        assert_eq!(
+            front_title(&fs::read_to_string(&file).unwrap()).as_deref(),
+            Some(title)
+        );
+        let name = r#""Two" witnesses"#;
+        let file = rename(&file, name).unwrap();
+        assert_eq!(
+            front_title(&fs::read_to_string(file).unwrap()).as_deref(),
+            Some(name)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn review_number_exhaustion_leaves_files_in_place() {
+        let root = std::env::temp_dir().join(format!("grimoire-exhausted-{}", std::process::id()));
+        let chapter = root.join("manuscript/01-Old");
+        let next = root.join("manuscript/02-Next");
+        fs::create_dir_all(&chapter).unwrap();
+        fs::create_dir_all(&next).unwrap();
+        let last = chapter.join(format!("{}-Last.md", usize::MAX));
+        fs::write(&last, "last").unwrap();
+        let scene = next.join("01-Next.md");
+        fs::write(&scene, "next").unwrap();
+        assert!(
+            create(&chapter, "Extra", false)
+                .unwrap_err()
+                .to_string()
+                .contains("Renumber")
+        );
+        assert!(
+            move_item(&root, &scene, true)
+                .unwrap_err()
+                .to_string()
+                .contains("Renumber")
+        );
+        assert!(scene.exists() && last.exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_date_or_a_year_in_a_name_is_not_its_place() {
+        let d = temp_dir("dated");
+        let notes = d.join("notes");
+        fs::create_dir_all(d.join("manuscript")).unwrap();
+        fs::create_dir_all(&notes).unwrap();
+        for name in ["01-Wren.md", "1984 notes.md", "2024-12-24 Diary.md"] {
+            fs::write(notes.join(name), "words\n").unwrap();
+        }
+        let listed = || -> Vec<(String, String)> {
+            let p = Project::load(&d).unwrap();
+            p.nodes
+                .iter()
+                .filter(|n| n.area == Area::Notes && n.kind == Kind::Scene)
+                .map(|n| {
+                    let name = n.path.file_name().unwrap().to_string_lossy().to_string();
+                    (name, n.title.clone())
+                })
+                .collect()
+        };
+        let row = |name: &str, title: &str| (name.to_string(), title.to_string());
+        assert_eq!(
+            listed(),
+            [
+                row("01-Wren.md", "Wren"),
+                row("1984 notes.md", "1984 Notes"),
+                row("2024-12-24 Diary.md", "2024-12-24 Diary"),
+            ]
+        );
+        // A new note goes after note 1, not after note 2024.
+        let new = create(&notes, "Ash", false).unwrap();
+        assert_eq!(new.file_name().unwrap(), "02-Ash.md");
+        // A move numbers the folder, and every date is still there.
+        move_item(&d, &notes.join("2024-12-24 Diary.md"), true).unwrap();
+        assert_eq!(
+            listed(),
+            [
+                row("01-Wren.md", "Wren"),
+                row("02-Ash.md", "Ash"),
+                row("03-2024-12-24 Diary.md", "2024-12-24 Diary"),
+                row("04-1984 notes.md", "1984 Notes"),
+            ]
+        );
+        // A new name takes the whole old one's place, date and all.
+        fs::write(notes.join("2025-01-02.md"), "words\n").unwrap();
+        let to = rename(&notes.join("2025-01-02.md"), "New Year").unwrap();
+        assert_eq!(to.file_name().unwrap(), "New-Year.md");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn a_list_replaces_the_old_one_whole() {
         let front = "title: Kaelen\naliases:\n  - Kae\n  - The Wren\npov:\n";
         let out = set_front_list(Some(front), "aliases", &["Kae".into(), "K".into()]);
@@ -4370,7 +5214,10 @@ mod tests {
         let back = restore(&root, &went).unwrap();
         assert_eq!(back, ch.join("02-Scene-Two-2.md"));
         assert_eq!(fs::read_to_string(&back).unwrap(), "words");
-        assert_eq!(fs::read_to_string(&scene).unwrap(), "newer");
+        let neighbours = crate::moving::tree_entries(&ch);
+        assert_eq!(neighbours.len(), 2);
+        assert_eq!(&neighbours[0], &back);
+        assert_eq!(fs::read_to_string(&neighbours[1]).unwrap(), "newer");
         assert!(
             trashed_from(&root, &went).is_none(),
             "the record goes with it"
@@ -4386,6 +5233,7 @@ mod tests {
     }
 
     use super::*;
+    use crate::atomic::drive;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("grimoire-test-{tag}-{}", std::process::id()));
@@ -4414,6 +5262,27 @@ mod tests {
     }
 
     #[test]
+    fn review_multiline_sections_preserve_settings() {
+        let d = temp_dir("review-sections");
+        let file = d.join("novel.toml");
+        fs::write(
+            &file,
+            "part_label = 'Act'\nsections = [\n 'notes',\n]\n[other]\nsections = ['mine']\n",
+        )
+        .unwrap();
+        save_section_order(&d, &[Area::Manuscript, Area::Notes]).unwrap();
+        let value: toml::Table = toml::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(value["part_label"].as_str(), Some("Act"));
+        assert_eq!(value["other"]["sections"][0].as_str(), Some("mine"));
+    }
+
+    #[test]
+    fn review_prose_between_rules_is_visible() {
+        let raw = "---\nA loud opening paragraph.\n---\nSecond paragraph.";
+        assert_eq!(split_frontmatter(raw), (None, raw.to_string()));
+    }
+
+    #[test]
     fn new_items_are_numbered_after_what_is_there() {
         let d = temp_dir("number");
         fs::write(d.join("01-opening.md"), "x").unwrap();
@@ -4435,7 +5304,7 @@ mod tests {
         let (front, body) = split_frontmatter(&raw);
         assert_eq!(
             display_title(&p, front.as_deref()),
-            "Wren's 'last' letter: part 2"
+            "Wren's \"last\" letter: part 2"
         );
         assert!(body.is_empty(), "a new scene starts blank");
         fs::remove_dir_all(&d).unwrap();
@@ -4486,7 +5355,7 @@ mod tests {
         assert_eq!(titles(2)[0], "Chapter One");
         assert_eq!(titles(2)[9], "Chapter Ten");
         assert_eq!(titles(2)[26], "Chapter Twenty-Seven");
-        assert_eq!(p.meta.part_word(), "Part", "a new book counts in parts");
+        assert_eq!(p.meta.part_word(), "Part", "a new project counts in parts");
         assert!(
             fs::read_to_string(d.join("project.toml"))
                 .unwrap()
@@ -4555,7 +5424,12 @@ mod tests {
             fs::read_to_string(&scene).unwrap(),
             "The door stood open.\n"
         );
-        assert_eq!(fs::read_dir(&d).unwrap().count(), 4);
+        // The list of what was exported is in the hidden folder.
+        let shown = fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name() != ".grimoire");
+        assert_eq!(shown.count(), 4);
         for area in Area::ALL {
             if !matches!(area, Area::Manuscript | Area::Notes) {
                 assert!(!area.path(&d).exists(), "unexpected {area:?}");
@@ -4602,6 +5476,86 @@ mod tests {
         ] {
             assert!(!area.path(&d).exists(), "unexpected {area:?}");
         }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_article_is_an_essay_without_the_paper() {
+        let d = temp_dir("article-scaffold");
+        Template::Article.scaffold(&d, Some("On \"Salt\"")).unwrap();
+        let p = Project::load(&d).unwrap();
+        assert!(p.meta.is_essay() && !p.meta.uses_mla());
+        assert_eq!(p.meta.title, "On \"Salt\"");
+        assert_eq!(p.meta.target_words, 1_500);
+        let sections = p.manuscript().into_iter().map(|i| &p.nodes[i]);
+        let names: Vec<_> = sections.map(|n| n.title.as_str()).collect();
+        assert_eq!(names, ARTICLE);
+        assert!(upgrade(&d).unwrap().is_empty());
+        assert!(!Area::Characters.path(&d).exists());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Every shape makes on disk what it says it does, with settings that
+    /// read back and nothing for the next opening to mend.
+    #[test]
+    fn every_shape_is_made_the_way_its_drawn() {
+        for template in Template::ALL {
+            let d = temp_dir(&format!("shape-{}", template.name()));
+            let root = d.join("Tides");
+            template.scaffold_split(&root, None, "Act").unwrap();
+            assert!(upgrade(&root).unwrap().is_empty(), "{template:?}");
+            let p = Project::load(&root).unwrap();
+            assert!(p.meta_unreadable.is_none(), "{template:?}");
+            let mut drawn = Vec::new();
+            let shape = template.shape().calling_parts("Act");
+            for part in &shape.parts {
+                drawn.extend(part.title.clone());
+                for chapter in &part.chapters {
+                    drawn.extend(Some(chapter.title.clone()).filter(|t| !t.is_empty()));
+                    drawn.extend(chapter.scenes.iter().map(|s| s.title.clone()));
+                }
+            }
+            let made: Vec<_> = p
+                .nodes
+                .iter()
+                .filter(|n| n.in_manuscript && n.kind != Kind::Category)
+                .map(|n| n.title.clone())
+                .collect();
+            assert_eq!(made, drawn, "{template:?}");
+            assert_eq!(p.meta.target_words, shape.target_words, "{template:?}");
+            let named = template.name().to_lowercase().replace(' ', "-");
+            assert_eq!(Template::parse(&format!("--{named}")), Some(template));
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_poem_goes_out_on_its_own_page_under_its_own_name() {
+        let d = temp_dir("poetry-out");
+        Template::Poetry.scaffold(&d, Some("Tides")).unwrap();
+        let p = Project::load(&d).unwrap();
+        let page = |n: usize| {
+            let mut poems = p.nodes.iter();
+            let poem = |i: &&Node| i.in_manuscript && i.kind == Kind::Scene;
+            poems.by_ref().filter(poem).nth(n).unwrap().path.clone()
+        };
+        let one = page(0).parent().unwrap().to_path_buf();
+        for (n, words) in [(0, "> Salt on the sill\n"), (1, "> A second tide\n")] {
+            let path = page(n);
+            let head = fs::read_to_string(&path).unwrap();
+            fs::write(&path, format!("{head}{words}")).unwrap();
+        }
+        fs::rename(&one, one.with_file_name("01-Low Water")).unwrap();
+        let p = Project::load(&d).unwrap();
+        assert_eq!(p.meta.chapter_word(), "Poem");
+        let book = crate::export::book(&p, None, crate::export::Scope::Whole).unwrap();
+        let out = crate::export::markdown(&book);
+        assert_eq!(book.chapters, 2, "{out}");
+        assert!(
+            out.contains("Low Water") && out.contains("Poem Two"),
+            "{out}"
+        );
+        assert!(!out.contains("Chapter"), "{out}");
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -4858,7 +5812,12 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         };
-        fs::write(d.join("novel.toml"), "title = \"Paged\"").unwrap();
+        // With a table at its end: the word belongs above it, not inside.
+        fs::write(
+            d.join("novel.toml"),
+            "title = \"Paged\"\n\n[ebook]\nlanguage = \"fr\"\n",
+        )
+        .unwrap();
         put("manuscript/01-Page-One/01-Chapter-One/01-a.md", "A.\n");
         put("manuscript/02-Page-Two/01-Chapter-Two/01-b.md", "B.\n");
         let done = upgrade(&d).unwrap();
@@ -4869,8 +5828,198 @@ mod tests {
         let p = Project::load(&d).unwrap();
         assert_eq!(p.meta.title, "Paged");
         assert_eq!(p.meta.part_word(), "Page");
+        assert_eq!(p.meta.ebook.language, "fr", "the table is as it was");
         assert!(upgrade(&d).unwrap().is_empty(), "written once");
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn r4_migrate_a_page_label_above_a_bom_prefixed_table() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let page = root.join("manuscript/01-Page-One/01-Chapter-One");
+        fs::create_dir_all(&page).unwrap();
+        fs::write(page.join("01-a.md"), "Words.\n").unwrap();
+        let settings = root.join("novel.toml");
+        fs::write(&settings, "\u{feff}[ebook]\nlanguage = 'fr'\n").unwrap();
+        upgrade(root).unwrap();
+        let p = Project::load(root).unwrap();
+        assert_eq!(p.meta.part_word(), "Page");
+        assert_eq!(p.meta.ebook.language, "fr");
+        assert!(
+            fs::read_to_string(settings)
+                .unwrap()
+                .starts_with('\u{feff}')
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r8_a_scene_deleted_while_a_folder_moves_keeps_its_home() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let old = root.join("manuscript/01-One");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("01-Ash.md"), "Ash.").unwrap();
+        fs::write(old.join("02-Birch.md"), "Birch.").unwrap();
+        let ash = trash(root, &old.join("01-Ash.md")).unwrap();
+        BEFORE_SETTLED.set(Some(|trash| {
+            let last = read_origins(trash).last;
+            queue_origins(trash, last, "02-Elm.md\tmanuscript/02-Two/02-Elm.md\n").unwrap();
+        }));
+        let now = root.join("manuscript/03-Three");
+        apply_moves(root, &[(old, now)], false).unwrap();
+        let origins = read_origins(&trash_dir(root)).text;
+        let home = |name: &str| {
+            let all = origins.lines().rev().filter_map(|l| l.split_once('\t'));
+            let mut its = all.filter(|(n, _)| *n == name).map(|(_, home)| home);
+            its.next().map(str::to_owned)
+        };
+        let name = ash.file_name().unwrap().to_str().unwrap();
+        assert_eq!(home(name).as_deref(), Some("manuscript/03-Three/01-Ash.md"));
+        assert_eq!(
+            home("02-Elm.md").as_deref(),
+            Some("manuscript/02-Two/02-Elm.md"),
+            "{origins}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r6_tree_checks_ignore_the_same_linked_trash_as_loading() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        let other = dir.path().join("elsewhere");
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        fs::create_dir_all(other.join("trash")).unwrap();
+        fs::write(other.join("trash/01.md"), "Other words.").unwrap();
+        std::os::unix::fs::symlink(&other, root.join(".grimoire")).unwrap();
+        assert!(!Project::load(&root).unwrap().tree_is_stale());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4_a_reloaded_empty_scene_can_become_editable_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let file = root.join("manuscript/01.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "Words still here.\n").unwrap();
+        let mut old = Project::load(root).unwrap();
+        let scene = |p: &Project| p.nodes.iter().position(|n| n.path == file).unwrap();
+        let i = scene(&old);
+        fs::write(&file, "").unwrap();
+        assert!(matches!(
+            old.check_disk(i, true).unwrap(),
+            DiskChange::Unavailable(_)
+        ));
+        let mode = fs::metadata(&file).unwrap().permissions();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::read(&file).is_ok() {
+            fs::set_permissions(&file, mode).unwrap();
+            return;
+        }
+        let mut next = Project::load(root).unwrap();
+        let i = scene(&next);
+        assert!(next.nodes[i].read_only);
+        old.hand_over(&mut next);
+        fs::set_permissions(&file, mode).unwrap();
+        fs::write(&file, "Words still here.\n").unwrap();
+        assert_eq!(next.check_disk(i, true).unwrap(), DiskChange::Available);
+        assert!(!next.nodes[i].read_only);
+        assert!(next.nodes[i].body.contains("Words still here."));
+    }
+
+    #[test]
+    fn words_taken_out_just_before_a_reload_are_in_the_history() {
+        crate::sessions::tests::own_data();
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let file = root.join("manuscript/01.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "One two three four.\n").unwrap();
+        let old = Project::load(&root).unwrap();
+        fs::write(&file, "One two four.\n").unwrap();
+        let mut next = Project::load(&root).unwrap();
+        old.hand_over(&mut next);
+        let kept: Vec<_> = (history::versions(&root, &file).into_iter())
+            .map(|v| v.text)
+            .collect();
+        assert_eq!(kept, ["One two three four.\n"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r4_a_full_disk_leaves_no_partial_move_and_keeps_the_original() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ms = root.join("manuscript");
+        fs::create_dir(&ms).unwrap();
+        let from = ms.join("01-Mine.md");
+        let to = ms.join("02-Away.md");
+        fs::write(&from, "Original words.").unwrap();
+        let _drive = atomic::drive::that_cant(atomic::drive::Cant {
+            claim: true,
+            link: true,
+            ..Default::default()
+        });
+        atomic::drive::FILL_AT.replace(Some(to.clone()));
+        assert!(apply_moves(root, &[(from.clone(), to.clone())], false).is_err());
+        assert_eq!(fs::read(&from).unwrap(), b"Original words.");
+        // Half a scene in the new place would be taken for the scene, and it
+        // would be in the way of the next try.
+        assert!(!to.exists());
+        assert_eq!(fs::read_dir(&ms).unwrap().count(), 1);
+        apply_moves(root, &[(from.clone(), to.clone())], false).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"Original words.");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r4_a_move_rollback_keeps_a_new_file_in_the_old_place() {
+        fn compete(to: &Path) {
+            if to.file_name().unwrap() != "04-Done.md" {
+                atomic::drive::when_claimed(compete);
+                return;
+            }
+            fs::write(to.with_file_name("01-Mine.md"), "New words.").unwrap();
+            let other = to.with_extension("incoming");
+            fs::write(&other, "Other words.").unwrap();
+            fs::rename(other, to).unwrap();
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ms = root.join("manuscript");
+        fs::create_dir(&ms).unwrap();
+        let one = ms.join("01-Mine.md");
+        let two = ms.join("02-Two.md");
+        let three = ms.join("03-Done.md");
+        let four = ms.join("04-Done.md");
+        fs::write(&one, "Original words.").unwrap();
+        fs::write(&two, "Second scene.").unwrap();
+        let _drive = atomic::drive::that_cant(atomic::drive::Cant {
+            claim: true,
+            ..Default::default()
+        });
+        atomic::drive::when_claimed(compete);
+        let result = apply_moves(
+            root,
+            &[(one.clone(), three), (two.clone(), four.clone())],
+            false,
+        );
+        let error = format!("{:#}", result.unwrap_err());
+        assert_eq!(fs::read(&one).unwrap(), b"New words.");
+        assert_eq!(fs::read(&two).unwrap(), b"Second scene.");
+        assert_eq!(fs::read(&four).unwrap(), b"Other words.");
+        let waiting = find_stranded(root);
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(fs::read(&waiting[0]).unwrap(), b"Original words.");
+        assert!(error.contains(&*waiting[0].to_string_lossy()));
+        let restored = restore_stranded(root);
+        assert_eq!(restored.len(), 1);
+        assert_eq!(fs::read(&restored[0]).unwrap(), b"Original words.");
+        assert_eq!(fs::read(&one).unwrap(), b"New words.");
     }
 
     /// The editor shows Markdown as typed, so the guide a new book opens on
@@ -5077,15 +6226,140 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// On a drive with locks the lock says so. On one without, the number of
+    /// the program that's moving it does.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_move_another_grimoire_is_making_right_now_is_left_alone() {
         let d = temp_dir("stranded-live");
+        fs::create_dir_all(d.join("manuscript")).unwrap();
+        let _back = drive::that_cant(drive::Cant {
+            lock: true,
+            ..drive::Cant::default()
+        });
         // pid 1 is always running.
         fs::write(d.join(".grimoire-moving-0-1-01-Busy.md"), "mid-move").unwrap();
         assert!(restore_stranded(&d).is_empty());
         assert!(d.join(".grimoire-moving-0-1-01-Busy.md").exists());
+        assert!(d.join(".grimoire/outline.lock").exists());
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// The number of a program that's gone is soon some other program's.
+    /// Holding the book's lock is proof enough that no move is under way.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scene_comes_back_when_another_program_has_the_old_number() {
+        let d = temp_dir("stranded-number");
+        fs::create_dir(d.join("manuscript")).unwrap();
+        fs::write(d.join(".grimoire-moving-0-1-01-Gone.md"), "my words").unwrap();
+        assert_eq!(restore_stranded(&d), [d.join("01-Gone.md")]);
+        assert_eq!(
+            fs::read_to_string(d.join("01-Gone.md")).unwrap(),
+            "my words"
+        );
+    }
+
+    /// A laptop can have another name on every network. What it left hidden
+    /// under the old one isn't hidden for good.
+    #[test]
+    fn a_scene_from_a_computer_with_another_name_comes_back_after_a_day() {
+        let d = temp_dir("stranded-renamed");
+        fs::create_dir(d.join("manuscript")).unwrap();
+        let hidden = d.join(".grimoire-moving-0-1~AIR_AT_HOME-01-Gone.md");
+        fs::write(&hidden, "my words").unwrap();
+        let hours =
+            |h: u64| std::time::SystemTime::now() + std::time::Duration::from_secs(h * 3600);
+        assert!(restore_stranded_at(&d, hours(1)).is_empty());
+        assert!(hidden.exists(), "that computer may still be at it");
+        assert_eq!(restore_stranded_at(&d, hours(25)), [d.join("01-Gone.md")]);
+        assert_eq!(
+            fs::read_to_string(d.join("01-Gone.md")).unwrap(),
+            "my words"
+        );
+    }
+
+    /// Some network drives have no locks. That's no reason to say another
+    /// window is busy with the book.
+    #[test]
+    fn a_book_on_a_drive_without_locks_can_be_rearranged() {
+        let d = temp_dir("no-locks");
+        let (a, b) = (d.join("01-One.md"), d.join("02-Two.md"));
+        fs::write(&a, "one").unwrap();
+        fs::write(&b, "two").unwrap();
+        let _back = drive::that_cant(drive::Cant {
+            lock: true,
+            ..drive::Cant::default()
+        });
+        rename_all(&[(a.clone(), b.clone()), (b.clone(), a.clone())]).unwrap();
+        assert_eq!(fs::read_to_string(&a).unwrap(), "two");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "one");
+    }
+
+    /// A file that another program (a sync app, say) puts in the way after the
+    /// tree was read is never written over.
+    #[test]
+    fn a_move_never_lands_on_another_file() {
+        for plain in [false, true] {
+            let d = temp_dir(if plain {
+                "in-the-way-plain"
+            } else {
+                "in-the-way"
+            });
+            let _back = drive::that_cant(drive::Cant {
+                claim: plain,
+                link: plain,
+                ..drive::Cant::default()
+            });
+            let (a, b, c) = (
+                d.join("01-One.md"),
+                d.join("02-Two.md"),
+                d.join("03-Three.md"),
+            );
+            fs::write(&a, "one").unwrap();
+            fs::write(&b, "two").unwrap();
+            fs::write(&c, "from the phone").unwrap();
+            let e = rename_all(&[(a.clone(), b.clone()), (b.clone(), c.clone())]).unwrap_err();
+            assert_eq!(fs::read_to_string(&a).unwrap(), "one");
+            assert_eq!(fs::read_to_string(&b).unwrap(), "two");
+            assert_eq!(fs::read_to_string(&c).unwrap(), "from the phone");
+            assert_eq!(
+                short_reason(&e),
+                "there's already something called 03-Three.md there"
+            );
+            let mut names: Vec<String> = fs::read_dir(&d)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .filter(|n| n != ".grimoire")
+                .collect();
+            names.sort();
+            assert_eq!(names, ["01-One.md", "02-Two.md", "03-Three.md"]);
+        }
+    }
+
+    /// Another program can give a scene any name the disk takes.
+    #[test]
+    fn a_scene_with_the_longest_name_moves_and_comes_back_from_the_trash() {
+        let d = temp_dir("longest");
+        let ch = d.join("manuscript");
+        fs::create_dir_all(&ch).unwrap();
+        // 252 bytes and ".md": the most a name can be on nearly every disk.
+        let long = format!("01-{}.md", "é".repeat(124) + "e");
+        assert_eq!(long.len(), 255);
+        let (a, b) = (ch.join(&long), ch.join(long.replacen("01", "02", 1)));
+        fs::write(&a, "words").unwrap();
+        rename_all(&[(a.clone(), b.clone())]).unwrap();
+        assert_eq!(fs::read_to_string(&b).unwrap(), "words");
+        let went = trash(&d, &b).unwrap();
+        assert!(!b.exists());
+        assert_eq!(fs::read_to_string(&went).unwrap(), "words");
+        assert_eq!(
+            went.extension().unwrap(),
+            "md",
+            "still a scene in the Trash"
+        );
+        assert_eq!(restore(&d, &went).unwrap(), b, "back under its own name");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "words");
     }
 
     #[test]
@@ -5318,7 +6592,7 @@ mod tests {
         let toml = fs::read_to_string(d.join("project.toml")).unwrap();
         assert!(
             toml.contains("part_label = \"Part\""),
-            "the rest of novel.toml stays"
+            "the rest of project.toml stays"
         );
         let p = Project::load(&d).unwrap();
         let areas: Vec<Area> = p.roots.iter().map(|&r| p.nodes[r].area).collect();
@@ -5373,6 +6647,7 @@ mod tests {
     #[test]
     fn the_first_item_in_a_new_folder_is_number_one() {
         let d = temp_dir("empty");
+        fs::create_dir(d.join("manuscript")).unwrap();
         let p = create(&d.join("new-chapter"), "Opening", false).unwrap();
         assert_eq!(p.file_name().unwrap(), "01-Opening.md");
         fs::remove_dir_all(&d).unwrap();
@@ -5532,6 +6807,31 @@ mod tests {
     }
 
     #[test]
+    fn r7_polling_finds_a_replaced_scene_with_the_same_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scene = root.join("manuscript/01.md");
+        fs::create_dir_all(scene.parent().unwrap()).unwrap();
+        let write = |words| {
+            fs::write(&scene, words).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&scene)
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH)
+                .unwrap();
+        };
+        write("Rain.");
+        let mut p = Project::load(root).unwrap();
+        let i = scene_idx(&p, &scene);
+        fs::rename(&scene, root.join("before")).unwrap();
+        write("Wind.");
+        assert_eq!(p.check_disk(i, false).unwrap(), DiskChange::Same);
+        assert_eq!(p.check_disk(i, false).unwrap(), DiskChange::Adopted);
+        assert_eq!(p.nodes[i].body, "Wind.");
+    }
+
+    #[test]
     fn a_change_on_disk_is_taken_in_or_parked_depending_on_what_is_unsaved() {
         let (d, scene) = sync_book("check");
         let mut p = Project::load(&d).unwrap();
@@ -5563,6 +6863,63 @@ mod tests {
         fs::remove_file(&scene).unwrap();
         assert_eq!(p.check_disk(i, false).unwrap(), DiskChange::Same);
         assert_eq!(p.check_disk(i, false).unwrap(), DiskChange::Gone);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// An empty folder where a drive was would hide the drive's own.
+    #[test]
+    fn nothing_is_made_for_a_project_whose_folder_has_gone() {
+        let (d, _) = sync_book("gone-room");
+        fs::remove_dir_all(&d).unwrap();
+        let file = d.join(".grimoire/writingdeck/pins.json");
+        assert!(room_for(&d, &file).is_err());
+        assert!(!d.exists());
+        fs::create_dir(&d).unwrap();
+        assert!(room_for(&d, &file).is_err());
+        fs::create_dir(d.join("manuscript")).unwrap();
+        room_for(&d, &file).unwrap();
+        assert!(file.parent().unwrap().is_dir());
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Words that were only in this file, and that another program took out
+    /// of it, are among the scene's earlier versions.
+    #[test]
+    fn words_another_program_takes_out_are_in_the_history() {
+        let (d, scene) = sync_book("taken-out");
+        let mut p = Project::load(&d).unwrap();
+        let i = scene_idx(&p, &scene);
+        let versions = || history::versions(&d, &scene);
+        let kept = |words: &str| versions().iter().any(|v| v.text.contains(words));
+        assert!(versions().is_empty());
+
+        // Emptied: the page keeps the words, and so does the history.
+        fs::write(
+            &scene,
+            "Every word of a long evening.
+",
+        )
+        .unwrap();
+        p.check_disk(i, true).unwrap();
+        fs::write(&scene, "").unwrap();
+        p.check_disk(i, true).unwrap();
+        assert!(kept("Every word of a long evening."));
+
+        // Cut short right after: no wait between versions holds that back.
+        fs::write(
+            &scene,
+            "Another long evening of words.
+",
+        )
+        .unwrap();
+        p.check_disk(i, true).unwrap();
+        fs::write(
+            &scene, "Short.
+",
+        )
+        .unwrap();
+        assert_eq!(p.check_disk(i, true).unwrap(), DiskChange::Adopted);
+        assert!(kept("Another long evening of words."));
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -5717,6 +7074,82 @@ mod tests {
         assert_eq!(ch_back, ch);
         rename(&kestrel, "Wren").unwrap();
         assert_eq!(fs::read_to_string(&scene).unwrap(), text);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn links_follow_a_rename_and_the_words_on_the_page_stay() {
+        let d = temp_dir("rv-nickname");
+        fs::create_dir_all(d.join("manuscript")).unwrap();
+        fs::create_dir_all(d.join("characters")).unwrap();
+        let scene = d.join("manuscript/01-Opening.md");
+        fs::write(
+            &scene,
+            "She paid [[the ferryman]] twice. [[Wren Hale]] laughed, [[Hale]] and [[Wren]] too. \
+             [[Wren Hale|He]] ran, [[Wren#Home]] and [[Wren-Hale|again]].\n",
+        )
+        .unwrap();
+        let note = d.join("characters/Wren-Hale.md");
+        fs::write(
+            &note,
+            "---\ntitle: Wren Hale\naliases: [the ferryman]\n---\n",
+        )
+        .unwrap();
+        let (now, pending) = rename_with_links(&note, "Ada Hale").unwrap();
+        assert_eq!(pending, Vec::<PathBuf>::new());
+        let text = fs::read_to_string(&scene).unwrap();
+        assert_eq!(
+            text,
+            "She paid [[the ferryman]] twice. [[Ada Hale]] laughed, [[Hale]] and \
+             [[characters/Ada-Hale|Wren]] too. [[characters/Ada-Hale|He]] ran, \
+             [[characters/Ada-Hale#Home|Wren]] and [[Ada-Hale|again]].\n"
+        );
+        // And each of them still opens the note.
+        let p = Project::load(&d).unwrap();
+        let entries = crate::codex::index(&p, &p.parents(), &|_| false);
+        for (at, _) in text.match_indices("[[") {
+            let found = crate::codex::link_at(&text, text[..at].chars().count() + 3, &entries);
+            assert_eq!(
+                found.map(|i| &entries[i].note),
+                Some(&now),
+                "{}",
+                &text[at..]
+            );
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// Each chapter has its own "01-Opening.md", and a chapter can be called
+    /// what a scene is called.
+    #[test]
+    fn a_link_by_a_name_two_files_have_stays_as_written() {
+        let d = temp_dir("rv-two-openings");
+        let one = d.join("manuscript/01-One");
+        let two = d.join("manuscript/02-Two");
+        for dir in [&one, &two, &d.join("characters")] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(one.join("01-Opening.md"), "a\n").unwrap();
+        fs::write(two.join("01-Opening.md"), "b\n").unwrap();
+        fs::write(two.join("02-One.md"), "c\n").unwrap();
+        fs::write(two.join("03-01-One.md"), "d\n").unwrap();
+        let note = d.join("characters/Wren.md");
+        let text = "In [[01-Opening]], [[manuscript/01-One/01-Opening]] and [[01-One]].\n";
+        fs::write(&note, text).unwrap();
+        let (now, pending) = rename_with_links(&one.join("01-Opening.md"), "Gulls").unwrap();
+        assert_eq!(now, one.join("01-Gulls.md"));
+        assert_eq!(pending, vec![note.clone()]);
+        let text = text.replace("01-One/01-Opening", "01-One/01-Gulls");
+        assert_eq!(fs::read_to_string(&note).unwrap(), text);
+        // A chapter: links through it follow, a link by its name isn't one.
+        rename_with_links(&one, "Rain").unwrap();
+        let text = text.replace("manuscript/01-One", "manuscript/01-Rain");
+        assert_eq!(fs::read_to_string(&note).unwrap(), text);
+        // Moving a scene leaves the doubtful link alone as well. It's the only
+        // one of that name by now, and so the next move takes it along.
+        move_item(&d, &two.join("01-Opening.md"), false).unwrap();
+        let text = text.replace("[[01-Opening]]", "[[02-Opening]]");
+        assert_eq!(fs::read_to_string(&note).unwrap(), text);
         fs::remove_dir_all(&d).unwrap();
     }
 
@@ -5946,6 +7379,68 @@ mod tests {
         fs::remove_dir_all(&outside).unwrap();
     }
 
+    #[test]
+    fn the_last_scene_comes_back_when_only_the_trash_is_left() {
+        let root = temp_dir("restore-only-trash");
+        let scene = root.join("manuscript/01-One.md");
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        fs::write(&scene, "The only scene.\n").unwrap();
+        let trashed = trash(&root, &scene).unwrap();
+        fs::remove_dir(root.join("manuscript")).unwrap();
+        assert!(!is_here(&root));
+        assert_eq!(restore(&root, &trashed).unwrap(), scene);
+        assert_eq!(fs::read_to_string(&scene).unwrap(), "The only scene.\n");
+
+        // A project that isn't there at all is never made again.
+        fs::remove_dir_all(&root).unwrap();
+        let err = restore(&root, &trashed).unwrap_err();
+        assert_eq!(err.to_string(), AWAY);
+        assert!(!root.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_scene_never_comes_back_through_a_link() {
+        let root = temp_dir("bring-back-root");
+        let other = temp_dir("bring-back-other");
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        std::os::unix::fs::symlink(&other, root.join("manuscript/01-Chapter")).unwrap();
+        let was = Path::new("manuscript/01-Chapter/01-One.md");
+        let back = bring_back(&root, was, "As it was.\n").unwrap();
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        assert_eq!(back, root.join("manuscript/01-One.md"));
+        assert!(bring_back(&root, Path::new("../01-One.md"), "Out.\n").is_err());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_dir_all(&other).unwrap();
+    }
+
+    #[test]
+    fn r5_a_note_returns_to_its_section_even_if_the_section_is_gone() {
+        for area in [Area::Notes, Area::Characters, Area::Places, Area::Research] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path();
+            fs::create_dir(Area::Manuscript.path(root)).unwrap();
+            let section = area.path(root);
+            let folder = section.join("Gathered");
+            fs::create_dir_all(&folder).unwrap();
+            let saved = "---\nsynopsis: Make a map\n---\nNames for the river.\n";
+            fs::write(folder.join("River.md"), saved).unwrap();
+            let trashed = trash(root, &folder).unwrap();
+            fs::remove_dir(&section).unwrap();
+
+            let (from_trash, _) = restore_with_note(root, &trashed.join("River.md")).unwrap();
+            assert_eq!(from_trash, section.join("River.md"));
+            assert_eq!(fs::read_to_string(&from_trash).unwrap(), saved);
+            fs::remove_file(&from_trash).unwrap();
+            fs::remove_dir(&section).unwrap();
+
+            let rel = folder.join("River.md");
+            let from_history = bring_back(root, rel.strip_prefix(root).unwrap(), saved).unwrap();
+            assert_eq!(from_history, section.join("River.md"));
+            assert_eq!(fs::read_to_string(&from_history).unwrap(), saved);
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn restore_stays_inside_project() {
@@ -6025,16 +7520,34 @@ mod tests {
         let orig_note = "Links: [[01-X]] and [[00-X]].\n";
         fs::write(&note, orig_note).unwrap();
 
-        let err = move_item(&root, &s1, false).unwrap_err();
-        assert!(
-            err.to_string().contains("would move to"),
-            "unexpected error: {err}"
-        );
+        // The two scenes would have the same name after the move, so the one that was there first
+        // gets another number. Both keep their words, and each link still finds its own scene.
+        let moved = move_item(&root, &s1, false).unwrap();
+        assert_eq!(names_in(&ch1), Vec::<String>::new());
+        let there = names_in(&ch2);
+        assert_eq!(there.len(), 2, "{there:?}");
+        let words = |stem: &str| fs::read_to_string(ch2.join(format!("{stem}.md"))).unwrap();
+        let text = fs::read_to_string(&note).unwrap();
+        let links: Vec<&str> = text
+            .split("[[")
+            .skip(1)
+            .filter_map(|t| t.split("]]").next())
+            .collect();
+        assert_eq!(links.len(), 2, "{text}");
+        assert_eq!(words(links[0]), "First chapter scene.\n", "{text}");
+        assert_eq!(words(links[1]), "Second chapter scene.\n", "{text}");
+        // Undo puts back both, and what linked to them.
+        for renames in moved.batches().iter().rev() {
+            let back: Vec<_> = renames
+                .iter()
+                .map(|(a, b)| (b.clone(), a.clone()))
+                .collect();
+            apply_moves(&root, &back, true).unwrap();
+        }
         assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
         assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
         assert_eq!(fs::read_to_string(&note).unwrap(), orig_note);
-        let mut stranded = Vec::new();
-        find_stranded(&root, &mut stranded);
+        let stranded = find_stranded(&root);
         assert!(
             stranded.is_empty(),
             "expected no staged files, got {stranded:?}"
@@ -6050,8 +7563,7 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&s1).unwrap(), "First chapter scene.\n");
         assert_eq!(fs::read_to_string(&s2).unwrap(), "Second chapter scene.\n");
-        stranded.clear();
-        find_stranded(&root, &mut stranded);
+        let stranded = find_stranded(&root);
         assert!(
             stranded.is_empty(),
             "expected no staged files, got {stranded:?}"
@@ -6068,6 +7580,7 @@ mod tests {
             nodes: Vec::new(),
             roots: Vec::new(),
             meta_unreadable: None,
+            recovery_identity: Default::default(),
         };
         let mut out = Vec::with_capacity(2000);
         // Push 1000 originals and 1000 parked copies interleaved in reverse order.
@@ -6337,6 +7850,33 @@ sections = [\"nested-keep\"]
         fs::remove_dir_all(&root_in).unwrap();
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r7_outline_moves_never_leave_a_linked_scene_pointing_at_other_words() {
+        use std::os::unix::fs::symlink;
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let first = root.join("manuscript/01-Prologue");
+        let next = root.join("manuscript/02-Part/01-Chapter");
+        let target = root.join("characters");
+        let other = root.join("manuscript/characters");
+        for dir in [&first, &next, &target, &other] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(target.join("Lamp.md"), "The first words.").unwrap();
+        fs::write(other.join("Lamp.md"), "Other words.").unwrap();
+        let link = first.join("01-Scene.md");
+        symlink("../../characters/Lamp.md", &link).unwrap();
+        let moved = crate::moving::move_to(root, &link, &crate::moving::Spot::First(next.clone()));
+        assert!(moved.is_err());
+        assert_eq!(fs::read_to_string(&link).unwrap(), "The first words.");
+        assert!(fs::read_dir(&next).unwrap().next().is_none());
+
+        let same = first.join("02-Lamp.md");
+        apply_moves(root, &[(link, same.clone())], true).unwrap();
+        assert_eq!(fs::read_to_string(same).unwrap(), "The first words.");
+    }
+
     #[cfg(unix)]
     #[test]
     fn cr264_4974106389_blocks_export_when_chapter_lists_but_cannot_stat_scene() {
@@ -6452,4 +7992,102 @@ fn cr264_4976658579_display_title_rejoins_number_hyphens() {
         ),
         "Custom Title"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn a_date_to_be_done_by_is_read_quoted_or_bare_and_a_strange_one_is_no_date() {
+    let by = |line: &str| {
+        toml::from_str::<ProjectMeta>(&format!("title = \"Salt\"\n{line}\n"))
+            .unwrap_or_else(|e| panic!("{line}: {e}"))
+            .finish_by
+            .map(|d| d.to_string())
+    };
+    assert_eq!(
+        by("finish_by = \"2027-03-01\"").as_deref(),
+        Some("2027-03-01")
+    );
+    assert_eq!(by("finish_by = 2027-03-01").as_deref(), Some("2027-03-01"));
+    for strange in [
+        "",
+        "finish_by = \"\"",
+        "finish_by = \"soon\"",
+        "finish_by = \"früh im März\"",
+        "finish_by = 3",
+        "finish_by = [1]",
+    ] {
+        assert_eq!(by(strange), None, "{strange}");
+    }
+}
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r2_the_same_guide_is_not_the_same_project() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir(root.join("manuscript")).unwrap();
+        fs::write(root.join("Project-Format.md"), "How to write.").unwrap();
+        let scene = root.join("manuscript/01-Tide.md");
+        fs::write(&scene, "The sea at night.").unwrap();
+        let p = Project::load(root).unwrap();
+        assert!(p.is_still_there());
+        fs::write(&scene, "A different page.").unwrap();
+        assert!(!p.is_still_there());
+    }
+
+    /// A writer made a folder `Research` in Notes. The next time the project
+    /// opens, that folder is a section of its own.
+    #[test]
+    fn notes_that_become_a_section_keep_their_earlier_versions() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        let note = root.join("notes/01-Research/01-Ships.md");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(&note, "The Gull had two masts.\n").unwrap();
+        crate::history::snapshot(root, &note, "The Gull had three masts.\n", None).unwrap();
+
+        upgrade(root).unwrap();
+
+        let now = root.join("research/01-Ships.md");
+        assert!(now.is_file());
+        assert_eq!(
+            crate::history::versions(root, &now).len(),
+            1,
+            "the note moved, and its History is empty"
+        );
+    }
+
+    #[test]
+    fn notes_that_become_a_section_keep_their_pins_and_editing_notes() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        fs::write(root.join("project.toml"), "title = \"The Gull\"\n").unwrap();
+        let note = root.join("notes/01-Research/01-Ships.md");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        let words = "The Gull had two masts.\n";
+        fs::write(&note, words).unwrap();
+        let at = "notes/01-Research/01-Ships.md";
+        let mut pins = crate::pins::Store::load(root).unwrap();
+        pins.update(|s| s.add(at.into())).unwrap();
+        let mut notes = crate::review_notes::ReviewNotes::load(root).unwrap();
+        let anchor = crate::review_notes::Anchor::capture(words, 4, 8).unwrap();
+        notes
+            .update(|s| s.add(at, anchor, "Check the name".into()))
+            .unwrap();
+
+        upgrade(root).unwrap();
+
+        let now = "research/01-Ships.md";
+        assert!(root.join(now).is_file());
+        let notes = crate::review_notes::ReviewNotes::load(root).unwrap();
+        let doc = notes.value.document(1).unwrap();
+        assert_eq!((&*doc.path, doc.needs_reconnect), (now, false));
+        let pins = crate::pins::Store::load(root).unwrap();
+        assert_eq!(pins.state.pins[0].source, Path::new(now));
+    }
 }

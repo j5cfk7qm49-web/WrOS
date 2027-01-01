@@ -318,6 +318,45 @@ fn editing_repeats_on_the_seat_schedule_but_enter_and_invalidated_input_do_not()
 }
 
 #[test]
+fn only_a_new_size_empties_the_entry_and_waits_for_a_new_frame() {
+    let mut f = Fixture::new();
+    f.client.set_accepting_input(true);
+    f.event(f.role, 0, &[11, 640, 480]);
+    f.event(f.keyboard, 1, &[1, f.surface, 0]);
+    f.event(f.lock, 0, &[]);
+    f.dispatch();
+    assert!(f.client.state.xkb.load_named_layout("us", ""));
+    f.event(f.keyboard, 4, &[2, 0, 0, 0, 0]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    let buffers = f.requests_for_first_frame(11, 640, 480, 1);
+    let clears = f.client.input().clears;
+
+    // Sway says the size again, twice, when the screen comes back on after a sleep (#315).
+    f.event(f.keyboard, 3, &[3, 0, 30, 1]); // a
+    f.event(f.role, 0, &[12, 640, 480]);
+    f.event(f.keyboard, 3, &[4, 0, 48, 1]); // b
+    f.event(f.role, 0, &[13, 640, 480]);
+    f.dispatch();
+    assert!(f.client.can_unlock());
+    assert_eq!(f.client.input().keys, [keysyms::KEY_a, keysyms::KEY_b]);
+    assert_eq!(f.client.input().clears, clears);
+    // The newest one is still answered with a frame.
+    assert_eq!(f.paint(), 1);
+    let ack = f.request();
+    assert_eq!((ack.object, ack.opcode, ack.arg(0)), (f.role, 1, 13));
+    f.requests_for_commit(buffers[1], 640, 480, 1);
+
+    f.event(f.role, 0, &[14, 800, 600]);
+    f.event(f.role, 0, &[15, 640, 480]); // back again, before the new size was drawn
+    f.event(f.keyboard, 3, &[5, 0, 46, 1]); // c
+    f.dispatch();
+    assert!(!f.client.can_unlock());
+    assert_eq!(f.client.input().keys, [keysyms::KEY_a, keysyms::KEY_b]);
+    assert_eq!(f.client.input().clears, clears + 2);
+}
+
+#[test]
 fn resume_sync_accepts_only_later_keys_in_the_same_dispatch() {
     let mut f = Fixture::new();
     f.event(f.role, 0, &[11, 640, 480]);
@@ -418,7 +457,7 @@ fn resizing_an_unfocused_form_past_the_limit_frees_its_pool_for_a_waiting_output
 
 #[test]
 fn an_oversized_focused_form_waits_boundedly_for_an_alternate_buffer_release() {
-    for release in [true, false] {
+    for (resized, release) in [(true, true), (true, false), (false, false)] {
         let mut f = Fixture::new();
         f.event(f.role, 0, &[11, 640, 480]);
         f.event(f.keyboard, 1, &[1, f.surface, 0]);
@@ -440,10 +479,19 @@ fn an_oversized_focused_form_waits_boundedly_for_an_alternate_buffer_release() {
         f.requests_for_commit(buffers[1], 640, 480, 1);
 
         f.event(focused_role, 0, &[14, 5120, 2880]);
-        f.event(f.role, 0, &[15, 640, 480]);
+        if resized {
+            f.event(f.role, 0, &[15, 800, 600]);
+        }
+        f.event(f.role, 0, &[16, 640, 480]);
         f.dispatch();
         assert_eq!(f.paint(), 0);
         assert!(!f.client.can_unlock());
+        if !resized {
+            // The other form is still on its screen, so it can have the keyboard at once.
+            assert!(f.client.release_deadline.is_none());
+            assert_eq!(f.client.state.focus, None);
+            continue;
+        }
         assert!(f.client.release_deadline.is_some());
         if release {
             f.event(buffers[0], 0, &[]);

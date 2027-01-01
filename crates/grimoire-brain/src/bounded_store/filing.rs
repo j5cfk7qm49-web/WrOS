@@ -1353,7 +1353,6 @@ fn verify_path_until(
     }
 }
 
-// None means absent. A symlink is an occupant, never a path to follow.
 fn matches_inode(root: &Directory<'_>, path: &str, media: &Media, inode: &Inode) -> Result<bool> {
     let Some(file) = verify_path(root, path, media)? else {
         return Ok(false);

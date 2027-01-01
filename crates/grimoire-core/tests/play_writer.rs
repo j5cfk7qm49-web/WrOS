@@ -1,0 +1,45 @@
+//! The page alone, played by a writer who does everything in random order.
+//! It's the quick half of `src/ui_tests/player.rs`, which plays the whole desk.
+#![cfg(test)]
+
+#[path = "writer/alone.rs"]
+mod alone;
+mod writer;
+
+use alone::Alone;
+use writer::hunt::{Dice, Round, hunt};
+use writer::page::{Act, Page, Scene, Words, any};
+
+fn play(acts: &[(Act, u64)], round: &mut Round) {
+    let mut alone = Alone::new("");
+    let mut scene = Scene::new("");
+    let mut clip = Vec::new();
+    let mut words = Words::default();
+    for &(act, seed) in acts {
+        let mut page = Page {
+            hands: &mut alone,
+            scene: &mut scene,
+            clip: &mut clip,
+            words: &mut words,
+            round: &mut *round,
+        };
+        if let Err(fault) = page.act(act, &mut Dice(seed)) {
+            round.fault = Some(fault);
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_page_keeps_every_word_whatever_a_writer_does() {
+    hunt(
+        "the page alone",
+        300,
+        4,
+        |seed| {
+            let mut dice = Dice(seed.wrapping_mul(7919) + 1);
+            (0..40).map(|_| (any(&mut dice), dice.next())).collect()
+        },
+        |_, acts, round| play(acts, round),
+    );
+}

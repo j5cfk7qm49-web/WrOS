@@ -5,9 +5,17 @@
 //! visual — pressing Down inside a wrapped paragraph moves one screen row, not
 //! one paragraph, which is the only behaviour that feels right for prose.
 
+use crate::clean::{At, Look};
+use crate::letters;
 use crate::measure::{self, Counts, Mutation, Origin};
+use numbering::Form;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use unicode_width::UnicodeWidthChar;
+
+mod numbering;
+mod shown;
 
 /// Typing pauses longer than this start a new undo step.
 const PAUSE: Duration = Duration::from_millis(1200);
@@ -36,6 +44,7 @@ struct Snap {
     /// Optional (before, after) document metadata (e.g. YAML front matter)
     /// tied to a whole-scene restore step.
     meta: Option<(Option<String>, Option<String>)>,
+    project_replace: Option<u64>,
 }
 
 /// A scene's undo and redo, kept when you switch to another scene so coming
@@ -48,11 +57,26 @@ pub struct History {
 }
 
 /// One visual row: a char range within a logical line.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct VisRow {
     pub line: usize,
     pub start: usize,
     pub end: usize,
+    /// Empty columns before it: the sign of a list, or the middle of the page.
+    pub pad: usize,
+    /// How far it is under the row with its words: 1 under a heading in big
+    /// letters, 1 and on beside a picture. Such a row holds nothing of its own.
+    pub lower: u16,
+}
+
+/// What a cut took from the lines around it for want of words, and what comes
+/// in their place gives back.
+#[derive(Clone, Copy, Default)]
+struct Lost {
+    /// The number of an item that now stands inside a paragraph, as words.
+    number: Option<u32>,
+    /// How many empty lines below no longer belong to the paragraph.
+    breaks: usize,
 }
 
 pub struct Editor {
@@ -65,10 +89,31 @@ pub struct Editor {
     pub scroll: usize,
     /// Remembered column for vertical movement.
     goal: Option<usize>,
+    /// The cursor is at the end of a row that wraps without a space (Chinese,
+    /// one very long word), not at the start of the next. In the text the two
+    /// are the same place.
+    at_end: bool,
     /// Where a drag started, as (line, char). Selection runs from here to the
     /// cursor, in whichever order they happen to be.
     anchor: Option<(usize, usize)>,
+    /// Keep the marks out of sight (see [`crate::clean`]).
+    pub clean: bool,
+    /// Keep the scene's list numbering when the formatting signs are shown.
+    scene_lists: bool,
+    /// Large headings take two rows, and each of their letters twice the room.
+    pub big: bool,
+    /// The rows under each picture that is shown, by the file a line names.
+    pub pictures: std::sync::Arc<std::collections::HashMap<String, u16>>,
+    /// What the sources are called, for the citations.
+    pub names: Arc<HashMap<String, String>>,
+    /// How the next letter looks, when its place says otherwise.
+    look: Option<Look>,
+    /// The two sides of what was just cut, when the line they make can't say
+    /// how each of them looks. Whatever comes between them next needs both.
+    sides: Option<(String, String)>,
+    lost: Lost,
     hist: History,
+    paragraphs: RefCell<Option<Vec<At>>>,
     measuring: bool,
     mutations: Vec<Mutation>,
     instance: u64,
@@ -80,6 +125,9 @@ fn clean_insert(text: &str, origin: Origin) -> String {
     if origin != Origin::Paste {
         return text;
     }
+    // Word's line break inside a paragraph, a page break, and the three that
+    // Unicode has of its own.
+    let text = text.replace(['\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
     text.chars()
         .filter_map(|c| match c {
             '\t' => Some(' '),
@@ -98,12 +146,22 @@ impl Clone for Editor {
             cx: self.cx,
             scroll: self.scroll,
             goal: self.goal,
+            at_end: self.at_end,
             anchor: self.anchor,
+            clean: self.clean,
+            scene_lists: self.scene_lists,
+            names: self.names.clone(),
+            look: self.look,
+            sides: self.sides.clone(),
+            lost: self.lost,
             hist: self.hist.clone(),
+            paragraphs: RefCell::default(),
             measuring: self.measuring,
             mutations: self.mutations.clone(),
             instance: Self::next_instance(),
             revision: self.revision,
+            big: self.big,
+            pictures: std::sync::Arc::clone(&self.pictures),
         }
     }
 }
@@ -125,13 +183,30 @@ impl Editor {
             cx: 0,
             scroll: 0,
             goal: None,
+            at_end: false,
             anchor: None,
+            clean: false,
+            scene_lists: false,
+            big: false,
+            pictures: Default::default(),
+            names: Arc::default(),
+            look: None,
+            sides: None,
+            lost: Lost::default(),
             hist: History::default(),
+            paragraphs: RefCell::default(),
             measuring: false,
             mutations: Vec::new(),
             instance: Self::next_instance(),
             revision: 0,
         }
+    }
+
+    /// A writing buffer, even when its formatting signs are visible.
+    pub fn from_scene(s: &str) -> Self {
+        let mut editor = Self::from_text(s);
+        editor.scene_lists = true;
+        editor
     }
 
     /// Opt-in metadata-only operation measurement. Reading/loading/drawing a
@@ -254,16 +329,23 @@ impl Editor {
             counts: Counts::default(),
             measured: self.measuring,
             meta: None,
+            project_replace: None,
         }
     }
 
     fn restore(&mut self, s: Snap) {
         self.revision = self.revision.saturating_add(1);
         self.lines = s.lines;
+        *self.paragraphs.get_mut() = None;
         self.cy = s.cy.min(self.lines.len().saturating_sub(1));
         self.cx = s.cx.min(self.line_len(self.cy));
-        self.goal = None;
+        self.settle();
         self.anchor = None;
+    }
+
+    /// Keep the next edit separate from the current run of typing.
+    pub fn end_undo_group(&mut self) {
+        self.hist.last = None;
     }
 
     /// Record the state before an edit, starting a new undo step when this
@@ -315,6 +397,7 @@ impl Editor {
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
+        cur.project_replace = s.project_replace;
         cur.meta = s.meta.as_ref().map(|(before, after)| {
             let latest = current_meta.unwrap_or_else(|| after.clone());
             (before.clone(), latest)
@@ -359,6 +442,7 @@ impl Editor {
         let mut cur = self.snap();
         cur.counts = s.counts;
         cur.measured = s.measured;
+        cur.project_replace = s.project_replace;
         cur.meta = s.meta.as_ref().map(|(before, after)| {
             let latest = current_meta.unwrap_or_else(|| before.clone());
             (latest, after.clone())
@@ -404,20 +488,74 @@ impl Editor {
     pub fn set_text(&mut self, text: &str) {
         self.set_text_as(text, Origin::Programmatic);
     }
+    /// Take on a text that is being typed somewhere else (the source of this
+    /// scene). Only what differs counts as typed, a word is one step to undo
+    /// as it is here, and the cursor goes to where it was typed.
+    pub fn follow(&mut self, text: &str) {
+        let old = self.text();
+        if old == text {
+            return;
+        }
+        let same = |a: &mut dyn Iterator<Item = (char, char)>| -> usize {
+            a.take_while(|(x, y)| x == y)
+                .map(|(x, _)| x.len_utf8())
+                .sum()
+        };
+        let front = same(&mut old.chars().zip(text.chars()));
+        let back = same(&mut old[front..].chars().rev().zip(text[front..].chars().rev()));
+        let (out, new) = (
+            &old[front..old.len() - back],
+            &text[front..text.len() - back],
+        );
+        let kind = if out.contains('\n') || new.contains('\n') || new.chars().count() > 2 {
+            Edit::Whole
+        } else if new.is_empty() {
+            Edit::Delete
+        } else if new == " " {
+            Edit::Space
+        } else {
+            Edit::Letter
+        };
+        let place = |text: &str| {
+            let line = text.matches('\n').count();
+            (
+                line,
+                text.rsplit('\n').next().map_or(0, |l| l.chars().count()),
+            )
+        };
+        self.remember(kind);
+        self.measure_range(
+            place(&old[..front]),
+            place(&old[..old.len() - back]),
+            new,
+            Origin::Typing,
+        );
+        *self.paragraphs.get_mut() = None;
+        self.lines = text.split('\n').map(str::to_string).collect();
+        (self.cy, self.cx) = place(&text[..text.len() - back]);
+        self.settle();
+        self.anchor = None;
+    }
+
     /// Explicit whole-source restoration is distinct from typing or pasting.
     pub fn set_text_as(&mut self, text: &str, origin: Origin) {
         self.remember(Edit::Whole);
         let last = self.lines.len() - 1;
         self.measure_range((0, 0), (last, self.line_len(last)), text, origin);
+        self.adopt_text(text);
+        self.hist.last = Some((Edit::Whole, Instant::now()));
+    }
+
+    fn adopt_text(&mut self, text: &str) {
+        *self.paragraphs.get_mut() = None;
         self.lines = text.split('\n').map(|l| l.to_string()).collect();
         if self.lines.is_empty() {
             self.lines.push(String::new());
         }
         self.cy = self.cy.min(self.lines.len() - 1);
         self.cx = self.cx.min(self.line_len(self.cy));
-        self.goal = None;
+        self.settle();
         self.anchor = None;
-        self.hist.last = Some((Edit::Whole, Instant::now()));
     }
 
     /// Adopt a result whose counts came from actual replacement ranges (or
@@ -434,51 +572,160 @@ impl Editor {
         }
     }
 
-    /// Replace actual find ranges, in reverse source order, as one undo step.
-    /// Unchanged paragraphs/words are not represented as replacement input.
+    /// Replay a tree-level replacement and its shadow in the scene's own
+    /// history. Undo removes that shadow step, leaving earlier typing next
+    /// on the undo stack. The tree retains the redo.
+    pub fn adopt_project_replace(
+        &mut self,
+        text: &str,
+        step: u64,
+        origin: Origin,
+        counts: Counts,
+    ) -> bool {
+        if origin == Origin::Undo {
+            if self
+                .hist
+                .undo
+                .last()
+                .is_some_and(|s| s.project_replace == Some(step))
+            {
+                self.hist.undo.pop();
+            } else if self
+                .hist
+                .undo
+                .iter()
+                .any(|s| s.project_replace == Some(step))
+            {
+                // Somebody edited this scene since the replacement.
+                return false;
+            }
+            self.hist.redo.clear();
+            self.hist.last = None;
+            self.revision = self.revision.saturating_add(1);
+            self.adopt_text(text);
+            if self.measuring {
+                self.enqueue(origin, counts);
+            }
+        } else {
+            self.set_text_from_measured_operation(text, origin, counts);
+            if let Some(last) = self.hist.undo.last_mut() {
+                last.project_replace = Some(step);
+            }
+        }
+        true
+    }
+
+    /// Char ranges that find can select in a scene row.
+    pub fn find_in_line(
+        &self,
+        y: usize,
+        query: &str,
+        opts: crate::search::Opts,
+    ) -> Vec<(usize, usize)> {
+        self.lines.get(y).map_or_else(Vec::new, |line| {
+            crate::search::matches_in(line, self.at(y), query, opts)
+        })
+    }
+
+    /// Replace actual find ranges in reverse source order as one undo step.
     pub fn replace_matches(&mut self, query: &str, with: &str, opts: crate::search::Opts) -> usize {
-        self.replace_matching_ranges(with, |line| crate::search::matches_with(line, query, opts))
+        self.replace_matching_ranges(query, with, |editor, y| editor.find_in_line(y, query, opts))
     }
 
     /// Correct a drifted name using the exact-word and possessive rules.
     pub fn replace_name(&mut self, from: &str, to: &str) -> usize {
-        self.replace_matching_ranges(to, |line| crate::search::exact_name_matches(line, from))
+        self.replace_matching_ranges(from, to, |editor, y| {
+            crate::search::exact_name_matches(&editor.lines[y], from)
+        })
     }
 
     fn replace_matching_ranges(
         &mut self,
+        query: &str,
         with: &str,
-        matches: impl Fn(&str) -> Vec<(usize, usize)>,
+        matches: impl Fn(&Self, usize) -> Vec<(usize, usize)>,
     ) -> usize {
-        let hits: Vec<_> = self
-            .lines
-            .iter()
-            .enumerate()
-            .flat_map(|(line, text)| matches(text).into_iter().map(move |(a, b)| (line, a, b)))
-            .collect();
-        if hits.is_empty() {
-            return 0;
-        }
+        // What goes in is worked out for the whole line first, as in a
+        // replace across the project, so both write the same signs.
         let old = (self.cy, self.cx);
-        self.remember(Edit::Whole);
-        for &(line, a, b) in hits.iter().rev() {
-            self.measure_range((line, a), (line, b), with, Origin::Replace);
-            let chars: Vec<char> = self.lines[line].chars().collect();
-            self.lines[line] = chars[..a].iter().chain(chars[b..].iter()).collect();
-            self.cy = line;
-            self.cx = a;
-            self.insert_raw(with);
+        let mut count = 0;
+        // All of it is found before the first change: after one, the whole
+        // scene would be read again to know what the next line is part of.
+        let found: Vec<_> = (0..self.lines.len())
+            .filter_map(|line| {
+                let hits = matches(self, line);
+                (!hits.is_empty()).then(|| (line, self.at(line), hits))
+            })
+            .collect();
+        // Work upwards so a replacement containing a line break cannot move
+        // the original ranges still to be changed.
+        for (line, at, hits) in found.into_iter().rev() {
+            if count == 0 {
+                self.remember(Edit::Whole);
+            }
+            count += hits.len();
+            let (out, put) = crate::search::spliced(&self.lines[line], &hits, query, with);
+            let marked = crate::clean::replace_marked(&self.lines[line], at, &hits, &put);
+            if self.measuring {
+                for ((a, b), text) in hits.into_iter().zip(put).rev() {
+                    self.measure_range((line, a), (line, b), &text, Origin::Replace);
+                }
+            }
+            let keep = Form::Keep(at.kind(&self.lines[line]).0, line);
+            let rows = marked.unwrap_or_else(|| out.split('\n').map(str::to_owned).collect());
+            let parts: Vec<_> = rows
+                .into_iter()
+                .enumerate()
+                .map(|(i, text)| (text, if i == 0 { keep } else { Form::Read }))
+                .collect();
+            if parts.len() > 1 {
+                self.cy = line;
+                self.cx = 0;
+            }
+            if self.clean || self.scene_lists {
+                self.write_rows(line..line + 1, parts);
+            } else {
+                let rows = parts.into_iter().map(|(text, _)| text);
+                self.replace_raw_rows(line..line + 1, rows);
+            }
         }
-        self.place(old.0, old.1);
-        self.hist.last = Some((Edit::Whole, Instant::now()));
-        hits.len()
+        if count > 0 {
+            self.place(old.0, old.1);
+            self.hist.last = Some((Edit::Whole, Instant::now()));
+        }
+        count
     }
 
     /// Put the cursor at (line, char), clamped, with nothing selected.
     pub fn place(&mut self, line: usize, ch: usize) {
         self.cy = line.min(self.lines.len().saturating_sub(1));
         self.cx = ch.min(self.line_len(self.cy));
+        self.settle();
+        self.anchor = None;
+    }
+
+    /// The same with what is selected kept, from where it began to here.
+    pub fn reach(&mut self, line: usize, ch: usize) {
+        let from = self.anchor;
+        self.place(line, ch);
+        self.anchor = from;
+    }
+
+    /// The cursor has gone somewhere new: forget what Up and Down were
+    /// aiming for.
+    fn settle(&mut self) {
         self.goal = None;
+        self.at_end = false;
+        self.look = None;
+        self.sides = None;
+        self.lost = Lost::default();
+    }
+
+    /// The text changed at the cursor, so nothing is selected any more: a
+    /// selection that a click or a drag left behind would reach into text that
+    /// isn't there.
+    fn edited(&mut self) {
+        self.settle();
         self.anchor = None;
     }
 
@@ -498,13 +745,17 @@ impl Editor {
         };
         self.remember(Edit::Whole);
         self.measure_range((l0, c0), (l1, c1), "", Origin::Typing);
+        if self.cut_clean((l0, c0), (l1, c1)) {
+            self.hist.last = Some((Edit::Letter, Instant::now()));
+            return true;
+        }
         let head: String = self.lines[l0].chars().take(c0).collect();
         let tail: String = self.lines[l1].chars().skip(c1).collect();
-        self.lines.splice(l0..=l1, [format!("{head}{tail}")]);
+        self.replace_raw_rows(l0..l1 + 1, [format!("{head}{tail}")]);
         self.cy = l0;
         self.cx = c0;
         self.anchor = None;
-        self.goal = None;
+        self.settle();
         // The deletion and whatever is typed next are one step.
         self.hist.last = Some((Edit::Letter, Instant::now()));
         true
@@ -538,10 +789,15 @@ impl Editor {
         self.measure_range((line, start), (line, end), with, origin);
         let head: String = chars[..start].iter().collect();
         let tail: String = chars[end..].iter().collect();
-        self.lines[line] = format!("{head}{with}{tail}");
         self.cy = line;
         self.cx = start + with.chars().count();
-        self.goal = None;
+        if self.clean {
+            let form = self.keep(line);
+            self.write_line(line, format!("{head}{with}{tail}"), form);
+        } else {
+            self.replace_raw_rows(line..line + 1, [format!("{head}{with}{tail}")]);
+        }
+        self.settle();
         self.anchor = None;
         self.hist.last = Some((Edit::Whole, Instant::now()));
     }
@@ -557,16 +813,20 @@ impl Editor {
     /// without changing selection.
     pub fn word_at_cursor(&self) -> Option<(usize, usize, usize)> {
         let chars: Vec<char> = self.lines.get(self.cy)?.chars().collect();
-        let is_word = is_word_char;
-        let mut start = self.cx.min(chars.len());
-        while start > 0 && is_word(chars[start - 1]) {
+        let (start, end) = Self::word_span(&chars, self.cx)?;
+        Some((self.cy, start, end))
+    }
+
+    fn word_span(chars: &[char], at: usize) -> Option<(usize, usize)> {
+        let mut start = at.min(chars.len());
+        while start > 0 && letters::in_word(chars, start - 1) {
             start -= 1;
         }
-        let mut end = self.cx.min(chars.len());
-        while end < chars.len() && is_word(chars[end]) {
+        let mut end = at.min(chars.len());
+        while end < chars.len() && letters::in_word(chars, end) {
             end += 1;
         }
-        (end > start).then_some((self.cy, start, end))
+        (end > start).then_some((start, end))
     }
 
     /// Put `mark` on both sides of the selection (or the word at the cursor),
@@ -574,6 +834,9 @@ impl Editor {
     /// One paragraph at a time. The words stay selected, so pressing it
     /// again undoes it. False if there was nothing to mark.
     pub fn toggle_wrap(&mut self, mark: &str) -> bool {
+        if self.clean {
+            return self.toggle_look(mark.len() - 1);
+        }
         let (line, a, b) = match self.selection() {
             Some(((l0, c0), (l1, c1))) if l0 == l1 && c0 < c1 => (l0, c0, c1),
             Some(_) => return false,
@@ -583,6 +846,25 @@ impl Editor {
             },
         };
         let chars: Vec<char> = self.lines[line].chars().collect();
+        // "*very *" isn't italic to anything that reads Markdown, so a space
+        // picked up with the words stays outside the marks.
+        let (mut a, mut b) = (a, b);
+        if self.scene_lists && !self.at(line).source {
+            let face = self.dressed(line);
+            a = a.max(face.front);
+            if face.goes_on {
+                b = b.min(chars.len() - 1);
+            }
+        }
+        while a < b && chars[a].is_whitespace() {
+            a += 1;
+        }
+        while b > a && chars[b - 1].is_whitespace() {
+            b -= 1;
+        }
+        if a >= b {
+            return false;
+        }
         let m: Vec<char> = mark.chars().collect();
         let n = m.len();
         // Odd runs carry italics, possibly alongside bold. An even run carries bold alone.
@@ -618,7 +900,7 @@ impl Editor {
         );
         let mut chars: Vec<char> = self.lines[line].chars().collect();
         chars.splice(right_start..right_end, insert.chars());
-        self.lines[line] = chars.into_iter().collect();
+        self.replace_raw_rows(line..line + 1, [chars.into_iter().collect()]);
         self.measure_range(
             (line, left_start),
             (line, left_end),
@@ -627,7 +909,7 @@ impl Editor {
         );
         let mut chars: Vec<char> = self.lines[line].chars().collect();
         chars.splice(left_start..left_end, insert.chars());
-        self.lines[line] = chars.into_iter().collect();
+        self.replace_raw_rows(line..line + 1, [chars.into_iter().collect()]);
         self.hist.last = Some((Edit::Whole, Instant::now()));
         self.select((line, sel.0), (line, sel.1));
         true
@@ -646,7 +928,7 @@ impl Editor {
         }
         self.remember(Edit::Whole);
         self.measure_range((self.cy, self.cx), (self.cy, self.cx), &text, origin);
-        self.insert_raw(&text);
+        self.insert_raw(&text, origin);
     }
 
     /// Paste/replace a selection as ONE undo step, including an empty or
@@ -663,22 +945,27 @@ impl Editor {
         self.remember(Edit::Whole);
         let normalized = clean_insert(text, origin);
         self.measure_range((l0, c0), (l1, c1), &normalized, origin);
-        let head: String = self.lines[l0].chars().take(c0).collect();
-        let tail: String = self.lines[l1].chars().skip(c1).collect();
-        self.lines.splice(l0..=l1, [format!("{head}{tail}")]);
-        self.cy = l0;
-        self.cx = c0;
-        self.anchor = None;
-        self.goal = None;
+        if !self.cut_clean((l0, c0), (l1, c1)) {
+            let head: String = self.lines[l0].chars().take(c0).collect();
+            let tail: String = self.lines[l1].chars().skip(c1).collect();
+            self.replace_raw_rows(l0..l1 + 1, [format!("{head}{tail}")]);
+            self.cy = l0;
+            self.cx = c0;
+            self.anchor = None;
+            self.settle();
+        }
 
         if !normalized.is_empty() {
-            self.insert_raw(&normalized);
+            self.insert_raw(&normalized, origin);
         }
         self.hist.last = Some((Edit::Whole, Instant::now()));
     }
 
     /// Already normalized, with undo captured by the caller.
-    fn insert_raw(&mut self, text: &str) {
+    fn insert_raw(&mut self, text: &str, origin: Origin) {
+        if self.put_lines_clean(&text.split('\n').collect::<Vec<_>>(), origin) {
+            return;
+        }
         let chars = self.line_chars(self.cy);
         let at = self.cx.min(chars.len());
         let head: String = chars[..at].iter().collect();
@@ -690,11 +977,25 @@ impl Editor {
         let end_line = self.cy + n - 1;
         let end_col = if n == 1 { at + last_len } else { last_len };
         parts[n - 1].push_str(&tail);
-        self.lines.splice(self.cy..=self.cy, parts);
+        let start = self.cy;
         self.cy = end_line;
         self.cx = end_col;
-        self.goal = None;
+        self.replace_raw_rows(start..start + 1, parts);
+        self.edited();
         self.hist.last = Some((Edit::Whole, Instant::now()));
+    }
+
+    fn replace_raw_rows(
+        &mut self,
+        old: std::ops::Range<usize>,
+        new: impl IntoIterator<Item = String, IntoIter: ExactSizeIterator>,
+    ) {
+        if self.clean || self.scene_lists {
+            self.write_rows(old, new.into_iter().map(|text| (text, Form::Read)));
+        } else {
+            self.lines.splice(old, new);
+            *self.paragraphs.get_mut() = None;
+        }
     }
 
     fn line_chars(&self, y: usize) -> Vec<char> {
@@ -710,100 +1011,123 @@ impl Editor {
     /// Wrap every logical line to `width`, producing the visual row list.
     pub fn layout(&self, width: usize) -> Vec<VisRow> {
         let width = width.max(1);
-        let mut rows = Vec::new();
-        for (i, line) in self.lines.iter().enumerate() {
-            let chars: Vec<char> = line.chars().collect();
-            if chars.is_empty() {
-                rows.push(VisRow {
-                    line: i,
-                    start: 0,
-                    end: 0,
-                });
+        let mut rows = Vec::with_capacity(self.lines.len());
+        for (line, text) in self.lines.iter().enumerate() {
+            if self.clean && !crate::clean::plain(text, self.at(line)) {
+                self.wrap_clean(line, width, &mut rows);
                 continue;
             }
-            let mut start = 0usize;
-            while start < chars.len() {
-                let mut w = 0usize;
-                let mut last_space: Option<usize> = None;
+            let chars: Vec<char> = text.chars().collect();
+            let columns = letters::widths(&chars);
+            let mut start = 0;
+            loop {
+                let mut w = 0;
                 let mut end = start;
-                while end < chars.len() {
-                    let cw = char_width(chars[end]);
-                    if w + cw > width {
-                        break;
-                    }
-                    w += cw;
-                    if chars[end] == ' ' {
-                        last_space = Some(end);
-                    }
+                let mut good_break = None;
+                while end < chars.len() && w + columns[end] <= width {
+                    w += columns[end];
                     end += 1;
+                    if end < chars.len() && letters::may_break(&chars, end) {
+                        good_break = Some(end);
+                    }
                 }
-                if end >= chars.len() {
-                    rows.push(VisRow {
-                        line: i,
-                        start,
-                        end: chars.len(),
-                    });
+                if end < chars.len() {
+                    // A word longer than the row breaks where the row ends,
+                    // and a row holds one letter at least.
+                    end = good_break.unwrap_or(end.max(letters::after(&chars, start)));
+                }
+                rows.push(VisRow {
+                    line,
+                    start,
+                    end,
+                    ..VisRow::default()
+                });
+                start = end;
+                if start >= chars.len() {
                     break;
                 }
-                // Prefer breaking after the last space that fits.
-                let brk = match last_space {
-                    Some(sp) if sp + 1 > start => sp + 1,
-                    _ => end.max(start + 1),
-                };
-                rows.push(VisRow {
-                    line: i,
-                    start,
-                    end: brk,
-                });
-                start = brk;
             }
-        }
-        if rows.is_empty() {
-            rows.push(VisRow {
-                line: 0,
-                start: 0,
-                end: 0,
-            });
         }
         rows
     }
 
+    /// Whether the paragraph goes on in the row after row `i`.
+    fn wraps_on(&self, rows: &[VisRow], i: usize) -> bool {
+        let next = rows.iter().skip(i + 1).find(|r| r.lower == 0);
+        next.is_some_and(|n| n.line == rows[i].line)
+    }
+
+    /// The row that holds the words where `i` is.
+    fn upper(rows: &[VisRow], i: usize) -> usize {
+        i - usize::from(rows[i].lower).min(i)
+    }
+
     /// Which visual row the cursor sits on, and its display column.
     pub fn cursor_vis(&self, rows: &[VisRow]) -> (usize, usize) {
-        let mut best = 0usize;
-        for (i, r) in rows.iter().enumerate() {
-            if r.line != self.cy {
-                continue;
-            }
-            best = i;
-            if self.cx >= r.start && self.cx < r.end {
+        let here = (self.cy, self.cx);
+        let mut i = rows
+            .partition_point(|r| (r.line, r.start) <= here)
+            .saturating_sub(1);
+        i = Self::upper(rows, i);
+        if self.at_end
+            && i > 0
+            && (rows[i].line, rows[i].start) == here
+            && rows[i - 1].line == rows[i].line
+        {
+            i = Self::upper(rows, i - 1);
+        }
+        let r = rows[i];
+        if self.clean {
+            return (i, self.column_clean(&r));
+        }
+        let columns = letters::widths(&self.line_chars(r.line));
+        let upto = self.cx.min(columns.len()).max(r.start);
+        (i, columns[r.start..upto].iter().sum())
+    }
+
+    /// Put the cursor on row `i`, at the letter nearest to column `col`. Past
+    /// the end of a row that wraps, that is after its last word: the place
+    /// after the space is the start of the next row.
+    fn go_to(&mut self, rows: &[VisRow], i: usize, col: usize) {
+        let i = Self::upper(rows, i);
+        if self.clean {
+            return self.go_to_clean(rows, i, col);
+        }
+        let r = rows[i];
+        let chars = self.line_chars(r.line);
+        let columns = letters::widths(&chars);
+        let mut w = 0;
+        let mut x = r.start;
+        while x < r.end {
+            let next = letters::after(&chars, x).min(r.end);
+            w += columns[x..next].iter().sum::<usize>();
+            if w > col {
                 break;
             }
-            if self.cx == r.end {
-                // End of a wrapped segment: stay on this row unless another
-                // row for the same line starts here.
-                let continues = rows
-                    .get(i + 1)
-                    .map(|n| n.line == self.cy && n.start == self.cx)
-                    .unwrap_or(false);
-                if !continues {
-                    break;
-                }
+            x = next;
+        }
+        self.settle();
+        if x == r.end && self.wraps_on(rows, i) {
+            if chars[x - 1] == ' ' {
+                x -= 1;
+            } else {
+                self.at_end = true;
             }
         }
-        let r = rows[best];
-        let col = self.lines[r.line]
-            .chars()
-            .skip(r.start)
-            .take(self.cx.saturating_sub(r.start))
-            .map(char_width)
-            .sum();
-        (best, col)
+        (self.cy, self.cx) = (r.line, x);
     }
 
     // ---- editing ----------------------------------------------------------
 
     pub fn insert(&mut self, ch: char) {
+        match ch {
+            '\n' | '\r' => return self.newline(),
+            c if c.is_control() && c != '\t' => return,
+            _ => {}
+        }
+        if self.insert_clean(ch) {
+            return;
+        }
         self.remember(if ch.is_whitespace() {
             Edit::Space
         } else {
@@ -818,129 +1142,150 @@ impl Editor {
         let mut chars = self.line_chars(self.cy);
         let at = self.cx.min(chars.len());
         chars.insert(at, ch);
-        self.lines[self.cy] = chars.into_iter().collect();
         self.cx = at + 1;
-        self.goal = None;
+        self.replace_raw_rows(self.cy..self.cy + 1, [chars.into_iter().collect()]);
+        self.edited();
     }
 
     pub fn newline(&mut self) {
+        if self.newline_clean() {
+            return;
+        }
         self.remember(Edit::Whole);
         self.measure_range((self.cy, self.cx), (self.cy, self.cx), "\n", Origin::Typing);
         let chars = self.line_chars(self.cy);
         let at = self.cx.min(chars.len());
         let rest: String = chars[at..].iter().collect();
         let keep: String = chars[..at].iter().collect();
-        self.lines[self.cy] = keep;
-        self.lines.insert(self.cy + 1, rest);
+        let y = self.cy;
         self.cy += 1;
         self.cx = 0;
-        self.goal = None;
+        self.replace_raw_rows(y..y + 1, [keep, rest]);
+        self.edited();
     }
 
     pub fn backspace(&mut self) {
-        if self.cx == 0 && self.cy == 0 {
+        if self.backspace_clean() || (self.cx == 0 && self.cy == 0) {
             return;
         }
         self.remember(Edit::Delete);
+        let mut chars = self.line_chars(self.cy);
+        let from = letters::rubbed_out(&chars, self.cx);
         let start = if self.cx > 0 {
-            (self.cy, self.cx - 1)
+            (self.cy, from)
         } else {
             (self.cy - 1, self.line_len(self.cy - 1))
         };
         self.measure_range(start, (self.cy, self.cx), "", Origin::Typing);
         if self.cx > 0 {
-            let mut chars = self.line_chars(self.cy);
-            chars.remove(self.cx - 1);
-            self.lines[self.cy] = chars.into_iter().collect();
-            self.cx -= 1;
+            chars.drain(from..self.cx);
+            self.cx = from;
+            self.replace_raw_rows(self.cy..self.cy + 1, [chars.into_iter().collect()]);
         } else if self.cy > 0 {
-            let cur = self.lines.remove(self.cy);
             self.cy -= 1;
             self.cx = self.line_len(self.cy);
-            self.lines[self.cy].push_str(&cur);
+            let joined = self.lines[self.cy].clone() + &self.lines[self.cy + 1];
+            self.replace_raw_rows(self.cy..self.cy + 2, [joined]);
         }
-        self.goal = None;
+        self.edited();
     }
 
     pub fn delete(&mut self) {
+        if self.delete_clean() {
+            return;
+        }
         let len = self.line_len(self.cy);
         if self.cx >= len && self.cy + 1 >= self.lines.len() {
             return;
         }
         self.remember(Edit::Delete);
+        let mut chars = self.line_chars(self.cy);
+        let to = letters::after(&chars, self.cx);
         let end = if self.cx < len {
-            (self.cy, self.cx + 1)
+            (self.cy, to)
         } else {
             (self.cy + 1, 0)
         };
         self.measure_range((self.cy, self.cx), end, "", Origin::Typing);
         if self.cx < len {
-            let mut chars = self.line_chars(self.cy);
-            chars.remove(self.cx);
-            self.lines[self.cy] = chars.into_iter().collect();
+            chars.drain(self.cx..to);
+            self.replace_raw_rows(self.cy..self.cy + 1, [chars.into_iter().collect()]);
         } else if self.cy + 1 < self.lines.len() {
-            let next = self.lines.remove(self.cy + 1);
-            self.lines[self.cy].push_str(&next);
+            let joined = self.lines[self.cy].clone() + &self.lines[self.cy + 1];
+            self.replace_raw_rows(self.cy..self.cy + 2, [joined]);
         }
-        self.goal = None;
+        self.edited();
     }
 
     // ---- movement ---------------------------------------------------------
 
     pub fn left(&mut self) {
+        if self.clean {
+            return self.step_clean(false);
+        }
         if self.cx > 0 {
-            self.cx -= 1;
+            self.cx = letters::before(&self.line_chars(self.cy), self.cx);
         } else if self.cy > 0 {
             self.cy -= 1;
             self.cx = self.line_len(self.cy);
         }
-        self.goal = None;
+        self.settle();
     }
 
     pub fn right(&mut self) {
-        if self.cx < self.line_len(self.cy) {
-            self.cx += 1;
+        if self.clean {
+            return self.step_clean(true);
+        }
+        let chars = self.line_chars(self.cy);
+        if self.cx < chars.len() {
+            self.cx = letters::after(&chars, self.cx);
         } else if self.cy + 1 < self.lines.len() {
             self.cy += 1;
             self.cx = 0;
         }
-        self.goal = None;
+        self.settle();
     }
 
     /// Back to the start of this word, or the one before.
     pub fn word_left(&mut self) {
+        if self.clean {
+            return self.word_clean(false);
+        }
         if self.cx == 0 {
             self.left();
             return;
         }
         let chars = self.line_chars(self.cy);
         let mut i = self.cx.min(chars.len());
-        while i > 0 && !is_word_char(chars[i - 1]) {
+        while i > 0 && !letters::in_word(&chars, i - 1) {
             i -= 1;
         }
-        while i > 0 && is_word_char(chars[i - 1]) {
+        while i > 0 && letters::in_word(&chars, i - 1) {
             i -= 1;
         }
         self.cx = i;
-        self.goal = None;
+        self.settle();
     }
 
     /// On to the end of this word, or the next.
     pub fn word_right(&mut self) {
+        if self.clean {
+            return self.word_clean(true);
+        }
         let chars = self.line_chars(self.cy);
         if self.cx >= chars.len() {
             self.right();
             return;
         }
         let mut i = self.cx;
-        while i < chars.len() && !is_word_char(chars[i]) {
+        while i < chars.len() && !letters::in_word(&chars, i) {
             i += 1;
         }
-        while i < chars.len() && is_word_char(chars[i]) {
+        while i < chars.len() && letters::in_word(&chars, i) {
             i += 1;
         }
         self.cx = i;
-        self.goal = None;
+        self.settle();
     }
 
     /// Delete back to the start of the word, as one undo step.
@@ -970,31 +1315,34 @@ impl Editor {
     /// The very top of the scene, or the very end. A selection being made
     /// with Shift stays.
     pub fn scene_start(&mut self) {
-        (self.cy, self.cx, self.goal) = (0, 0, None);
+        (self.cy, self.cx) = (0, self.line_start(0));
+        self.settle();
     }
 
     pub fn scene_end(&mut self) {
         let last = self.lines.len().saturating_sub(1);
-        (self.cy, self.cx, self.goal) = (last, self.line_len(last), None);
+        (self.cy, self.cx) = (last, self.line_len(last));
+        self.settle();
     }
 
     /// The start of this paragraph, or the one before.
     pub fn paragraph_up(&mut self) {
-        if self.cx == 0 && self.cy > 0 {
+        if self.cx <= self.line_start(self.cy) && self.cy > 0 {
             self.cy -= 1;
         }
-        (self.cx, self.goal) = (0, None);
+        self.cx = self.line_start(self.cy);
+        self.settle();
     }
 
     /// The start of the next paragraph.
     pub fn paragraph_down(&mut self) {
         if self.cy + 1 < self.lines.len() {
             self.cy += 1;
-            self.cx = 0;
+            self.cx = self.line_start(self.cy);
         } else {
             self.cx = self.line_len(self.cy);
         }
-        self.goal = None;
+        self.settle();
     }
 
     /// Start a selection here if there isn't one, so a move grows it.
@@ -1006,7 +1354,14 @@ impl Editor {
 
     /// Select the word at the cursor (a double click); true if there was one.
     pub fn select_word(&mut self) -> bool {
-        match self.word_at_cursor() {
+        let word = if self.clean {
+            let face = self.face(self.cy);
+            Self::word_span(&face.letters(), face.slot(self.cx))
+                .map(|(a, b)| (self.cy, face.place(a), face.place(b)))
+        } else {
+            self.word_at_cursor()
+        };
+        match word {
             Some((line, a, b)) => {
                 self.select((line, a), (line, b));
                 true
@@ -1023,14 +1378,27 @@ impl Editor {
 
     pub fn home(&mut self, rows: &[VisRow]) {
         let (r, _) = self.cursor_vis(rows);
-        self.cx = rows[r].start;
-        self.goal = None;
+        self.cx = match rows[r].start {
+            0 => self.line_start(rows[r].line),
+            start => start,
+        };
+        self.settle();
     }
 
+    /// The end of the row: after its last word, on a row that wraps.
     pub fn end(&mut self, rows: &[VisRow]) {
         let (r, _) = self.cursor_vis(rows);
-        self.cx = rows[r].end;
-        self.goal = None;
+        self.go_to(rows, r, usize::MAX);
+        let start = rows[r].start.max(self.line_start(self.cy));
+        let chars = self.line_chars(self.cy);
+        if self.wraps_on(rows, r)
+            && start < self.cx
+            && chars[start..self.cx].iter().any(|c| *c != ' ')
+        {
+            while self.cx > start && chars[self.cx - 1] == ' ' {
+                self.cx -= 1;
+            }
+        }
     }
 
     pub fn up(&mut self, rows: &[VisRow]) {
@@ -1044,13 +1412,15 @@ impl Editor {
     fn vmove(&mut self, rows: &[VisRow], delta: isize) {
         let (r, col) = self.cursor_vis(rows);
         let goal = self.goal.unwrap_or(col);
-        let target = r as isize + delta;
+        let mut target = r as isize + delta;
+        if delta > 0 {
+            let under = rows.iter().skip(r + 1).take_while(|r| r.lower > 0);
+            target += under.count() as isize;
+        }
         if target < 0 || target as usize >= rows.len() {
             return;
         }
-        let t = rows[target as usize];
-        self.cy = t.line;
-        self.cx = char_at_width(&self.lines[t.line], t.start, t.end, goal);
+        self.go_to(rows, target as usize, goal);
         self.goal = Some(goal);
     }
 
@@ -1094,7 +1464,19 @@ impl Editor {
     }
 
     pub fn selected_text(&self) -> Option<String> {
+        self.selected_text_with_form(false)
+    }
+
+    /// Text for Cut. A whole formatted paragraph can be pasted as one again.
+    pub fn selected_text_for_cut(&self) -> Option<String> {
+        self.selected_text_with_form(true)
+    }
+
+    fn selected_text_with_form(&self, cutting: bool) -> Option<String> {
         let ((l0, c0), (l1, c1)) = self.selection()?;
+        if let Some(text) = self.copy_clean((l0, c0), (l1, c1), cutting) {
+            return Some(text);
+        }
         let take = |line: usize, from: usize, to: usize| -> String {
             self.lines[line]
                 .chars()
@@ -1133,10 +1515,7 @@ impl Editor {
         if rows.is_empty() {
             return;
         }
-        let r = rows[vis_row.min(rows.len() - 1)];
-        self.cy = r.line;
-        self.cx = char_at_width(&self.lines[r.line], r.start, r.end, col);
-        self.goal = None;
+        self.go_to(rows, vis_row.min(rows.len() - 1), col);
     }
 
     /// Keep the cursor row inside the viewport.
@@ -1167,45 +1546,21 @@ impl Editor {
         }
     }
 
+    /// Scroll up as long as the end of the text leaves rows empty below it,
+    /// but for the `below` that stay free.
+    pub fn fill_from_above(&mut self, rows: &[VisRow], height: usize, below: usize) {
+        let height = height.max(1);
+        let below = below.min(height.saturating_sub(1) / 2);
+        let most = (rows.len() + below).saturating_sub(height);
+        self.scroll = self.scroll.min(most);
+    }
+
     /// Typewriter scrolling: put the cursor's row in the middle of the pane
     /// (or as near as the top of the scene allows).
     pub fn centre_on_cursor(&mut self, rows: &[VisRow], height: usize) {
         let (r, _) = self.cursor_vis(rows);
         self.scroll = r.saturating_sub(height.max(1) / 2);
     }
-}
-
-/// The columns `c` takes on screen, the one measure the wrap and the cursor
-/// both use. The terminal draws a tab or other control character as nothing,
-/// and a combining accent on the letter before it, so those take no room.
-fn char_width(c: char) -> usize {
-    if c.is_control() {
-        0
-    } else {
-        c.width().unwrap_or(0)
-    }
-}
-
-/// Within char range [start,end) of `line`, find the char index nearest to
-/// display column `goal`.
-fn char_at_width(line: &str, start: usize, end: usize, goal: usize) -> usize {
-    let chars: Vec<char> = line.chars().collect();
-    let mut w = 0usize;
-    let mut i = start;
-    while i < end.min(chars.len()) {
-        let cw = char_width(chars[i]);
-        if w + cw > goal {
-            break;
-        }
-        w += cw;
-        i += 1;
-    }
-    i
-}
-
-/// Letters, digits, and the apostrophe inside "don't".
-fn is_word_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '\'' || c == '’'
 }
 
 #[cfg(test)]
@@ -1399,6 +1754,25 @@ mod tests {
     }
 
     #[test]
+    fn following_a_text_typed_elsewhere_undoes_by_the_word() {
+        let mut e = ed("one\ntwo");
+        for text in ["one\ntwo ", "one\ntwo b", "one\ntwo by", "one\ntwo by "] {
+            e.follow(text);
+        }
+        assert_eq!((e.cy, e.cx), (1, 7));
+        e.follow("one\nzwo by ");
+        assert_eq!((e.cy, e.cx), (1, 1));
+        e.follow("one\n\nzwo by ");
+        assert!(e.undo() && e.text() == "one\nzwo by ");
+        assert!(e.undo() && e.text() == "one\ntwo by ");
+        assert!(e.undo() && e.text() == "one\ntwo ");
+        assert!(e.undo() && e.text() == "one\ntwo");
+        assert!(!e.undo());
+        e.follow("one\ntwo");
+        assert!(!e.undo(), "nothing changed");
+    }
+
+    #[test]
     fn row_selection_clips_to_the_visual_row() {
         let mut e = ed("aaaabbbbcccc");
         e.cx = 2;
@@ -1409,6 +1783,8 @@ mod tests {
             line: 0,
             start: 4,
             end: 8,
+            pad: 0,
+            lower: 0,
         };
         assert_eq!(e.row_selection(mid), Some((4, 8)));
         // The first row is only selected from char 2.
@@ -1416,6 +1792,8 @@ mod tests {
             line: 0,
             start: 0,
             end: 4,
+            pad: 0,
+            lower: 0,
         };
         assert_eq!(e.row_selection(first), Some((2, 4)));
         // A row past the selection end is untouched.
@@ -1423,6 +1801,8 @@ mod tests {
             line: 0,
             start: 10,
             end: 12,
+            pad: 0,
+            lower: 0,
         };
         assert_eq!(e.row_selection(last), None);
     }
@@ -1439,7 +1819,9 @@ mod tests {
             e.row_selection(VisRow {
                 line: 0,
                 start: 0,
-                end: 3
+                end: 3,
+                pad: 0,
+                lower: 0,
             }),
             None
         );
@@ -1447,7 +1829,9 @@ mod tests {
             e.row_selection(VisRow {
                 line: 2,
                 start: 0,
-                end: 5
+                end: 5,
+                pad: 0,
+                lower: 0,
             }),
             None
         );
@@ -1455,7 +1839,9 @@ mod tests {
             e.row_selection(VisRow {
                 line: 1,
                 start: 0,
-                end: 3
+                end: 3,
+                pad: 0,
+                lower: 0,
             }),
             Some((0, 3))
         );
@@ -1551,6 +1937,273 @@ mod tests {
         assert!(!e.has_selection());
         assert_eq!(e.selected_text(), None);
     }
+    #[test]
+    fn end_stays_on_the_row_it_was_pressed_on() {
+        let mut e = ed("one two three four five six");
+        let rows = e.layout(10);
+        assert!(rows.len() > 2, "{rows:?}");
+        e.place(0, 1);
+        e.end(&rows);
+        assert_eq!(e.cursor_vis(&rows).0, 0, "still the first row");
+        assert_eq!(e.cx, 7, "after the last word that shows on it");
+        e.end(&rows);
+        assert_eq!(e.cx, 7, "and pressing it again stays there");
+        // The last row has nothing after it: its end is the paragraph's.
+        e.scene_end();
+        e.home(&rows);
+        e.end(&rows);
+        assert_eq!(e.cx, 27);
+    }
+
+    #[test]
+    fn up_never_sticks_on_a_row_shorter_than_where_you_were() {
+        // The second row is much shorter than the third.
+        let mut e = ed("aaaa bbbb cc dddddddddd eeeeeeeee");
+        let rows = e.layout(10);
+        e.scene_end();
+        let mut at = e.cursor_vis(&rows).0;
+        while at > 0 {
+            e.up(&rows);
+            assert_eq!(e.cursor_vis(&rows).0, at - 1, "one row up: {rows:?}");
+            at -= 1;
+        }
+        for want in 1..rows.len() {
+            e.down(&rows);
+            assert_eq!(e.cursor_vis(&rows).0, want, "one row down");
+        }
+    }
+
+    #[test]
+    fn a_click_past_the_end_of_a_wrapped_row_stays_on_it() {
+        let mut e = ed("one two three four five six");
+        let rows = e.layout(10);
+        e.click(&rows, 0, 60);
+        assert_eq!(e.cursor_vis(&rows).0, 0);
+    }
+
+    #[test]
+    fn every_kind_of_line_break_in_a_paste_is_a_line_break() {
+        // Word's manual line break is a vertical tab, and a web page can hold
+        // the Unicode ones. Left out, they run two words into one.
+        for br in [
+            "\n", "\r", "\r\n", "\u{b}", "\u{c}", "\u{85}", "\u{2028}", "\u{2029}",
+        ] {
+            let mut e = ed("");
+            e.insert_str(&format!("the first line{br}the second"));
+            assert_eq!(e.lines, ["the first line", "the second"], "{br:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_with_its_accent_in_two_pieces_is_one_word() {
+        // How a Mac spells "cafés" in a file: the accent is its own letter.
+        let word = "cafe\u{301}s";
+        let mut e = ed(&format!("{word} open"));
+        e.word_right();
+        assert_eq!(e.cx, 6);
+        e.place(0, 2);
+        assert!(e.toggle_wrap("*"));
+        assert_eq!(e.lines[0], format!("*{word}* open"));
+        let mut e = ed(&format!("two {word} open"));
+        e.place(0, 4);
+        e.delete_word_forward();
+        assert_eq!(e.lines[0], "two  open", "no accent left on its own");
+    }
+
+    /// An accent of its own, a joined emoji: the cursor never stops inside,
+    /// where the next letter typed would pull it apart.
+    #[test]
+    fn left_and_right_step_over_a_whole_letter() {
+        for letter in ["e\u{301}", "❤\u{fe0f}", "👩\u{200d}🚀", "क\u{94d}"] {
+            let n = letter.chars().count();
+            let mut e = ed(&format!("a{letter}b"));
+            e.place(0, 1);
+            e.right();
+            assert_eq!(e.cx, 1 + n, "right over {letter:?}");
+            e.left();
+            assert_eq!(e.cx, 1, "left over {letter:?}");
+        }
+    }
+
+    #[test]
+    fn marks_go_against_the_words_not_the_spaces() {
+        // A double click in many programs takes the space after the word too.
+        let mut e = ed("It was very late.");
+        e.select((0, 6), (0, 12));
+        assert!(e.toggle_wrap("*"));
+        assert_eq!(e.text(), "It was *very* late.");
+        assert_eq!(e.selected_text().as_deref(), Some("very"));
+        assert!(e.toggle_wrap("*"));
+        assert_eq!(e.text(), "It was very late.");
+        e.select((0, 6), (0, 7));
+        assert!(!e.toggle_wrap("*"), "a space alone has nothing to mark");
+        assert_eq!(e.text(), "It was very late.");
+    }
+
+    fn some_text(d: &mut crate::dice::Dice, most: usize) -> String {
+        (0..d.below(most + 1))
+            .map(|_| {
+                if d.often(6) {
+                    "\n"
+                } else {
+                    *d.pick(crate::dice::LETTERS)
+                }
+            })
+            .collect()
+    }
+
+    /// Words with their marks but none of the spaces and breaks between
+    /// them: what a move, a cut or an undo must never lose.
+    fn letters(s: &str) -> String {
+        s.chars().filter(|c| !c.is_whitespace()).collect()
+    }
+
+    /// Two hundred thousand keys, pressed at random. Whatever is pressed:
+    /// the page is laid out whole, the cursor is somewhere real, a cut put
+    /// back is the same words, and undoing it all is the text it began with.
+    #[test]
+    fn random_keys_never_lose_a_word() {
+        crate::dice::many(400, |seed, d| {
+            let mut first = some_text(d, 160);
+            let mut e = ed(&first);
+            let width = 1 + d.below(40);
+            let mut steps = 0;
+            for turn in 0..500 {
+                let rows = e.layout(width);
+                let why = || format!("seed {seed}, key {turn}, width {width}");
+                // Every letter is on one row, in order, and no row is too wide.
+                let mut at = (0, 0);
+                for r in &rows {
+                    if r.line != at.0 {
+                        assert_eq!(at.1, e.lines[at.0].chars().count(), "{}", why());
+                        at = (at.0 + 1, 0);
+                    }
+                    assert_eq!((r.line, r.start), at, "{}", why());
+                    let line = e.line_chars(r.line);
+                    let row = &line[r.start..r.end];
+                    let wide: usize = letters::widths(row).iter().sum();
+                    let one = letters::after(row, 0) == row.len();
+                    assert!(wide <= width || one, "{} {row:?}", why());
+                    assert_eq!(letters::start_of(&line, r.start), r.start, "{}", why());
+                    at.1 = r.end;
+                }
+                assert_eq!(at, (e.lines.len() - 1, e.line_len(e.lines.len() - 1)));
+                let (row, _) = e.cursor_vis(&rows);
+                assert_eq!(rows[row].line, e.cy, "{}", why());
+                assert!(e.cx <= e.line_len(e.cy), "{}", why());
+
+                let before = e.text();
+                let depth = e.hist.undo.len();
+                match d.below(27) {
+                    0..=5 => e.insert(*d.pick(&['a', 'e', ' ', '\u{301}', '中', '*'])),
+                    6 => e.newline(),
+                    7 => e.backspace(),
+                    8 => e.delete(),
+                    9 => {
+                        let paste = some_text(d, 30);
+                        e.delete_selection();
+                        let left = letters(&e.text()).chars().count();
+                        e.insert_str(&paste);
+                        let all = letters(&e.text()).chars().count();
+                        assert_eq!(all, left + letters(&paste).chars().count(), "{}", why());
+                    }
+                    10 => {
+                        // Cut, then paste in the same place.
+                        let cut = e.selected_text().unwrap_or_default();
+                        if e.delete_selection() {
+                            e.insert_str(&cut);
+                            assert_eq!(letters(&e.text()), letters(&before), "{}", why());
+                        }
+                    }
+                    11 => {
+                        if e.undo() {
+                            assert!(e.redo(), "{}", why());
+                            assert_eq!(e.text(), before, "{}", why());
+                        }
+                    }
+                    12 => {
+                        let mut n = 0;
+                        while n < 4 && e.undo() {
+                            n += 1;
+                        }
+                        for _ in 0..n {
+                            assert!(e.redo(), "{}", why());
+                        }
+                        assert_eq!(e.text(), before, "{}", why());
+                    }
+                    13 => {
+                        e.undo();
+                    }
+                    14 => {
+                        e.up(&rows);
+                        assert_eq!(e.cursor_vis(&rows).0, row.saturating_sub(1), "{}", why());
+                    }
+                    15 => {
+                        e.down(&rows);
+                        let want = (row + 1).min(rows.len() - 1);
+                        assert_eq!(e.cursor_vis(&rows).0, want, "{}", why());
+                    }
+                    16 => {
+                        e.end(&rows);
+                        assert_eq!(e.cursor_vis(&rows).0, row, "{}", why());
+                    }
+                    17 => {
+                        e.home(&rows);
+                        assert_eq!(e.cursor_vis(&rows).0, row, "{}", why());
+                    }
+                    18 => {
+                        e.left();
+                        e.extend_from_here();
+                    }
+                    19 => e.word_left(),
+                    20 => e.word_right(),
+                    21 => {
+                        let (r, c) = (d.below(rows.len() + 3), d.below(width + 9));
+                        if d.often(50) {
+                            e.click(&rows, r, c);
+                        } else {
+                            e.drag(&rows, r, c);
+                        }
+                    }
+                    22 => {
+                        let mark = *d.pick(&["*", "**"]);
+                        e.toggle_wrap(mark);
+                        let bare = |s: &str| s.replace('*', "");
+                        assert_eq!(bare(&e.text()), bare(&before), "{}", why());
+                    }
+                    23 => e.delete_word_back(),
+                    24 => e.delete_word_forward(),
+                    25 => {
+                        // Off to another scene and back, sometimes to find
+                        // that another program wrote here meanwhile.
+                        let mut now = before.clone();
+                        if d.often(30) {
+                            now.push_str(&some_text(d, 20));
+                        }
+                        let h = e.take_history();
+                        // A step keeps the scene as it was, so what came from outside is
+                        // the beginning only when nothing comes before it.
+                        if h.undo.is_empty() {
+                            first = now.clone();
+                        }
+                        e = ed(&now);
+                        e.set_history(h);
+                        assert_eq!(e.text(), now, "{}", why());
+                    }
+                    _ => {
+                        let n = d.below(before.chars().count() + 1);
+                        e.set_text(&before.chars().rev().take(n).collect::<String>());
+                    }
+                }
+                steps += usize::from(e.hist.undo.len() > depth);
+            }
+            if steps < DEPTH {
+                while e.undo() {}
+                assert_eq!(e.text(), first, "seed {seed}: undone to where it began");
+            }
+        });
+    }
+
     #[test]
     fn replacing_unicode_selection_or_pasting_across_paragraphs_is_one_undo_step() {
         for backwards in [false, true] {
@@ -1688,6 +2341,18 @@ mod operation_tests {
 mod batch_tests {
     use super::*;
     #[test]
+    fn replacing_in_many_rows_reads_the_scene_a_few_times_not_once_for_each() {
+        let rows = 400;
+        let mut e = Editor::from_text(&"cat\n".repeat(rows));
+        crate::clean::PARAGRAPH_READS.set(0);
+        let n = e.replace_matches("cat", "dog", crate::search::Opts::default());
+        assert_eq!(n, rows);
+        assert_eq!(e.text(), "dog\n".repeat(rows));
+        let reads = crate::clean::PARAGRAPH_READS.get();
+        assert!(reads > 0 && reads < rows * 20, "{reads}");
+    }
+
+    #[test]
     fn find_ranges_do_not_replace_unchanged_scene_words() {
         let mut e = Editor::from_text("cat beside a cat\nunchanged words");
         e.measure_operations(true);
@@ -1704,6 +2369,30 @@ mod batch_tests {
         assert_eq!(c.origin, Origin::Undo);
         assert_eq!((c.counts.added, c.counts.removed), (2, 2));
     }
+    #[test]
+    fn replacing_in_a_scene_writes_the_same_signs_as_in_the_project() {
+        let text = "“Don’t,” she said. “Don’t.”\nHe waited… and waited...";
+        for (query, with) in [
+            ("don't", "won't"),
+            ("waited...", "slept..."),
+            ("Don't", "Do"),
+        ] {
+            let opts = crate::search::Opts {
+                whole_words: false,
+                match_case: false,
+            };
+            let mut e = Editor::from_text(text);
+            let n = e.replace_matches(query, with, opts);
+            assert_eq!(
+                (e.text(), n),
+                crate::search::replace_all(text, query, with, opts)
+            );
+            assert_eq!(n, 2, "{query}");
+            assert!(e.undo());
+            assert_eq!(e.text(), text);
+        }
+    }
+
     #[test]
     fn multiline_unicode_replacements_keep_original_range_identity() {
         let mut e = Editor::from_text("猫 cat\ncat later");
@@ -1810,8 +2499,10 @@ mod revision_stamp_tests {
         e.place(0, 11);
         assert_eq!(e.cursor_vis(&wide), (0, 9), "the end of the second café");
         // Down and up land after the accent, never between it and its letter.
-        assert_eq!(char_at_width(text, 0, 11, 4), 5);
-        assert_eq!(char_at_width(text, 0, 11, 9), 11);
+        e.go_to(&wide, 0, 4);
+        assert_eq!(e.cx, 5);
+        e.go_to(&wide, 0, 9);
+        assert_eq!(e.cx, 11);
     }
     #[test]
     fn rc36_cr214_034() {
@@ -1885,5 +2576,73 @@ mod revision_stamp_tests {
             (Some("A".into()), Some("B".into())),
         );
         assert_eq!(ed.undo_step(), Some(Some(Some("A".into()))));
+    }
+}
+
+#[test]
+fn desk_fix_many_hits_in_one_scene() {
+    crate::dice::ends_within(15, || {
+        let original = "a ".repeat(50_000);
+        let mut e = Editor::from_text(&original);
+        e.place(0, 4);
+        assert_eq!(
+            e.replace_matches("a", "ink", crate::search::Opts::LOOSE),
+            50000
+        );
+        assert_eq!(e.text(), "ink ".repeat(50000));
+        assert_eq!((e.cy, e.cx), (0, 4));
+        e.undo();
+        assert_eq!(e.text(), original);
+    });
+}
+
+#[cfg(test)]
+mod r2_tests {
+    use super::*;
+
+    #[test]
+    fn r8_a_replacement_in_a_plain_text_box_gets_no_signs_of_its_own() {
+        let mut e = Editor::from_text("cat");
+        let opts = crate::search::Opts::default();
+        assert_eq!(e.replace_matches("cat", "1. cat", opts), 1);
+        assert_eq!(e.text(), "1. cat");
+        // In a scene the number stays one of the words.
+        let mut e = Editor::from_scene("cat");
+        assert_eq!(e.replace_matches("cat", "1. cat", opts), 1);
+        assert_eq!(e.text().trim_end(), "1\\. cat");
+    }
+
+    #[test]
+    fn r8_a_pasted_star_makes_nothing_italic_with_one_that_was_there() {
+        for (line, at, paste, whole) in [
+            ("\\*", 2, "word*", "*word*"),
+            ("*", 1, "word*", "*word*"),
+            ("2 * 3 and 4", 11, "* 5*", "2 * 3 and 4* 5*"),
+            ("*", 1, "word*\nnext", "*word*\nnext"),
+        ] {
+            let mut e = Editor::from_text(line);
+            e.clean = true;
+            e.cx = at;
+            e.insert_str(paste);
+            let shown: Vec<String> = (0..e.lines.len())
+                .map(|y| e.face(y).cells.iter().map(|c| c.c).collect())
+                .collect();
+            assert_eq!(shown.join("\n"), whole, "{line:?} + {paste:?}");
+        }
+        // A link can still have its address pasted.
+        let mut e = Editor::from_text("[home]()");
+        e.clean = true;
+        e.cx = 7;
+        e.insert_str("https://example.org/a*b");
+        assert_eq!(e.text().trim_end(), "[home](https://example.org/a*b)");
+    }
+
+    #[test]
+    fn r2_pasted_space_stays_outside_emphasis() {
+        let mut e = Editor::from_text("*word*");
+        e.clean = true;
+        e.cx = 5;
+        e.insert_str(" ");
+        assert_eq!(e.text().trim_end_matches('\n'), "*word* ");
     }
 }

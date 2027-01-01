@@ -10,6 +10,8 @@ Open **Tools › Revision › Prose and revision dashboard…**. You can also us
 - **g** from the summary opens the separate Harper reader and its own permission controls. Only a validated same-editor/current-policy Harper cache can join this queue. An absent cache is shown as not run, not a grammar pass.
 - **Enter** reviews actual statistics and opens the ranked queue. Tab cycles Open, All, Grammar/Usage, Spelling, Style, Readability and Reviewed filters. Priority is workflow order, not a literary score.
 
+A question mark or exclamation mark can end a sentence even after a single letter. A full stop in a name such as Dr. Finch does not. Voice comparisons use the original counting rules for both texts so saved profiles still match.
+
 Native analysis words, unique normalized words, heuristic sentence segments, approximate syllables, rhythm and punctuation are descriptive approximations, **not** native goal/ledger word units or measured writing activity. The approximate English grade requires at least 100 analysis words and three segments; it is unreliable for some names, poetry and multilingual prose. Readability is not literary quality, reader ability or authorship evidence.
 
 ## Optional Nabokov model
