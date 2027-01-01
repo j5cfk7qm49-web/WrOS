@@ -968,3 +968,30 @@ fn lines_pasted_over_a_whole_item_dont_bring_its_sign_back() {
     e.replace_selection_with("a\n");
     assert_eq!(shown(&e), [text("a"), text("• * *")], "{:?}", e.lines);
 }
+
+/// Without its italics a line that begins like an item gets a sign that keeps
+/// it a paragraph. All of it stays selected, its last accent too.
+#[test]
+fn italics_that_go_off_leave_all_the_words_selected() {
+    for (raw, from, to) in [
+        ("*1. e\u{301}1o\u{308}*", 0, 8),
+        ("*1. w1 w2*", 3, 5),
+        ("*1. w1 w2*", 1, 9),
+        ("one\n*1. w1 w2*", 0, 9),
+    ] {
+        let mut e = page(raw);
+        let y = e.lines.len() - 1;
+        choose(&mut e, (0, from), (y, to));
+        let cells = |e: &Editor| {
+            let ((a, from), (b, to)) = e.selection().unwrap();
+            let all = |y: usize| e.face(y).cells.len();
+            let end = e.face(b).between(0, to).end;
+            (a, e.face(a).between(from, usize::MAX).start, b, end, all(b))
+        };
+        let before = cells(&e);
+        for _ in 0..3 {
+            e.toggle_wrap("*");
+            assert_eq!(cells(&e), before, "{:?}", e.lines);
+        }
+    }
+}
