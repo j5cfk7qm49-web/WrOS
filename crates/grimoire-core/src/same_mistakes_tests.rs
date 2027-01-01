@@ -282,3 +282,17 @@ fn the_synopsis_of_a_markdown_draft_lands_somewhere() {
     let all = format!("{draft:?}");
     assert!(all.contains("Wren keeps a lamp for the ships."), "{all}");
 }
+
+/// The power goes after the scene has its new name, and before its dated
+/// copies have it too. Words that waited for recovery are found again then.
+#[test]
+fn a_renamed_scene_keeps_its_dated_copies_when_the_power_goes() {
+    use crate::history;
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    let scene = d.path().join("manuscript/01-One/01-Tide.md");
+    history::snapshot(d.path(), &scene, "The tide was high.\n", None).unwrap();
+    // The app calls `history::follow_all` once this is done.
+    let new = project::rename(&scene, "Ebb").unwrap();
+    open(d.path());
+    assert_eq!(history::versions(d.path(), &new).len(), 1);
+}
