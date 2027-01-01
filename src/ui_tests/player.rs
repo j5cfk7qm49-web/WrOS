@@ -1201,6 +1201,10 @@ impl Player<'_> {
             self.book.ids += 1;
             wrapped.iter_mut().for_each(|r| r.depth += 1);
             let id = self.book.ids;
+            // What else was in it comes back to the new one.
+            let homes = self.book.homes.values_mut().flatten();
+            let same = homes.filter(|h| h.0.id == home.id);
+            same.for_each(|h| h.0.id = id);
             wrapped.insert(
                 0,
                 Row {
