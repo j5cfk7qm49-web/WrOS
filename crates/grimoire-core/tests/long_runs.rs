@@ -79,3 +79,22 @@ fn an_emptied_first_line_in_the_middle_shows_no_backslash() {
         assert_eq!(in_look(&e, 0, 1), "For Nell", "{side}");
     }
 }
+
+/// Inside a paragraph is an item with nothing in it but its line break. The
+/// line above it is emptied, so there is nothing to go on from any more.
+#[test]
+fn an_empty_item_shows_no_backslash_when_the_line_above_it_goes() {
+    for (sign, block) in [
+        ("• ", Block::Bullet),
+        ("## ", Block::Heading(2)),
+        ("> ", Block::Quote),
+    ] {
+        let mut e = page(&format!("Lamps\\\n{sign}oil\\\nand wicks"));
+        choose(&mut e, (1, 0), (1, 3));
+        e.delete_selection();
+        assert_eq!(shown(&e)[1], (block, String::new()));
+        choose(&mut e, (0, 0), (0, 5));
+        e.delete_selection();
+        assert_eq!(shown(&e)[1], (block, String::new()));
+    }
+}
