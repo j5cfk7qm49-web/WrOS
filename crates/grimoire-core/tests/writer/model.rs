@@ -405,7 +405,12 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         continued = p.goes_on;
     }
     // A list that nobody parted goes on.
-    let parts = |p: &Para| matches!(p.block, Block::Heading(_)) || is_break(p) || list(p.block);
+    // Signs alone can be a break, whatever the page hides of them.
+    let parts = |p: &Para| {
+        matches!(p.block, Block::Heading(_))
+            || list(p.block)
+            || p.block == Block::Text && all_signs(&p.words())
+    };
     let quiet = !page
         .iter()
         .zip(touch)
