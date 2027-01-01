@@ -13,6 +13,13 @@ use sha2::{Digest, Sha256};
 
 use super::outline::DeskView;
 
+mod desks;
+mod screens;
+mod tabs;
+use desks::Desks;
+pub use screens::Screens;
+pub use tabs::{Show, Tabs};
+
 /// Maximum leaves in a single desk layout.
 pub const MAX_LEAVES: usize = 4;
 /// Maximum container nesting depth (root container + at most one child container).
@@ -53,6 +60,9 @@ pub enum DisplayMode {
 pub enum Node {
     Leaf {
         view: DeskView,
+        /// The views that share this tile, if there are others behind this one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tabs: Option<Box<Tabs>>,
     },
     Container {
         orientation: Orientation,
@@ -74,7 +84,7 @@ pub(crate) struct ViewRect {
 
 impl Node {
     pub fn leaf(view: DeskView) -> Self {
-        Self::Leaf { view }
+        Self::Leaf { view, tabs: None }
     }
 
     pub fn container(orientation: Orientation, children: Vec<Node>) -> Self {
@@ -128,7 +138,7 @@ impl Node {
 
     fn collect_views(&self, out: &mut Vec<DeskView>) {
         match self {
-            Self::Leaf { view } => out.push(*view),
+            Self::Leaf { view, .. } => out.push(*view),
             Self::Container { children, .. } => {
                 for child in children {
                     child.collect_views(out);
@@ -139,15 +149,26 @@ impl Node {
 
     pub fn contains(&self, target: DeskView) -> bool {
         match self {
-            Self::Leaf { view } => *view == target,
+            Self::Leaf { view, .. } => *view == target,
             Self::Container { children, .. } => children.iter().any(|c| c.contains(target)),
         }
     }
 
-    fn valid_depth(&self, depth: usize, seen: &mut Vec<DeskView>) -> bool {
+    /// `folded` is the split a tile remembers. It isn't on the screen, so only the
+    /// number of views there are limits it.
+    fn valid_depth(&self, depth: usize, folded: bool, seen: &mut Vec<DeskView>) -> bool {
+        let (most, deepest) = if folded {
+            (DeskView::ALL.len(), DeskView::ALL.len())
+        } else {
+            (MAX_LEAVES, MAX_CONTAINER_DEPTH)
+        };
         match self {
-            Self::Leaf { view } => {
-                if seen.contains(view) || seen.len() >= MAX_LEAVES {
+            Self::Leaf {
+                view,
+                tabs: Some(tabs),
+            } => tabs.valid(*view, seen),
+            Self::Leaf { view, .. } => {
+                if seen.contains(view) {
                     return false;
                 }
                 seen.push(*view);
@@ -156,10 +177,10 @@ impl Node {
             Self::Container {
                 shares, children, ..
             } => {
-                if depth >= MAX_CONTAINER_DEPTH {
+                if depth >= deepest {
                     return false;
                 }
-                if !(2..=MAX_LEAVES).contains(&children.len()) || shares.len() != children.len() {
+                if !(2..=most).contains(&children.len()) || shares.len() != children.len() {
                     return false;
                 }
                 if shares.iter().any(|&s| s == 0 || s >= 1000) {
@@ -171,7 +192,7 @@ impl Node {
                 }
                 children
                     .iter()
-                    .all(|child| child.valid_depth(depth + 1, seen))
+                    .all(|child| child.valid_depth(depth + 1, folded, seen))
             }
         }
     }
@@ -184,7 +205,7 @@ impl Node {
 
     fn collect_rects(&self, bounds: ViewRect, out: &mut Vec<(DeskView, ViewRect)>) {
         match self {
-            Self::Leaf { view } => out.push((*view, bounds)),
+            Self::Leaf { view, .. } => out.push((*view, bounds)),
             Self::Container {
                 orientation,
                 shares,
@@ -236,18 +257,38 @@ impl Node {
         }
     }
 
+    /// Whole tiles change places, with the views behind them.
     fn swap_views(&mut self, a: DeskView, b: DeskView) {
+        let mut tiles = Vec::with_capacity(MAX_LEAVES);
+        self.collect_tiles(&mut tiles);
+        let showing = |view: DeskView| {
+            let shows = |tile: &&Self| matches!(tile, Self::Leaf { view: v, .. } if *v == view);
+            tiles.iter().find(shows).cloned()
+        };
+        if let (Some(at_a), Some(at_b)) = (showing(a), showing(b)) {
+            self.put_tiles(a, &at_b, b, &at_a);
+        }
+    }
+
+    fn collect_tiles(&self, out: &mut Vec<Self>) {
         match self {
-            Self::Leaf { view } => {
-                if *view == a {
-                    *view = b;
-                } else if *view == b {
-                    *view = a;
-                }
-            }
+            Self::Leaf { .. } => out.push(self.clone()),
             Self::Container { children, .. } => {
                 for child in children {
-                    child.swap_views(a, b);
+                    child.collect_tiles(out);
+                }
+            }
+        }
+    }
+
+    fn put_tiles(&mut self, a: DeskView, for_a: &Self, b: DeskView, for_b: &Self) {
+        match self {
+            Self::Leaf { view, .. } if *view == a => *self = for_a.clone(),
+            Self::Leaf { view, .. } if *view == b => *self = for_b.clone(),
+            Self::Leaf { .. } => {}
+            Self::Container { children, .. } => {
+                for child in children {
+                    child.put_tiles(a, for_a, b, for_b);
                 }
             }
         }
@@ -255,9 +296,12 @@ impl Node {
 
     fn replace_view(&mut self, target: DeskView, replacement: DeskView) -> bool {
         match self {
-            Self::Leaf { view } => {
+            Self::Leaf { view, tabs } => {
                 if *view == target {
                     *view = replacement;
+                    if let Some(tabs) = tabs {
+                        tabs.replace(target, replacement);
+                    }
                     true
                 } else {
                     false
@@ -285,7 +329,7 @@ impl Node {
                 }
                 if children
                     .iter()
-                    .any(|c| matches!(c, Self::Leaf { view } if *view == target))
+                    .any(|c| matches!(c, Self::Leaf { view, .. } if *view == target))
                 {
                     *orientation = new_orientation;
                     return true;
@@ -425,14 +469,15 @@ impl Node {
         depth: usize,
     ) -> Result<bool, &'static str> {
         match self {
-            Self::Leaf { view } => {
+            Self::Leaf { view, .. } => {
                 if *view != target {
                     return Ok(false);
                 }
                 if depth >= MAX_CONTAINER_DEPTH {
                     return Err(LIMIT_NESTING);
                 }
-                *self = Self::container(axis, vec![Self::leaf(target), Self::leaf(new_view)]);
+                let here = std::mem::replace(self, Self::leaf(new_view));
+                *self = Self::container(axis, vec![here, Self::leaf(new_view)]);
                 Ok(true)
             }
             Self::Container {
@@ -445,7 +490,7 @@ impl Node {
                 if *orientation == axis
                     && let Some(idx) = children
                         .iter()
-                        .position(|c| matches!(c, Self::Leaf { view } if *view == target))
+                        .position(|c| matches!(c, Self::Leaf { view, .. } if *view == target))
                 {
                     if children.len() >= MAX_LEAVES {
                         return Err(LIMIT_VIEWS);
@@ -467,6 +512,9 @@ impl Node {
     /// Remove `target` from the tree, collapsing any 1-child container into its sole child.
     /// Returns the view that should receive focus next (a sibling if available).
     fn remove_view(&mut self, target: DeskView) -> Option<DeskView> {
+        if let Some(next) = self.close_tab(target) {
+            return Some(next);
+        }
         match self {
             Self::Leaf { .. } => None,
             Self::Container {
@@ -474,7 +522,7 @@ impl Node {
             } => {
                 if let Some(idx) = children
                     .iter()
-                    .position(|c| matches!(c, Self::Leaf { view } if *view == target))
+                    .position(|c| matches!(c, Self::Leaf { view, .. } if *view == target))
                 {
                     children.remove(idx);
                     shares.remove(idx);
@@ -555,6 +603,8 @@ pub struct Layout {
     pub focus: DeskView,
     #[serde(default)]
     pub book: Option<String>,
+    #[serde(default, skip_serializing_if = "Screens::is_empty")]
+    pub screens: Screens,
 }
 
 impl Layout {
@@ -566,14 +616,16 @@ impl Layout {
             ),
             focus: first,
             book: None,
+            screens: Default::default(),
         }
     }
 
     pub fn valid(&self) -> bool {
         let mut seen = Vec::with_capacity(MAX_LEAVES);
-        self.root.valid_depth(0, &mut seen)
-            && !seen.is_empty()
-            && seen.contains(&self.focus)
+        self.root.valid_depth(0, false, &mut seen)
+            && self.screens.valid(&mut seen)
+            && self.leaf_count() <= MAX_LEAVES
+            && self.root.contains(self.focus)
             && self
                 .book
                 .as_ref()
@@ -581,11 +633,12 @@ impl Layout {
     }
 
     pub fn views(&self) -> Vec<DeskView> {
-        self.root.views()
+        let trees = self.trees().into_iter();
+        trees.flat_map(|(_, tree)| tree.views()).collect()
     }
 
     pub fn leaf_count(&self) -> usize {
-        self.root.leaf_count()
+        self.trees().iter().map(|(_, tree)| tree.leaf_count()).sum()
     }
 
     pub fn is_multi(&self) -> bool {
@@ -593,7 +646,7 @@ impl Layout {
     }
 
     pub fn contains(&self, view: DeskView) -> bool {
-        self.root.contains(view)
+        self.trees().iter().any(|(_, tree)| tree.contains(view))
     }
 
     pub fn focus_slot(&self) -> usize {
@@ -613,12 +666,16 @@ impl Layout {
         let rects = if let Some(rects) = actual {
             rects
         } else {
-            model = self.root.leaf_rects(ViewRect {
-                x: 0,
-                y: 0,
-                width: 1000,
-                height: 1000,
-            });
+            // Screens side by side, by name, until sway says where they are.
+            let on = |(n, (_, tree)): (i64, (&str, &Node))| {
+                tree.leaf_rects(ViewRect {
+                    x: n * 1000,
+                    y: 0,
+                    width: 1000,
+                    height: 1000,
+                })
+            };
+            model = (0..).zip(self.trees()).flat_map(on).collect::<Vec<_>>();
             &model
         };
         let (_, cur) = rects.iter().find(|(v, _)| *v == self.focus)?;
@@ -765,6 +822,16 @@ pub enum Command {
     Move(Direction),
     /// Toggle focus mode (fullscreen the focused view).
     Focus,
+    /// Show the focused split as tabs, as a stack, or side by side.
+    Show(Show),
+    /// The next of those three.
+    NextShow,
+    /// Go to one of the four desks, counted from 0.
+    Desk(usize),
+    /// Take the focused view to a desk, and go there with it.
+    TakeToDesk(usize),
+    /// Take the focused view to the next screen.
+    ToScreen,
 }
 
 impl Command {
@@ -774,18 +841,30 @@ impl Command {
             Self::OpenBeside(DeskView::Read) => ("Open read beside", ""),
             Self::OpenBeside(DeskView::Outline) => ("Open Outline beside", ""),
             Self::OpenBeside(DeskView::Study) => ("Open Study beside", ""),
+            Self::OpenBeside(DeskView::Second) => ("Open the second editor beside", ""),
+            Self::OpenBeside(DeskView::Help) => ("Open Help beside", ""),
+            Self::OpenBeside(DeskView::Tutorial) => ("Open the tutorial beside", ""),
+            Self::OpenBeside(DeskView::Music) => ("Open Music beside", ""),
+            Self::OpenBeside(DeskView::Pins) => ("Open the pins beside", ""),
             Self::OpenBelow(DeskView::Write) => ("Open Write below", ""),
             Self::OpenBelow(DeskView::Read) => ("Open read below", ""),
             Self::OpenBelow(DeskView::Outline) => ("Open Outline below", ""),
             Self::OpenBelow(DeskView::Study) => ("Open Study below", ""),
+            Self::OpenBelow(DeskView::Second) => ("Open the second editor below", ""),
+            Self::OpenBelow(DeskView::Help) => ("Open Help below", ""),
+            Self::OpenBelow(DeskView::Tutorial) => ("Open the tutorial below", ""),
+            Self::OpenBelow(DeskView::Music) => ("Open Music below", ""),
+            Self::OpenBelow(DeskView::Pins) => ("Open the pins below", ""),
             Self::ReplaceWith(DeskView::Write) => ("Show Write here", ""),
             Self::ReplaceWith(DeskView::Read) => ("Show read here", ""),
             Self::ReplaceWith(DeskView::Outline) => ("Show Outline here", ""),
             Self::ReplaceWith(DeskView::Study) => ("Show Study here", ""),
+            Self::ReplaceWith(_) => ("Show another view here", ""),
             Self::PairWith(DeskView::Write) => ("Pair with Write", ""),
             Self::PairWith(DeskView::Read) => ("Pair with read", ""),
             Self::PairWith(DeskView::Outline) => ("Pair with Outline", ""),
             Self::PairWith(DeskView::Study) => ("Pair with Study", ""),
+            Self::PairWith(_) => ("Pair with another view", ""),
             Self::Other => ("Focus next view", "Ctrl+Alt+Tab"),
             Self::FocusDirection(Direction::Left) => ("Focus view left", "Ctrl+Alt+Left"),
             Self::FocusDirection(Direction::Right) => ("Focus view right", "Ctrl+Alt+Right"),
@@ -808,17 +887,45 @@ impl Command {
             Self::Move(Direction::Up) => ("Move divider up", "Ctrl+Alt+Shift+Up"),
             Self::Move(Direction::Down) => ("Move divider down", "Ctrl+Alt+Shift+Down"),
             Self::Focus => ("Toggle focus mode", "Ctrl+D"),
+            Self::Show(Show::Tabs) => ("Show as tabs", "Ctrl+Alt+T"),
+            Self::Show(Show::Stack) => ("Show as a stack", "Ctrl+Alt+T"),
+            Self::Show(Show::Split) | Self::NextShow => ("Show side by side", "Ctrl+Alt+T"),
+            Self::ToScreen => ("Take this view to the next screen", "Super+Ctrl+Tab"),
+            Self::Desk(0) => ("Go to desk 1", "Super+Ctrl+1"),
+            Self::Desk(1) => ("Go to desk 2", "Super+Ctrl+2"),
+            Self::Desk(2) => ("Go to desk 3", "Super+Ctrl+3"),
+            Self::Desk(_) => ("Go to desk 4", "Super+Ctrl+4"),
+            Self::TakeToDesk(0) => ("Take this view to desk 1", "Super+Ctrl+Shift+1"),
+            Self::TakeToDesk(1) => ("Take this view to desk 2", "Super+Ctrl+Shift+2"),
+            Self::TakeToDesk(2) => ("Take this view to desk 3", "Super+Ctrl+Shift+3"),
+            Self::TakeToDesk(_) => ("Take this view to desk 4", "Super+Ctrl+Shift+4"),
         }
     }
 
     pub fn from_key(key: KeyEvent) -> Option<Self> {
         let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
         let ctrl_alt_shift = ctrl_alt | KeyModifiers::SHIFT;
+        let desk = KeyModifiers::SUPER | KeyModifiers::CONTROL;
+        if key.modifiers == desk && key.code == KeyCode::Tab {
+            return Some(Self::ToScreen);
+        }
+        if key.modifiers.contains(desk) {
+            let KeyCode::Char(digit @ '1'..='4') = key.code else {
+                return None;
+            };
+            let n = digit as usize - '1' as usize;
+            return match key.modifiers.difference(desk) {
+                KeyModifiers::NONE => Some(Self::Desk(n)),
+                KeyModifiers::SHIFT => Some(Self::TakeToDesk(n)),
+                _ => None,
+            };
+        }
         if key.modifiers == ctrl_alt {
             return Some(match key.code {
                 KeyCode::Tab => Self::Other,
                 KeyCode::Char('s' | 'S') => Self::Swap,
                 KeyCode::Char('e' | 'E') => Self::Equalise,
+                KeyCode::Char('t' | 'T') => Self::NextShow,
                 KeyCode::Left => Self::FocusDirection(Direction::Left),
                 KeyCode::Right => Self::FocusDirection(Direction::Right),
                 KeyCode::Up => Self::FocusDirection(Direction::Up),
@@ -874,6 +981,12 @@ pub struct State {
     #[cfg(test)]
     record_dir: Option<PathBuf>,
     persisted: Option<Layout>,
+    desks: Desks,
+    persisted_desks: Desks,
+    /// The screen with the keyboard, as sway last said.
+    pub(crate) on: String,
+    /// The desks as they were before a change that sway hasn't shown yet.
+    desks_before: Option<Desks>,
     imported: bool,
     explained: bool,
 }
@@ -927,6 +1040,14 @@ impl State {
         self.project_is(root) && self.active_setup() == setup
     }
 
+    /// The views on the screen, the one with the keyboard among them.
+    pub(crate) fn shown(&self, current: DeskView) -> Vec<DeskView> {
+        match &self.saved {
+            Some(layout) if self.mode == Mode::Pair && layout.contains(current) => layout.views(),
+            _ => vec![current],
+        }
+    }
+
     pub fn use_project(&mut self, root: &Path, setup: String) -> bool {
         if self.project_setup_is(root, &setup) {
             return false;
@@ -946,10 +1067,16 @@ impl State {
         self.clear_confirmed_rects();
         self.outline_ready = false;
         let record = read_record(path);
-        self.persisted = match &record {
-            Ok(Some(record)) => record_layout(record, self.active_setup()),
+        let kept = match &record {
+            Ok(Some(record)) => record_desks(record, self.active_setup()),
             _ => None,
         };
+        (self.persisted, self.persisted_desks) = match kept {
+            Some((layout, desks)) => (Some(layout), desks),
+            None => (None, Desks::default()),
+        };
+        self.desks.clone_from(&self.persisted_desks);
+        self.desks_before = None;
         self.saved = match record {
             Ok(None) => load_legacy_pair(legacy),
             _ => self.persisted.clone(),
@@ -970,10 +1097,12 @@ impl State {
 
     fn confirm_record(&mut self, path: &Path) -> io::Result<()> {
         self.pending = false;
-        if self.imported || self.saved != self.persisted {
+        self.desks_before = None;
+        if self.imported || self.saved != self.persisted || self.desks != self.persisted_desks {
             self.book_save_pending = true;
-            save_record(path, self.active_setup(), self.saved.as_ref())?;
+            save_desks(path, self.active_setup(), self.saved.as_ref(), &self.desks)?;
             self.persisted.clone_from(&self.saved);
+            self.persisted_desks.clone_from(&self.desks);
             self.imported = false;
         }
         self.book_save_pending = false;
@@ -986,6 +1115,8 @@ impl State {
         self.book_save_pending = false;
         self.mode = Mode::Solo;
         self.saved.clone_from(&self.persisted);
+        self.desks.clone_from(&self.persisted_desks);
+        self.desks_before = None;
     }
 
     pub(crate) fn remember_book(&mut self, book: Option<String>) {
@@ -1010,7 +1141,7 @@ impl State {
         }
         self.cancel_openings_on_view_change(current, view);
         if let Some(layout) = &mut self.saved
-            && layout.contains(view)
+            && layout.holds(view)
         {
             if self.mode == Mode::Solo && layout.is_multi() {
                 self.mode = Mode::Pair;
@@ -1018,8 +1149,16 @@ impl State {
             if !self.pending && current == view && layout.focus == view {
                 return false;
             }
-            layout.focus = view;
+            layout.go_to(view);
             self.pending = true;
+            return true;
+        }
+        if let Some(desk) = self.desk_with(view)
+            && self.go_to_desk(desk, current).is_ok()
+        {
+            if let Some(layout) = &mut self.saved {
+                layout.go_to(view);
+            }
             return true;
         }
         if self.mode != Mode::Solo {
@@ -1031,8 +1170,17 @@ impl State {
     }
 
     /// Commands for the View › Open a view submenu: Open … beside and Open … below
-    /// for views that are not open yet (at most 6; empty once all four views are open).
+    /// for the main views that are not open yet, and Open … beside for the others. That is as
+    /// many as a menu has room for: Ctrl-K has the rest.
     pub fn open_choices(&self, current: DeskView) -> Vec<Command> {
+        let mut rows = self.openings(current);
+        rows.retain(
+            |row| !matches!(row, Command::OpenBelow(view) if !DeskView::MAIN.contains(view)),
+        );
+        rows
+    }
+
+    fn openings(&self, current: DeskView) -> Vec<Command> {
         if !self.available {
             return Vec::new();
         }
@@ -1040,7 +1188,7 @@ impl State {
             .saved
             .as_ref()
             .filter(|layout| layout.contains(current))
-            .map(Layout::views)
+            .map(Layout::all_views)
             .unwrap_or_else(|| vec![current]);
         let mut rows = Vec::new();
         for &view in &DeskView::ALL {
@@ -1060,7 +1208,10 @@ impl State {
 
     /// Commands for the View › Arrange views submenu (shown when two or more views are open).
     /// Leaves out split presets when the focused split cannot take them.
-    pub fn arrange_choices(&self) -> Vec<Command> {
+    pub fn arrange_choices(&self, current: DeskView) -> Vec<Command> {
+        if self.available && self.alone_with_tabs(current) {
+            return self.choices_alone();
+        }
         if !self.available || self.mode == Mode::Solo {
             return Vec::new();
         }
@@ -1084,6 +1235,15 @@ impl State {
                 Command::Preset(700),
             ]);
         }
+        rows.extend(self.show_choice());
+        rows.push(Command::Close);
+        rows
+    }
+
+    /// With one tile on the screen and views behind the one in front.
+    fn choices_alone(&self) -> Vec<Command> {
+        let mut rows = vec![Command::Other];
+        rows.extend(self.show_choice());
         rows.push(Command::Close);
         rows
     }
@@ -1094,7 +1254,11 @@ impl State {
         if !self.available {
             return Vec::new();
         }
-        let mut rows = self.open_choices(current);
+        let mut rows = self.openings(current);
+        rows.extend(self.desk_choices());
+        if self.alone_with_tabs(current) {
+            rows.extend(self.choices_alone());
+        }
         if self.mode != Mode::Solo
             && let Some(layout) = &self.saved
             && layout.is_multi()
@@ -1128,6 +1292,7 @@ impl State {
                     rows.push(Command::Move(direction));
                 }
             }
+            rows.extend(self.show_choice());
             rows.push(Command::Focus);
         }
         rows
@@ -1141,10 +1306,23 @@ impl State {
                 Some(UNAVAILABLE)
             };
         }
-        if command == Command::Close && self.mode == Mode::Solo {
+        if let Err(why) = self.check_other_desk(command) {
+            return Some(why);
+        }
+        let alone_with_tabs = if command == Command::Close {
+            self.mode == Mode::Solo
+                && self
+                    .saved
+                    .as_ref()
+                    .is_some_and(|layout| !layout.is_multi() && layout.tabs(current).is_some())
+        } else {
+            self.alone_with_tabs(current)
+        };
+        if command == Command::Close && self.mode == Mode::Solo && !alone_with_tabs {
             return Some(CANNOT_CLOSE_LAST);
         }
         match command {
+            Command::ToScreen => return self.take_to_next_screen(current),
             Command::OpenBeside(other) => {
                 return self.open_adjacent(current, other, Orientation::Horizontal);
             }
@@ -1158,8 +1336,7 @@ impl State {
                 if let Some(layout) = &mut self.saved
                     && layout.is_multi()
                 {
-                    if layout.contains(other) {
-                        layout.focus = other;
+                    if layout.go_to(other) {
                         self.pending = true;
                         return None;
                     }
@@ -1175,12 +1352,16 @@ impl State {
                     return None;
                 }
                 if let Some(layout) = &mut self.saved
+                    // On another screen it has a place already.
+                    && (layout.root.contains(other) || !layout.holds(other))
                     && let Node::Container { children, .. } = &mut layout.root
                     && children.len() == 2
-                    && children.iter().all(|c| matches!(c, Node::Leaf { .. }))
+                    && children
+                        .iter()
+                        .all(|c| matches!(c, Node::Leaf { tabs: None, .. }))
                     && let Some(slot) = children
                         .iter()
-                        .position(|c| matches!(c, Node::Leaf { view } if *view == current))
+                        .position(|c| matches!(c, Node::Leaf { view, .. } if *view == current))
                 {
                     children[1 - slot] = Node::leaf(other);
                     layout.focus = current;
@@ -1200,7 +1381,7 @@ impl State {
                 None
             };
         };
-        if !layout.is_multi() {
+        if !layout.is_multi() && !alone_with_tabs {
             return if command == Command::Close {
                 Some(CANNOT_CLOSE_LAST)
             } else {
@@ -1209,6 +1390,7 @@ impl State {
         }
 
         let mut changed = true;
+        let mut refused = None;
         let rects = self
             .confirmed_rects
             .as_ref()
@@ -1216,13 +1398,13 @@ impl State {
             .map(|(_, rects)| rects.as_slice());
         match command {
             Command::Other => {
-                let views = layout.views();
-                let next = (layout.focus_slot() + 1) % views.len();
-                layout.focus = views[next];
+                let views = layout.all_views();
+                let at = views.iter().position(|&view| view == layout.focus);
+                layout.go_to(views[at.map_or(0, |at| (at + 1) % views.len())]);
             }
             Command::FocusDirection(dir) => {
                 if let Some(next) = layout.neighbor(dir, rects) {
-                    layout.focus = next;
+                    layout.go_to(next);
                 } else {
                     changed = false;
                 }
@@ -1233,23 +1415,28 @@ impl State {
                 let a = layout.focus;
                 let b = views[next];
                 if a != b {
-                    layout.root.swap_views(a, b);
+                    layout.swap(a, b);
+                    self.confirmed_rects = None;
                 } else {
                     changed = false;
                 }
             }
             Command::SwapDirection(dir) => {
                 if let Some(other) = layout.neighbor(dir, rects) {
-                    layout.root.swap_views(layout.focus, other);
+                    layout.swap(layout.focus, other);
+                    self.confirmed_rects = None;
                 } else {
                     changed = false;
                 }
             }
             Command::Close => {
-                let target = layout.focus;
-                if let Some(next_focus) = layout.root.remove_view(target) {
-                    layout.focus = next_focus;
-                    if !layout.contains(DeskView::Read) {
+                let focused = layout.focus;
+                if layout.holds(current) && layout.remove(current).is_some() {
+                    self.confirmed_rects = None;
+                    if focused != current {
+                        layout.go_to(focused);
+                    }
+                    if !layout.holds(DeskView::Read) {
                         layout.book = None;
                     }
                     if !layout.is_multi() {
@@ -1297,20 +1484,37 @@ impl State {
                     Mode::Focus
                 };
             }
+            Command::Show(_) | Command::NextShow => {
+                let show = match command {
+                    Command::Show(show) => show,
+                    _ => layout.showing().next(),
+                };
+                let result = layout.show(show).or_else(|limit| {
+                    refused = Some(limit);
+                    layout.show(show.next())
+                });
+                changed = result.unwrap_or(false);
+                if changed && !layout.is_multi() {
+                    self.mode = Mode::Solo;
+                }
+            }
             Command::OpenBeside(_)
             | Command::OpenBelow(_)
             | Command::ReplaceWith(_)
-            | Command::PairWith(_) => return None,
+            | Command::PairWith(_)
+            | Command::Desk(_)
+            | Command::TakeToDesk(_)
+            | Command::ToScreen => return None,
         }
 
         if !changed {
-            return None;
+            return refused;
         }
         if self.mode == Mode::Solo && self.saved.as_ref().is_some_and(Layout::is_multi) {
             self.mode = Mode::Pair;
         }
         self.pending = true;
-        None
+        refused
     }
 
     fn open_adjacent(
@@ -1332,12 +1536,25 @@ impl State {
     }
 
     pub fn check_open(&self, command: Command, current: DeskView) -> Result<(), &'static str> {
+        self.check_other_desk(command)?;
         let (other, axis) = match command {
             Command::OpenBeside(other) => (other, Orientation::Horizontal),
             Command::OpenBelow(other) => (other, Orientation::Vertical),
             _ => return Ok(()),
         };
         self.proposed_open(current, other, axis).map(|_| ())
+    }
+
+    fn check_other_desk(&self, command: Command) -> Result<(), &'static str> {
+        if let Command::OpenBeside(view)
+        | Command::OpenBelow(view)
+        | Command::ReplaceWith(view)
+        | Command::PairWith(view) = command
+            && self.desk_with(view).is_some()
+        {
+            return Err("That view is on another desk.");
+        }
+        Ok(())
     }
 
     fn proposed_open(
@@ -1350,12 +1567,11 @@ impl State {
             return Ok(None);
         }
         if let Some(layout) = &self.saved
-            && layout.is_multi()
             && layout.contains(current)
         {
             let mut layout = layout.clone();
-            if layout.contains(other) {
-                layout.focus = other;
+            layout.turn_to(current);
+            if layout.go_to(other) {
                 return Ok(Some(layout));
             }
             if layout.leaf_count() >= MAX_LEAVES {
@@ -1402,7 +1618,11 @@ pub fn format_setup_key(outputs: &[(String, u32, u32)]) -> String {
 #[derive(Serialize, Deserialize)]
 struct Record {
     version: u8,
+    /// The desk in front.
     setups: BTreeMap<String, Option<Layout>>,
+    /// Its number and the desks behind it. RC36 doesn't read these.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    desks: BTreeMap<String, Desks>,
     /// The most recently saved setup, used when there is no exact screen match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last: Option<String>,
@@ -1495,22 +1715,23 @@ fn read_record(path: &Path) -> io::Result<Option<Record>> {
 
 #[cfg(test)]
 fn load_record(path: &Path, setup_key: &str) -> Option<Layout> {
-    record_layout(&read_record(path).ok()??, setup_key)
+    record_desks(&read_record(path).ok()??, setup_key).map(|(layout, _)| layout)
 }
 
-fn record_layout(record: &Record, setup_key: &str) -> Option<Layout> {
-    let last = record
-        .last
-        .as_deref()
-        .and_then(|key| record.setups.get(key));
-    let exact = (setup_key != DEFAULT_SETUP)
-        .then(|| record.setups.get(setup_key))
-        .flatten();
-    let layout = exact
-        .or(last)
-        .or_else(|| record.setups.get(DEFAULT_SETUP))
-        .and_then(|entry| entry.clone())?;
-    layout.valid().then_some(layout)
+fn record_desks(record: &Record, setup_key: &str) -> Option<(Layout, Desks)> {
+    let exact = Some(setup_key).filter(|&key| key != DEFAULT_SETUP);
+    let (key, layout) = [exact, record.last.as_deref(), Some(DEFAULT_SETUP)]
+        .into_iter()
+        .flatten()
+        .find_map(|key| record.setups.get_key_value(key))?;
+    let mut layout = layout.clone().filter(Layout::valid)?;
+    let desks = record.desks.get(key).filter(|desks| desks.valid(&layout));
+    let mut desks = desks.cloned().unwrap_or_default();
+    if setup_key != DEFAULT_SETUP {
+        layout.fit(setup_key);
+        desks.fit(setup_key);
+    }
+    Some((layout, desks))
 }
 
 fn load_legacy_pair(path: &Path) -> Option<Layout> {
@@ -1540,14 +1761,26 @@ fn load_legacy_pair(path: &Path) -> Option<Layout> {
         },
         focus: pair.focus,
         book: pair.book,
+        screens: Screens::default(),
     };
     layout.valid().then_some(layout)
 }
 
+#[cfg(test)]
 fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Result<()> {
+    save_desks(path, setup_key, layout, &Desks::default())
+}
+
+fn save_desks(
+    path: &Path,
+    setup_key: &str,
+    layout: Option<&Layout>,
+    desks: &Desks,
+) -> io::Result<()> {
     let mut record = read_record(path)?.unwrap_or_else(|| Record {
         version: 1,
         setups: BTreeMap::new(),
+        desks: BTreeMap::new(),
         last: None,
         recent: Vec::new(),
     });
@@ -1568,6 +1801,11 @@ fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Res
     record.recent = recent;
     record.last = Some(setup_key.to_owned());
     record.setups.insert(setup_key.to_owned(), layout.cloned());
+    if desks.only_one() {
+        record.desks.remove(setup_key);
+    } else {
+        record.desks.insert(setup_key.to_owned(), desks.clone());
+    }
     let bytes = loop {
         let bytes = serde_json::to_vec(&record).map_err(io::Error::other)?;
         if bytes.len() <= MAX_RECORD_BYTES {
@@ -1576,7 +1814,9 @@ fn save_record(path: &Path, setup_key: &str, layout: Option<&Layout>) -> io::Res
         if record.recent.len() == 1 {
             return Err(io::Error::other("desk layout record exceeds 16 KiB"));
         }
-        record.setups.remove(&record.recent.remove(0));
+        let oldest = record.recent.remove(0);
+        record.setups.remove(&oldest);
+        record.desks.remove(&oldest);
     };
     let dir = path
         .parent()
@@ -1990,6 +2230,7 @@ mod tests {
             },
             focus: DeskView::Write,
             book: None,
+            screens: Default::default(),
         };
         assert!(!five_leaves.valid());
 
@@ -2012,6 +2253,7 @@ mod tests {
             ),
             focus: DeskView::Write,
             book: None,
+            screens: Default::default(),
         };
         assert!(!too_deep.valid());
 
@@ -2022,6 +2264,7 @@ mod tests {
             ),
             focus: DeskView::Write,
             book: None,
+            screens: Default::default(),
         };
         assert!(!duplicate.valid());
     }
@@ -2140,6 +2383,7 @@ mod tests {
             },
             focus: DeskView::Outline,
             book: None,
+            screens: Default::default(),
         };
         save_record(&path, "Virtual-1:1280x800", Some(&layout)).unwrap();
         // At sign-in the screens aren't known yet, so the key is the default.
@@ -2167,6 +2411,7 @@ mod tests {
             ),
             focus: DeskView::Outline,
             book: Some("a".repeat(64)),
+            screens: Default::default(),
         };
         layout.root.set_focused_preset(DeskView::Write, 600);
         save_record(&path, &setup, Some(&layout)).unwrap();

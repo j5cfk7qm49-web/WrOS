@@ -5,7 +5,8 @@
 //! (a full disk, a file another program has locked), a crash, a terminal closed
 //! while a save was refused. The scene's full text goes to
 //! `.grimoire/recovery/<same path as the scene>`, and the next launch offers it
-//! back beside what's on disk.
+//! back beside what's on disk. When the project's folder isn't there at all, [`away`] keeps the
+//! words on this computer until it is.
 
 use anyhow::{Context, Result};
 use std::fs;
@@ -14,6 +15,8 @@ use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
 use crate::project::{self, Kind, Project};
+
+pub mod away;
 
 pub fn dir(root: &Path) -> PathBuf {
     root.join(".grimoire").join("recovery")
@@ -125,11 +128,10 @@ fn try_remove_safe_recovery_file(
     #[cfg(not(unix))]
     {
         if is_safe_recovery_file(root, file) {
-            if expected.is_some_and(|text| fs::read_to_string(file).is_ok_and(|t| t != text)) {
+            if let Some(expected) = expected
+                && words_of(&fs::read(file)?)? != expected
+            {
                 return Ok(());
-            }
-            if expected.is_some() {
-                fs::read_to_string(file)?;
             }
             fs::remove_file(file)
         } else {
@@ -273,9 +275,9 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            let mut text = String::new();
-            fs::File::from(OwnedFd::from_raw_fd(fd)).read_to_string(&mut text)?;
-            Ok(text)
+            let mut bytes = Vec::new();
+            fs::File::from(OwnedFd::from_raw_fd(fd)).read_to_end(&mut bytes)?;
+            words_of(&bytes)
         })();
         if held.as_ref().is_ok_and(|text| text == expected) {
             if libc::unlinkat(taken, leaf, 0) != 0 {
@@ -298,6 +300,24 @@ fn remove_safe_unix(root: &Path, file: &Path, expected: Option<&str>) -> io::Res
     }
 }
 
+/// The words in a recovery copy. A power cut can leave half a letter at the end of one, and the rest
+/// of it is still worth having. `None` for what no recovery copy is.
+fn words(bytes: &[u8]) -> Option<String> {
+    match std::str::from_utf8(bytes) {
+        Ok(text) => Some(text.to_owned()),
+        Err(e) if e.error_len().is_none() => {
+            let whole = &bytes[..e.valid_up_to()];
+            Some(String::from_utf8_lossy(whole).into_owned())
+        }
+        Err(_) => None,
+    }
+}
+
+/// The same, for a copy that has to be compared before it's removed.
+fn words_of(bytes: &[u8]) -> io::Result<String> {
+    words(bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "it isn't text"))
+}
+
 fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<SystemTime>)> {
     if !is_safe_recovery_file(root, file) {
         return None;
@@ -315,9 +335,9 @@ fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<S
         if !meta.file_type().is_file() {
             return None;
         }
-        let mut text = String::new();
-        f.read_to_string(&mut text).ok()?;
-        Some((text, meta.modified().ok()))
+        let mut bytes = Vec::new();
+        f.read_to_end(&mut bytes).ok()?;
+        Some((words(&bytes)?, meta.modified().ok()))
     }
     #[cfg(not(unix))]
     {
@@ -325,15 +345,30 @@ fn read_safe_recovery_file(root: &Path, file: &Path) -> Option<(String, Option<S
         if meta.file_type().is_symlink() || !meta.file_type().is_file() {
             return None;
         }
-        let text = fs::read_to_string(file).ok()?;
-        Some((text, meta.modified().ok()))
+        let bytes = fs::read(file).ok()?;
+        Some((words(&bytes)?, meta.modified().ok()))
     }
 }
 
-/// Keep this scene's text safe until it can be saved for real.
+/// Keep the text of scene `i` safe until it can be saved for real: in the project, or on this
+/// computer when the project can't take it.
+pub fn keep_somewhere(p: &Project, i: usize) -> Result<()> {
+    if p.recovery_identity.is_at(&p.root) == Some(false) {
+        return away::keep(p, i);
+    }
+    let n = &p.nodes[i];
+    keep(&p.root, &n.path, &n.file_text()).or_else(|refused| {
+        // Why the project couldn't is what the writer can do something about.
+        away::keep(p, i).map_err(|_| refused)
+    })
+}
+
+/// Keep this scene's text safe in the project until it can be saved for real.
 pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
     let file = file_for(root, scene)
         .with_context(|| format!("{} isn't inside this project", scene.display()))?;
+    // What was made in the empty place of a drive would be hidden when it's back.
+    anyhow::ensure!(project::is_here(root), project::AWAY);
     if let Some(d) = file.parent() {
         verify_real_dir_chain(root, d, true)?;
     }
@@ -343,7 +378,7 @@ pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e).with_context(|| format!("checking {}", file.display())),
     }
-    project::write_atomic(&file, text)?;
+    crate::atomic::write_copy(&file, text.as_bytes(), scene)?;
     ours().insert(file, text.to_owned());
     Ok(())
 }
@@ -367,6 +402,7 @@ pub fn taken_up(root: &Path, item: &Pending) {
 /// neither those nor what the scene says now are another window's, left there when it closed. They
 /// are set aside, to be offered the next time.
 pub fn clear(root: &Path, scene: &Path) {
+    away::clear(root, scene);
     let Some(file) = file_for(root, scene) else {
         return;
     };
@@ -433,7 +469,7 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
         let to = fresh_set_aside(root).join(&rel);
         let parent = to.parent().context("the recovery copy has no folder")?;
         verify_real_dir_chain(root, parent, true)?;
-        let staged = crate::atomic::stage(&to, item.text.as_bytes())?;
+        let staged = crate::atomic::stage_like(&to, item.text.as_bytes(), &item.scene)?;
         let kept = (|| {
             if let Some(when) = item.when {
                 // Listed by when the words were kept, not when they were set aside.
@@ -442,7 +478,7 @@ pub fn decide_later(root: &Path, item: &Pending) -> Result<()> {
                     .open(&staged)?
                     .set_modified(when)?;
             }
-            crate::sync::publish_no_clobber(&staged, &to)?;
+            crate::atomic::publish_new(&staged, &to)?;
             // Each new folder's name has to be on disk too, up to the recovery folder.
             for folder in to.ancestors().skip(1).take_while(|f| f.starts_with(&base)) {
                 #[cfg(unix)]
@@ -500,11 +536,15 @@ fn place_now(root: &Path, item: &Pending) -> Result<PathBuf> {
 
 /// Whether these very words are set aside for the scene at `rel`.
 fn is_set_aside(root: &Path, rel: &Path, words: &str) -> bool {
+    set_aside_with(root, rel, words).is_some()
+}
+
+fn set_aside_with(root: &Path, rel: &Path, words: &str) -> Option<PathBuf> {
     set_aside_folders(root)
         .unwrap_or_default()
-        .iter()
-        .filter_map(|folder| read_safe_recovery_file(root, &folder.join(rel)))
-        .any(|(text, _)| text == words)
+        .into_iter()
+        .map(|dir| dir.join(rel))
+        .find(|at| read_safe_recovery_file(root, at).is_some_and(|(text, _)| text == words))
 }
 
 /// Held while scenes move with the words kept for them, and while words are set aside. Another window
@@ -806,20 +846,29 @@ pub(crate) fn while_moving<T>(
 
 /// Which file or folder is at a path, whatever it is called.
 #[cfg(unix)]
-type Which = (u64, u64);
+pub(crate) type Which = (u64, u64);
 #[cfg(not(unix))]
-type Which = SystemTime;
+pub(crate) type Which = SystemTime;
 
 #[cfg(unix)]
-fn which(path: &Path) -> Option<Which> {
+pub(crate) fn which(path: &Path) -> Option<Which> {
     use std::os::unix::fs::MetadataExt;
     let info = path.symlink_metadata().ok()?;
     Some((info.dev(), info.ino()))
 }
 
 #[cfg(not(unix))]
-fn which(path: &Path) -> Option<Which> {
+pub(crate) fn which(path: &Path) -> Option<Which> {
     path.symlink_metadata().ok()?.created().ok()
+}
+
+/// Is it the same one, maybe after a restart? The disk can have another number
+/// by then. Nothing moves from one disk to another here.
+pub(crate) fn same_which(one: Which, other: Which) -> bool {
+    #[cfg(unix)]
+    return one.1 == other.1;
+    #[cfg(not(unix))]
+    return one == other;
 }
 
 fn make_way(root: &Path, moves: &[(&Path, &Path)], under_way: &UnderWay) -> Result<()> {
@@ -943,7 +992,7 @@ pub fn settle(root: &Path, item: &Pending) -> io::Result<()> {
 /// save. Numbers are used again after a restart, so one that belongs to another program, or to a
 /// process younger than the file, isn't it.
 #[cfg(target_os = "linux")]
-fn still_saving(pid: u32, written: SystemTime) -> bool {
+pub(crate) fn still_saving(pid: u32, written: SystemTime) -> bool {
     let proc = Path::new("/proc").join(pid.to_string());
     let Ok(name) = fs::read_to_string(proc.join("comm")) else {
         return false;
@@ -996,6 +1045,10 @@ fn last_changed(file: &Path) -> io::Result<SystemTime> {
 /// Put the names in `folder` on disk, and those of the folders it is in, up to the project. Syncing a
 /// file saves its words but not its name. A folder that isn't there has none to save.
 pub fn make_sure(root: &Path, folder: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_DIRECTORY_SYNC.get() {
+        return Err(io::Error::other("directory sync failed"));
+    }
     #[cfg(unix)]
     for folder in folder.ancestors().take_while(|f| f.starts_with(root)) {
         match fs::File::open(folder).and_then(|f| f.sync_all()) {
@@ -1058,24 +1111,31 @@ pub fn adopt_interrupted_saves(p: &Project) -> usize {
             let Ok(text) = fs::read_to_string(&file) else {
                 continue;
             };
-            let kept = match fs::read_to_string(&scene) {
-                _ if text.trim().is_empty() => Ok(false),
-                Ok(saved) if saved == text => Ok(false),
-                Ok(_) => crate::history::snapshot(&p.root, &scene, &text, None).map(|_| true),
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    crate::sync::park_in_trash(&p.root, &scene, &text).map(|to| {
-                        project::note_trash_origin(&p.root, &to, &scene);
-                        true
-                    })
+            let kept = if text.trim().is_empty() {
+                Ok(false)
+            } else if let Some(scene) = &scene {
+                match fs::read_to_string(scene) {
+                    Ok(saved) if saved == text => Ok(false),
+                    Ok(_) => crate::history::snapshot(&p.root, scene, &text, None).map(|_| true),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                        crate::sync::park_in_trash(&p.root, scene, &text).map(|to| {
+                            project::note_trash_origin(&p.root, &to, scene);
+                            true
+                        })
+                    }
+                    Err(e) => Err(e.into()),
                 }
-                Err(e) => Err(e.into()),
+            } else {
+                // Use the staged file's permissions and give the words no invented origin.
+                crate::sync::park_unidentified_save(&p.root, &file, &text).map(|_| true)
             };
             // The copy has to be on disk, name and all, before this one goes. If that can't be made
             // sure of, the next start tries again.
             if let Ok(kept) = kept
                 && (!kept
-                    || (make_sure(&p.root, &crate::history::dir_for(&p.root, &scene)).is_ok()
-                        && make_sure(&p.root, &project::trash_dir(&p.root)).is_ok()))
+                    || (scene.as_ref().is_none_or(|scene| {
+                        make_sure(&p.root, &crate::history::dir_for(&p.root, scene)).is_ok()
+                    }) && make_sure(&p.root, &project::trash_dir(&p.root)).is_ok()))
             {
                 let _ = fs::remove_file(&file);
                 adopted += usize::from(kept);
@@ -1223,6 +1283,9 @@ pub fn keep_orphan(root: &Path, item: &Pending) -> Result<PathBuf> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut n = 1;
+    // Its name can be as long as a name gets, and this one has more in it.
+    const LONGEST: usize = 200;
+    let stem = crate::names::cut(&stem, LONGEST);
     let (target, mut f) = loop {
         let count = if n == 1 {
             String::new()
@@ -1295,6 +1358,37 @@ mod tests {
         )
         .unwrap();
         d
+    }
+
+    /// A power cut can leave half a letter at the end of a copy.
+    #[test]
+    fn a_copy_that_ends_in_half_a_letter_is_still_offered() {
+        let d = book("half");
+        let scene = d.join("manuscript/01-Act-One/01-Gravel.md");
+        let copy = file_for(&d, &scene).unwrap();
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::write(&copy, b"The last thing she wrote was caf\xc3").unwrap();
+        let p = Project::load(&d).unwrap();
+        let found = pending(&p);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].text, "The last thing she wrote was caf");
+        settle(&d, &found[0]).unwrap();
+        assert!(pending(&p).is_empty(), "it goes once it's dealt with");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A scene's name can be as long as a drive allows, and the copy's is longer.
+    #[test]
+    fn a_scene_with_the_longest_name_has_a_place_in_the_trash() {
+        let d = book("long-name");
+        let name = format!("{}.md", "n".repeat(252));
+        let scene = d.join("manuscript/01-Act-One").join(name);
+        keep(&d, &scene, "Words with no scene.\n").unwrap();
+        let found = pending(&Project::load(&d).unwrap());
+        assert_eq!(found.len(), 1);
+        let kept = keep_orphan(&d, &found[0]).unwrap();
+        assert_eq!(fs::read_to_string(kept).unwrap(), "Words with no scene.\n");
+        fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
@@ -1710,6 +1804,81 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].title, "Other (kept from “Dust”)");
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn r5_interrupted_saves_keep_their_long_scene_names() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("manuscript");
+        fs::create_dir(&folder).unwrap();
+        let prefix = "a".repeat(100);
+        let a = folder.join(format!("{prefix}.md"));
+        let b = folder.join(format!("{prefix}b.md"));
+        fs::write(&a, "Words of A.").unwrap();
+        fs::write(&b, "Words of B.").unwrap();
+
+        let stage = crate::atomic::temp_path(&b);
+        let name = stage.file_name().unwrap().to_str().unwrap();
+        let (before, tail) = name.rsplit_once('.').unwrap();
+        let (stem_pid, count) = before.rsplit_once('.').unwrap();
+        let (stem, _) = stem_pid.rsplit_once('.').unwrap();
+        let stage = stage.with_file_name(format!("{stem}.4999999.{count}.{tail}"));
+        fs::write(&stage, "B after editing.").unwrap();
+        let legacy = folder.join(format!(".~lock.{prefix}.4999998.0.tmp"));
+        fs::write(&legacy, "Words with no known scene.").unwrap();
+
+        let p = Project::load(d.path()).unwrap();
+        assert_eq!(adopt_interrupted_saves(&p), 2);
+        assert!(crate::history::versions(d.path(), &a).is_empty());
+        assert_eq!(
+            crate::history::versions(d.path(), &b)[0].text,
+            "B after editing."
+        );
+        let trash = project::trash_dir(d.path());
+        assert!(fs::read_dir(&trash).unwrap().flatten().any(|item| {
+            fs::read_to_string(item.path()).is_ok_and(|t| t == "Words with no known scene.")
+        }));
+        assert!(!stage.exists());
+        assert!(!legacy.exists());
+    }
+
+    /// On a drive that can't swap two files, a save moves its new words aside
+    /// once more before it gives them the scene's name. The power goes there:
+    /// the old version comes back, and the new one has a hidden name of a
+    /// hidden name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_words_that_were_moved_aside_twice_go_into_the_history_too() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("manuscript");
+        fs::create_dir(&folder).unwrap();
+        let scene = folder.join("01-Lamp.md");
+        fs::write(&scene, "Wren lit the lamp.\n").unwrap();
+        // No process has this number: Linux stops at 4,194,304.
+        let dead = |path: &Path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let own = format!(".{}.", std::process::id());
+            path.with_file_name(name.replace(&own, ".4999999."))
+        };
+        for times in [1, 2] {
+            let mut left = scene.clone();
+            for _ in 0..times {
+                left = dead(&crate::atomic::temp_path(&left));
+            }
+            let words = format!("The words of an evening, aside {times} times.\n");
+            fs::write(&left, &words).unwrap();
+
+            let p = Project::load(d.path()).unwrap();
+            adopt_interrupted_saves(&p);
+            assert!(
+                crate::history::versions(d.path(), &scene)
+                    .iter()
+                    .any(|v| v.text == words),
+                "the new words are only in {}, where nobody looks",
+                left.display()
+            );
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -2391,4 +2560,9 @@ Saved.
         assert!(!file_for(&d, &scene).unwrap().exists());
         fs::remove_dir_all(&d).unwrap();
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static FAIL_DIRECTORY_SYNC: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};
 }

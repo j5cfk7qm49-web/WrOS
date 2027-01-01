@@ -495,7 +495,7 @@ mod capture {
             let sink = Arc::clone(&ring);
             let stream = device
                 .build_input_stream(
-                    &cfg.config(),
+                    cfg.config(),
                     move |data: &[f32], _: &cpal::InputCallbackInfo| {
                         if let Ok(mut r) = sink.lock() {
                             for frame in data.chunks(channels) {

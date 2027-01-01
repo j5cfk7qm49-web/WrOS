@@ -1,5 +1,7 @@
 # Compile: the manuscript
 
+If another program changes an export before WrOS can save over it, WrOS keeps those changes. For a changed PDF, look beside the new export for a copy marked with the date it changed. If WrOS can't save an export, it says so.
+
 When the project is ready to send, *Export…* in the menu (*Export for readers* in `Ctrl-K`) compiles it into a manuscript in **William Shunn's modern standard manuscript format**, the one agents and editors expect.
 
 ## What you get
@@ -7,11 +9,26 @@ When the project is ready to send, *Export…* in the menu (*Export for readers*
 - **A title page**: your contact block top left, "about 82,000 words" top right (rounded the way publishers expect), the title halfway down, and your byline under it.
 - **Every page after it**: Times New Roman 12, double-spaced, one-inch margins, half-inch indents, and `Surname / KEYWORD / page` in the top right corner.
 - **Chapters** start a third of the way down a new page; a part shares its first chapter's page. A Prologue or Epilogue keeps its own heading.
-- **Scene breaks** are a centred `#`, and the manuscript ends with END.
+- **Scene breaks** are a centred `#`, and the manuscript ends with END. A break you typed inside a scene counts too: `***`, `* * *`, `---`, `#`, `~` or `⁂`, alone on its line. An empty heading adds no break.
+- **Letters and verses**, the lines that start with `>`, are set in from both sides, here and in every other export. Lines that follow each other stay together, so a poem keeps its lines, and an empty `>` line between them is the gap between two verses.
+- **Links** to your notebook come out as their words: `[[Vess]]` is Vess in the book.
+- **Stars inside a word** that you'd rather not spell out (`d**n`) stay stars.
 - **Typography**: curly quotes and apostrophes, real dashes and ellipses. Your own files stay exactly as you typed them.
 - **Nothing half-finished goes out quietly**: empty scenes and chapters are left out, `%% notes %%` are removed, and every TK is listed before anything is written.
 
+- WrOS needs to read all the chapters to count words and number chapters, even if you export just one part.
+- In an MLA paper, a picture can stand on its own line in a quotation. Code in a footnote keeps its signs. Markdown keeps code in quotations as you wrote it.
+- On the editable MLA page, the paper details and title appear at the start of the paper.
+- A picture written as an example inside a closed Markdown code fence stays text. You can use the same picture more than once outside the fence, including in Word.
+- An unfinished code fence stays as text in the Markdown copy. Pictures after it still show.
+- In a scene with footnotes, code keeps its backslashes and signs such as `{.right}`. In Word and MLA papers, a list item keeps its hyphen before the first word, code, link or note number.
+- A picture from another app written as `(![[map.png]])` keeps its brackets.
+
 ## Essay papers and sources
+
+In an MLA paper, a picture can stand alone in a quotation or after an alignment sign. The Markdown copy points back to the picture in the project. A list inside a quotation keeps its indentation in Markdown.
+
+The page shows pictures in footnotes without a figure number. Figure numbers also skip examples in blocks of source.
 
 Essay projects start with the **MLA 9 paper** layout. In Export, open
 **Paper details…** to enter your name, running surname, instructor, course and
@@ -31,6 +48,7 @@ keep when both this desk and Google Drive changed the same source.
 
 Type `@` at the start of a word to pick a source. Type `@@` for a literal at
 sign. Project and Commonplace matches appear first, followed by **Catalogue** rows.
+On the graphical desk the list opens over all your views, so it has room.
 Search by title, author, ISBN or DOI. To look up a web page, paste its HTTPS
 address or type it and press Enter. If the address has a user name or
 password before the @ (`https://name:secret@…`), take that part out first.
@@ -66,36 +84,48 @@ three hyphens (`---.`) in place of the name, as MLA 9 does. Word uses Times New 
 Liberation Serif in the PDF. The Markdown export preserves written markers
 such as `[@baron, p. 194]`.
 
-## The export dialog
+## The export box
 
-- `↑` `↓` move between rows. `Space` or `Enter` ticks a format or a part.
-- **Formats**: Word manuscript, PDF, Paperback, EPUB and Markdown.
-- **Include**: which parts go in.
-- **How much**: `←` `→` choose the whole project, the first chapters, chapters X–Y, or the first N words (the samples agents ask for) and type the number or range. While the suggested number is untouched, the first character you type replaces it. Once you've changed it, even with `Backspace`, what you type goes on the end. The title page still gives the whole project's word count.
-- **Look…** and **Author details…** (below).
-- If the text still has TKs, a warning row says how many. It stays at the bottom of the box, however many parts you have. Press `x` again to export anyway. To find them, press `Esc` to close the box, then `Ctrl-T` on the writing desk.
-- `p` reviews the loaded source selected by these formats, parts and sample.
-  It checks footnotes, public TK/TODO/FIXME markers, links, local assets, covers,
-  unclosed %% notes, continuity and revision notes. It does not write export
-  files, render pages or fetch external resources. Up/Down, Page Up/Down and
-  Home/End scroll; Esc returns to the export settings. Reopen the review after
-  changing the source. It inspects at most 512 scenes,
-  16 MiB total, 2 MiB and 8,192 footnote markers per scene, and 512 findings; an exceeded limit
-  refuses the review instead of displaying a partial report.
-- `x` (or `Enter` on the Export button) exports into the project's `exports/` folder. Files are named the way agents ask: `Surname_Title_Manuscript.docx`.
-- After exporting, `o` opens the exports folder in the file manager.
+`↑` `↓` move, a click picks, and `Space` ticks. The box reads from top to bottom:
 
-## Look…
+- **What to make**: a Word document, a PDF, a paperback, an ebook (EPUB) or Markdown. Tick as many as you like. `←` `→` on the paperback's row choose its page size.
+- **What goes in**: each part can stay in or out. On **How much**, `←` `→` choose the whole project, the first chapters, chapters 1-3 or the first 10,000 words (the samples agents ask for). Type a number to change it. The first character you type takes the place of the suggested number. Press `Backspace` first to add to it instead. The title page still gives the whole project's word count.
+- **How it looks**: five boxes, and what you pick in them is kept with the project. *Manuscript look…* and *Author details…* are below, *Paperback look…* and *Ebook details…* are in *Paperback & EPUB*, and *Paper details…* is above.
+- `x` exports from any row. So does `Enter` on the **Export** button, which says what it's about to make.
 
-The manuscript's format, also in *Settings › Writing › Manuscript › Manuscript look…*: **Modern** (Times) or **Classic** (Courier, underlined italics, straight quotes), US Letter or A4, double or 1.5 spacing, the chapter heading style (Chapter One, CHAPTER ONE, Chapter 1, 1, or the chapter's title), first paragraphs indented or flush, END / THE END / nothing, how a spaced hyphen is set, and the header keyword. `↑` `↓` choose, `←` `→` change, `Esc` saves.
+If there's still a TK in the text, you see it before anything is written: `x` exports anyway, and `t` takes you to the list of them.
+
+`p` is a preflight: it looks through what you've picked before you make anything. It checks footnotes, public TK/TODO/FIXME markers, links, pictures and covers in the project, unclosed `%% notes`, continuity and revision notes. It doesn't write files, lay out pages or go online. `↑` `↓`, `Page Up`, `Page Down`, `Home` and `End` scroll, and `Esc` goes back to the box. Open it again after you change the text. It looks at up to 512 scenes and 16 MiB in all, with 2 MiB and 8,192 footnote markers a scene, and lists up to 512 things. Past any of those it says so instead of showing you half.
+
+The files go in the project's `exports/` folder, named the way agents ask: `Surname_Title_Manuscript.docx`. When it's done, use the arrow keys to read all the results. Press `o` to open that folder. Clicking a file opens the folder too.
+
+Each export makes its files new. If you or an editor wrote in the last one (comments in the Word file, say), that one stays too: it gets the day it was changed in its name, and the new one goes beside it.
+
+A manuscript sample or choice of parts gets a file name of its own. An MLA sample uses the same name as the full paper. To keep both, copy the first export out of the project's exports folder before making the second. Export stops if a scene can't be read, and names it. If a scene is in an older text encoding, convert it to UTF-8 first.
+
+## Manuscript look…
+
+Also in *Settings › Writing › Manuscript* and `Ctrl-K`. **Modern** (Times) or **Classic** (Courier, underlined italics, straight quotes), US Letter or A4, double or 1.5 spacing, the chapter headings (Chapter One, CHAPTER ONE, Chapter 1, 1, or the chapter's title), first paragraphs indented or flush, END / THE END / nothing, what a spaced hyphen turns into, and the word at the top of each page. The editable page follows the spaced hyphen setting in Modern and shows straight quotes and typewriter dashes in Classic. `↑` `↓` go from row to row, `←` `→` change one, and each row says what it's for. `Esc` saves.
+
+The header keyword is typed or pasted. Leave it empty and it's the title's first real word.
 
 ## Author details…
 
-Your byline (pen name), legal name, address, phone, email and an agent's details if you have one, for the title page. Saved in the project's `project.toml`. Until they're filled in, the export dialog says so. If saving would alter unrelated settings or hits an ambiguous header-like line inside a multiline string, WrOS refuses and leaves the file unchanged.
+Also in *Settings › Writing › Manuscript* and `Ctrl-K`: your byline (a pen name is fine), your legal name, address, phone, email, and your agent if you have one. They go on the title page. `Enter` goes to the next row, and `Esc` saves. Rows you leave alone keep their spacing. Until there's a name, and an email or a phone number, the export box says so.
+
+These boxes write to the project's `project.toml` and change only the lines they need to. If that file has a mistake in it, WrOS says which line, leaves the file alone and keeps your box open. A second `Esc` closes it without saving. If a save fails, finish with the settings box before leaving the project.
 
 ## PDF
 
-A PDF is made with **LibreOffice** (free, from libreoffice.org). Without it, export makes the Word file and says how to get LibreOffice; Word can also save the file as a PDF.
+Wait for a PDF to finish before starting another export. Its result stays with the export that made it.
+
+Tick **PDF** for a copy ready to print or send. Page breaks can differ from Word. WrOS includes Typst, so there's nothing to install.
+
+On other installations, a manuscript PDF needs Typst and its fonts or LibreOffice. An MLA paper needs Typst and Liberation Serif. For Typst, set `WROS_MLA_FONT_DIR` to the folder with `LiberationSerif-Regular.ttf` in it. Without the tools for a PDF you can still make a Word file.
+
+A long project can take a minute on a small laptop, and you can go on writing meanwhile. The classic format is set in Liberation Mono and the modern one in Liberation Serif, which are as wide as Courier New and Times New Roman. If some of your words can't be put on its pages, WrOS makes no PDF and says so. The Word file still has them all.
+
+A picture takes its own paragraph. If you type a picture example in the middle of a paragraph, it stays as text. Put footnotes about a picture in the text below it.
 
 From the command line: `grimoire export --docx --pdf --chapters 1-3` (or `--words 10000`, `--parts 1,3`, `--epub`, `--md`).
 

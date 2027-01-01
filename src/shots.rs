@@ -338,7 +338,7 @@ impl Shot {
         });
         if preview {
             frame["console"] = json!(self.app.linux_console);
-            #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+            #[cfg(target_os = "linux")]
             {
                 let mut clock_icons = BTreeMap::new();
                 for &symbol in &symbols {
@@ -537,7 +537,7 @@ fn owner_preview() {
             ..Default::default()
         };
         s.app.deck.clock = "14:07".into();
-        #[cfg(all(target_os = "linux", feature = "gui-drm"))]
+        #[cfg(target_os = "linux")]
         {
             use crate::app::wros::bar_clock::Face;
             let time = chrono::NaiveTime::from_hms_opt(14, 7, 25).unwrap();
@@ -706,10 +706,11 @@ fn shots() {
     let mut s = Shot::new("shapes", "Nord", w, h, false);
     s.key(KeyCode::Tab, none);
     s.app.run_action(crate::palette::Action::NewBook);
-    s.key(KeyCode::Tab, none);
     for c in "The Long Night".chars() {
         s.key(KeyCode::Char(c), none);
     }
+    s.key(KeyCode::Down, none);
+    s.key(KeyCode::Right, none);
     frames.push(s.json("shapes", None));
 
     // Starting a whole new book.

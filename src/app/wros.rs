@@ -124,6 +124,8 @@ pub struct Deck {
     pending_boot_theme: Option<String>,
     pub live_session: bool,
     live_install_prompt_shown: bool,
+    /// The welcome page comes when the live stick's question is answered.
+    pub(crate) greeting_waits: bool,
     /// An installed appliance session checks the WrOS update server after login and daily.
     pub online_updates: bool,
     pub lock_requested: bool,
@@ -264,6 +266,7 @@ impl Deck {
             online_updates: background && !live_session && crate::installed_session(),
             live_session,
             live_install_prompt_shown: false,
+            greeting_waits: false,
             lock_available: {
                 #[cfg(target_os = "linux")]
                 {
@@ -274,7 +277,7 @@ impl Deck {
                     false
                 }
             },
-            graphical_session: background && crate::session::graphical(),
+            graphical_session: background && crate::session::wayland(),
             session_settings,
             graphical_chosen,
             boot_settings_available: background
@@ -334,7 +337,7 @@ impl Deck {
             app_restart_requested: false,
             // Colour ownership starts at login, including when no Settings page
             // is opened. Both system requests and Wayland work stay off-thread.
-            worker: (background && crate::session::composited()).then(Worker::system),
+            worker: (background && crate::session::wayland()).then(Worker::system),
             enable_system: background,
             preview: None,
             system_parent: None,
