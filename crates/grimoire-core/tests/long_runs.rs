@@ -25,6 +25,13 @@ fn go(e: &mut Editor, y: usize, k: usize) {
     e.place(y, x);
 }
 
+/// Select from one line and letter to another, as the page counts them.
+fn choose(e: &mut Editor, from: (usize, usize), to: (usize, usize)) {
+    let place = |e: &Editor, (y, k): (usize, usize)| (y, e.face(y).place(k));
+    let (from, to) = (place(e, from), place(e, to));
+    e.select(from, to);
+}
+
 /// Each line as the page shows it: what it is, and its words.
 fn shown(e: &Editor) -> Vec<(Block, String)> {
     let line = |y| {
@@ -55,5 +62,20 @@ fn a_word_typed_before_italics_leaves_them_italics() {
         write(&mut e, "old ");
         assert_eq!(shown(&e)[0].1, "She went aboard the old Mary Rose again.");
         assert_eq!(in_look(&e, 0, which), words);
+    }
+}
+
+/// A paragraph is set to the middle or to the right, and has a line break in
+/// it. All the words before the break are taken away to write others.
+#[test]
+fn an_emptied_first_line_in_the_middle_shows_no_backslash() {
+    for side in ["", "{.center} ", "{.right} "] {
+        let mut e = page(&format!("{side}For Ada\\\nwho kept the lamp"));
+        choose(&mut e, (0, 0), (0, 7));
+        e.delete_selection();
+        assert_eq!(shown(&e)[0].1, "", "{side}");
+        e.toggle_wrap("**");
+        write(&mut e, "For Nell");
+        assert_eq!(in_look(&e, 0, 1), "For Nell", "{side}");
     }
 }
