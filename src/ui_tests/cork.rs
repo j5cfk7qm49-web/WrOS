@@ -386,6 +386,20 @@ fn a_board_with_nothing_on_it_starts_with_a_chapter() {
     assert_eq!(titles(&d), ["The Lamp Room"]);
 }
 
+/// Chapters that wait for their first scene have their headings on the board.
+#[test]
+fn a_board_of_chapters_without_scenes_shows_their_headings() {
+    let mut d = board_desk("cork-only-heads", 120, 40);
+    for name in ["01-The-Lighthouse", "02-The-Causeway"] {
+        fs::create_dir(d.app.project.root.join("manuscript/02-Act-Two").join(name)).unwrap();
+    }
+    d.app.reload_tree().unwrap();
+    d.key(KeyCode::Char(']'));
+    for words in ["The Lighthouse", "The Causeway", "No scenes here yet"] {
+        assert!(d.shows(words), "{words}\n{}", d.screen());
+    }
+}
+
 #[test]
 fn chapters_with_one_name_and_none_of_their_own_scenes_each_have_a_heading() {
     let d = board_desk("cork-heads", 120, 40);

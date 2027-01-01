@@ -320,6 +320,18 @@ class Sync(unittest.TestCase):
         (self.book / 'notes/ideas.md').write_text('More ideas.\n')
         self.assertEqual(self.sync()['uploaded'], 1)
 
+    def test_r9_forget_clears_what_an_upload_left_when_it_was_cut_off(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        identity = json.loads((self.book / '.grimoire/sync.json').read_text())
+        home = self.service.state / identity['project_id']
+        left = home / '.upload-abc12345/upload'
+        left.parent.mkdir()
+        left.write_text('Zanzibar.\n')
+        self.assertEqual(self.service.forget(str(self.book)), {'cleared': True})
+        self.assertFalse(left.parent.exists())
+        self.assertTrue(home.is_dir())
+
     def test_r5_forget_clears_history_after_the_live_folder_is_removed(self):
         self.service.enable(str(self.book))
         self.sync()
