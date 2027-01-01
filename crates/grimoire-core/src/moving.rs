@@ -610,6 +610,9 @@ fn place_with(
         .collect();
     let mut places: Vec<Option<Number>> = order.iter().map(|i| number_of(&i.name)).collect();
     let from = order.iter().position(|i| i.path == path);
+    if at > order.len() - usize::from(from.is_some()) {
+        bail!("the outline changed in the meantime, so try again");
+    }
     // Something without a number shows after everything that has one. So when
     // the move goes past such a thing, the whole folder gets numbers, in the
     // order it shows.
@@ -751,6 +754,24 @@ fn renumber(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn r12_reject_a_position_past_the_shorter_listing() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let folder = root.join("manuscript");
+        fs::create_dir(&folder).unwrap();
+        let first = folder.join("01-Snow.md");
+        fs::write(&first, "snow").unwrap();
+        fs::write(folder.join("02-Rain.md"), "rain").unwrap();
+        let turn = outline_lock(root).unwrap();
+        assert!(place(root, &first, name_of(&first), &folder, 2, &turn).is_err());
+        let outside = root.join("Wind.md");
+        fs::write(&outside, "wind").unwrap();
+        assert!(place(root, &outside, name_of(&outside), &folder, 3, &turn).is_err());
+        place(root, &first, name_of(&first), &folder, 1, &turn).unwrap();
+        place(root, &outside, name_of(&outside), &folder, 2, &turn).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn r5_move_keeps_its_scene_between_planning_and_execution() {

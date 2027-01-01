@@ -921,7 +921,27 @@ impl PagedBrain {
         if data.len() as u64 > MAX_INTENT {
             return Err("Commonplace EPUB recovery record is too large".into());
         }
-        self.reconcile_epub(&root, &serde_json::from_slice(&data)?)
+        let mut intent: Intent = serde_json::from_slice(&data)?;
+        let links = intent
+            .links
+            .iter_mut()
+            .map(|link| (&link.media, &mut link.inode, link.path.as_str(), None));
+        let moves = intent.moves.iter_mut().map(|step| {
+            (
+                &step.media,
+                &mut step.inode,
+                step.before.as_str(),
+                Some(step.after.as_str()),
+            )
+        });
+        RULES.check_record(
+            &root,
+            intent.before.as_deref(),
+            &intent.after,
+            links.chain(moves),
+            verify_path,
+        )?;
+        self.reconcile_epub(&root, &intent)
     }
 
     fn reconcile_epub(&self, root: &Directory<'_>, intent: &Intent) -> Result<()> {
@@ -1313,7 +1333,7 @@ fn sync_after_detach(folder: &Directory<'_>) -> io::Result<()> {
 fn detach_name(name: &str, inode: &Inode) -> String {
     format!(
         "{DETACH_PREFIX}{}.{}.{:x}",
-        inode.device,
+        inode.detach_device(),
         inode.number,
         Sha256::digest(name.as_bytes())
     )
@@ -3620,6 +3640,7 @@ mod tests {
         let unrelated = Inode {
             device: 0,
             number: 0,
+            old_device: None,
         };
         assert!(
             !settle_detached(
@@ -4006,5 +4027,112 @@ mod tests {
         assert!(brain.open_epub(key, &media.sha256).is_ok());
         let edition = brain.edition(key).unwrap().unwrap();
         assert_eq!(edition.files.len(), 2, "both attachments stay saved");
+    }
+
+    #[test]
+    fn r12_check_the_whole_record_before_rolling_back_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let mut brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let staged = stage(&library, &fixture(temp.path()));
+        let root = Directory::open(&library).unwrap();
+        let media = staged.media().clone();
+        let backup = backup_path(&media.sha256);
+        let good = || Link {
+            path: backup.clone(),
+            inode: Inode::of(&staged.file).unwrap(),
+            media: media.clone(),
+        };
+        for bad in 0..3 {
+            let mut intent = Intent {
+                key: pending_key(&mut brain),
+                before: None,
+                after: "a".repeat(64),
+                links: vec![good(), good()],
+                moves: vec![],
+            };
+            match bad {
+                0 => intent.links[0].path = "Books/../Ink.epub".into(),
+                1 => intent.links[0].media.sha256 = "x".repeat(64),
+                _ => intent.after = "bad".into(),
+            }
+            if !library.join(&backup).exists() {
+                let (folder, name) = parent(&root, &backup, true).unwrap().unwrap();
+                folder.link(&staged.file, name).unwrap();
+            }
+            write_intent(&root, &intent).unwrap();
+            assert!(brain.recover_epub_publication().is_err());
+            assert!(library.join(&backup).exists());
+            fs::remove_file(library.join(INTENT)).unwrap();
+        }
+    }
+
+    #[test]
+    fn r12_failed_recheck_keeps_a_replacement_at_the_staging_name() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        let source = fixture(temp.path());
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let (key, media) = imported(&mut brain, &library, &source);
+        let backed = library.join(backup_path(&media.sha256));
+        fs::remove_file(library.join("Books/Rao_Mira/Tide.epub")).unwrap();
+        fs::remove_file(&backed).unwrap();
+        fs::write(&backed, b"damaged").unwrap();
+        let kept = library.join(DAMAGED);
+        let pending = kept.join(format!(".{}.replace.pending", media.sha256));
+        AFTER_REPLACEMENT_STAGED.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                fs::remove_file(&pending).unwrap();
+                fs::write(pending, b"only copy").unwrap();
+                fs::remove_file(backed).unwrap();
+            }));
+        });
+        let staged = stage(&library, &source);
+        assert!(
+            brain
+                .restore_epub(key, &media.sha256, Some(&staged))
+                .is_err()
+        );
+        drop(brain);
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        assert!(
+            fs::read_dir(kept)
+                .unwrap()
+                .any(|entry| { fs::read(entry.unwrap().path()).unwrap() == b"only copy" })
+        );
+    }
+
+    #[test]
+    fn r12_damaged_backup_after_device_change_does_not_block_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        let staged = stage(&library, &fixture(temp.path()));
+        let media = staged.media().clone();
+        let path = backup_path(&media.sha256);
+        let backup = library.join(&path);
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::write(&backup, b"damaged").unwrap();
+        let mut inode = Inode::of(&File::open(&backup).unwrap()).unwrap();
+        inode.device ^= 1;
+        let id = OpId {
+            clock: 9,
+            device: 7,
+        };
+        let intent = Intent {
+            key: EditionKey {
+                work: NodeId::Note(id),
+                edition: id,
+            },
+            before: None,
+            after: "a".repeat(64),
+            links: vec![Link { path, inode, media }],
+            moves: vec![],
+        };
+        write_intent(&Directory::open(&library).unwrap(), &intent).unwrap();
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        assert_eq!(fs::read(backup).unwrap(), b"damaged");
     }
 }

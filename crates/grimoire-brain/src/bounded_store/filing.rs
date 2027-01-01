@@ -1011,7 +1011,27 @@ impl PagedBrain {
         if data.len() as u64 > MAX_INTENT {
             return Err("Commonplace media recovery record is too large".into());
         }
-        self.reconcile_media(&root, &serde_json::from_slice(&data)?)
+        let mut intent: Intent = serde_json::from_slice(&data)?;
+        let links = intent
+            .links
+            .iter_mut()
+            .map(|link| (&link.media, &mut link.inode, link.path.as_str(), None));
+        let moves = intent.moves.iter_mut().map(|step| {
+            (
+                &step.media,
+                &mut step.inode,
+                step.before.as_str(),
+                Some(step.after.as_str()),
+            )
+        });
+        RULES.check_record(
+            &root,
+            intent.before.as_deref(),
+            &intent.after,
+            links.chain(moves),
+            verify_path,
+        )?;
+        self.reconcile_media(&root, &intent)
     }
 
     fn reconcile_media(&self, root: &Directory<'_>, intent: &Intent) -> Result<()> {
@@ -1467,7 +1487,7 @@ fn move_file(root: &Directory<'_>, step: &Move, forward: bool) -> Result<()> {
 fn media_detach(name: &str, inode: &Inode) -> String {
     format!(
         ".wros-media-detach.{}.{}.{:x}",
-        inode.device,
+        inode.detach_device(),
         inode.number,
         Sha256::digest(name.as_bytes())
     )
@@ -1480,8 +1500,20 @@ fn keep_replacement(
     hash: &str,
 ) -> Result<()> {
     let kept = root.child(OsStr::new(DAMAGED), true)?;
+    keep_in(folder, &kept, name, hash)
+}
+
+pub(super) fn keep_in(
+    folder: &Directory<'_>,
+    kept: &Directory<'_>,
+    name: &str,
+    hash: &str,
+) -> Result<()> {
+    if !crate::pdf_reference::is_valid_sha256(hash) {
+        return Err("Invalid file fingerprint in Library recovery record".into());
+    }
     for n in 0_u32.. {
-        match folder.rename(name, &kept, &format!("{hash}.{n}")) {
+        match folder.rename(name, kept, &format!("{hash}.{n}")) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
             result => return Ok(result?),
         }
@@ -1524,7 +1556,7 @@ fn finish_cleanup(folder: &Directory<'_>, stage: &Directory<'_>, slot: &str) -> 
     folder.file.sync_all()
 }
 
-fn recover_cleanup(
+pub(super) fn recover_cleanup(
     folder: &Directory<'_>,
     private: &str,
     target: &str,
@@ -3936,5 +3968,125 @@ mod tests {
                 .open_filed_media(retry_key, &media.sha256, || false)
                 .is_ok()
         );
+    }
+
+    #[test]
+    fn r12_rollback_never_detaches_the_same_number_on_another_device() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let _brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let staged = stage(&library, &write_pdf(temp.path(), "Ink.pdf", "ink"));
+        let root = Directory::open(&library).unwrap();
+        let mut link = Link {
+            path: backup_path(&staged.media().sha256),
+            inode: Inode::of(&staged.file).unwrap(),
+            media: staged.media().clone(),
+        };
+        link_entry(&root, &link, Some(&staged.file)).unwrap();
+        link.inode.device ^= 1;
+        rollback_link(&root, &link, false).unwrap();
+        assert!(library.join(&link.path).exists());
+        assert_eq!(
+            name_holds(&root, &link.path, &link.inode).unwrap(),
+            Some(false)
+        );
+        assert_ne!(link.inode, Inode::of(&staged.file).unwrap());
+    }
+
+    #[test]
+    fn r12_bad_hash_cannot_move_a_detached_file() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let brain = PagedBrain::open_library(&library, &temp.path().join("cache")).unwrap();
+        let staged = stage(&library, &write_pdf(temp.path(), "Ink.pdf", "ink"));
+        let mut media = staged.media().clone();
+        media.sha256 = "../escaped".into();
+        let inode = Inode::of(&staged.file).unwrap();
+        let path = "Books/Shelf/Ink.pdf";
+        let private = library
+            .join(path)
+            .with_file_name(media_detach("Ink.pdf", &inode));
+        fs::create_dir_all(private.parent().unwrap()).unwrap();
+        fs::write(&private, b"only copy").unwrap();
+        fs::write(library.join(path), b"occupied").unwrap();
+        let id = OpId {
+            clock: 9,
+            device: 7,
+        };
+        let intent = Intent {
+            key: EditionKey {
+                work: NodeId::Note(id),
+                edition: id,
+            },
+            before: None,
+            after: "a".repeat(64),
+            links: [backup_path(&media.sha256), path.into()]
+                .map(|path| Link {
+                    media: media.clone(),
+                    path,
+                    inode: inode.clone(),
+                })
+                .into(),
+            moves: vec![],
+        };
+        write_intent(&Directory::open(&library).unwrap(), &intent).unwrap();
+        assert!(brain.recover_media_publication().is_err());
+        assert!(private.exists());
+        assert!(!library.join("escaped.0").exists());
+    }
+
+    #[test]
+    fn r12_reopen_keeps_a_file_interrupted_during_repair_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        let kept = library.join(DAMAGED);
+        let hash = "a".repeat(64);
+        let slot = kept.join(format!(".{hash}.replace.pending.cleanup"));
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("0123456789abcdef0123456789abcdef"), b"outside").unwrap();
+        fs::write(kept.join(format!(".{hash}.replace.pending")), b"later").unwrap();
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        assert!(!slot.exists());
+        let mut contents: Vec<_> = fs::read_dir(kept)
+            .unwrap()
+            .map(|entry| fs::read(entry.unwrap().path()).unwrap())
+            .collect();
+        contents.sort();
+        assert_eq!(contents, [b"later".to_vec(), b"outside".to_vec()]);
+    }
+
+    #[test]
+    fn r12_damaged_backup_after_device_change_does_not_block_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        let staged = stage(&library, &write_pdf(temp.path(), "Ink.pdf", "ink"));
+        let media = staged.media().clone();
+        let path = backup_path(&media.sha256);
+        let backup = library.join(&path);
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::write(&backup, b"damaged").unwrap();
+        let mut inode = Inode::of(&File::open(&backup).unwrap()).unwrap();
+        inode.device ^= 1;
+        let id = OpId {
+            clock: 9,
+            device: 7,
+        };
+        let intent = Intent {
+            key: EditionKey {
+                work: NodeId::Note(id),
+                edition: id,
+            },
+            before: None,
+            after: "a".repeat(64),
+            links: vec![Link { path, inode, media }],
+            moves: vec![],
+        };
+        write_intent(&Directory::open(&library).unwrap(), &intent).unwrap();
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        assert_eq!(fs::read(backup).unwrap(), b"damaged");
     }
 }

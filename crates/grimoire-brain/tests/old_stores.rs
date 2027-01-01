@@ -652,6 +652,48 @@ fn check_everything(brain: &mut PagedBrain, x: &Expected) {
     for (node, text) in &x.added {
         assert_eq!(brain.note(*node).unwrap().as_ref(), Some(text));
     }
+    // Each carry adds a page followed by its tagged note linking back to it.
+    for pair in x.added.chunks(2) {
+        let [(page, _), (note, _)] = pair else {
+            panic!("missing carried note");
+        };
+        assert!(brain.details(*note).unwrap().tags.contains(&x.tag_page));
+        let out = brain.connections(*note, Direction::Outgoing).unwrap();
+        assert!(
+            out.iter()
+                .any(|edge| edge.kind == "link" && edge.other == *page)
+        );
+    }
+}
+
+#[test]
+fn r12_carried_notes_need_both_the_tag_and_the_link() {
+    for missing_tag in [true, false] {
+        let mut x = expected();
+        let (_dir, library, cache) = copy_fixture();
+        let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+        let page = brain
+            .create_note_with_text(Place::default(), UPDATED_PAGE)
+            .unwrap();
+        let note = brain
+            .create_note_with_text(under(page), UPDATED_NOTE)
+            .unwrap();
+        x.added.push((page, UPDATED_PAGE.to_owned()));
+        x.added.push((note, UPDATED_NOTE.to_owned()));
+        if missing_tag {
+            brain.add_link(note, page).unwrap();
+        } else {
+            brain.set_tag(note, x.tag_page, true).unwrap();
+        }
+        let check = std::panic::AssertUnwindSafe(|| check_everything(&mut brain, &x));
+        assert!(std::panic::catch_unwind(check).is_err());
+        if missing_tag {
+            brain.set_tag(note, x.tag_page, true).unwrap();
+        } else {
+            brain.add_link(note, page).unwrap();
+        }
+        check_everything(&mut brain, &x);
+    }
 }
 
 #[test]

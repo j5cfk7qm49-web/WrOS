@@ -21,16 +21,16 @@ use crate::projection::Result;
 /// A file on disk, whatever name it has now. Recovery records hold it.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Inode {
-    /// It can change with a restart, so it's only part of a name.
     pub(super) device: u64,
     pub(super) number: u64,
+    // Detach names belong to the original intent, even after a reboot.
+    #[serde(skip)]
+    pub(super) old_device: Option<u64>,
 }
 
-/// Each name of a file is a hard link to its backup in `files`. So all of them
-/// are in one file system, or one subvolume, and there a file keeps its number.
 impl PartialEq for Inode {
     fn eq(&self, other: &Self) -> bool {
-        self.number == other.number
+        self.same_live_file(other.device, other.number)
     }
 }
 
@@ -42,11 +42,31 @@ impl Inode {
         Ok(Self {
             device: metadata.dev(),
             number: metadata.ino(),
+            old_device: None,
         })
     }
 
+    fn same_live_file(&self, device: u64, number: u64) -> bool {
+        self.device == device && self.number == number
+    }
+
     pub(super) fn is(&self, file: &fs::Metadata) -> bool {
-        file.is_file() && file.ino() == self.number
+        file.is_file() && self.same_live_file(file.dev(), file.ino())
+    }
+
+    pub(super) fn detach_device(&self) -> u64 {
+        self.old_device.unwrap_or(self.device)
+    }
+
+    // Only a verified backup can rebind a recorded number across boots.
+    // Never infer a device from the readable name we are about to change.
+    fn rebind_from_backup(&mut self, backup: &File) -> io::Result<()> {
+        let live = Self::of(backup)?;
+        if live.number == self.number && live.device != self.device {
+            self.old_device = Some(self.device);
+            self.device = live.device;
+        }
+        Ok(())
     }
 }
 
@@ -191,6 +211,47 @@ pub(super) struct Rules {
 }
 
 impl Rules {
+    pub(super) fn check_record<'a>(
+        &self,
+        root: &Directory<'_>,
+        before: Option<&str>,
+        after: &str,
+        entries: impl Iterator<Item = (&'a Media, &'a mut Inode, &'a str, Option<&'a str>)>,
+        verify: impl Fn(&Directory<'_>, &str, &Media) -> Result<Option<File>>,
+    ) -> Result<()> {
+        use crate::pdf_reference::is_valid_sha256;
+        if !is_valid_sha256(after) || before.is_some_and(|hash| !is_valid_sha256(hash)) {
+            return Err("Invalid edition fingerprint in Library recovery record".into());
+        }
+        for (media, inode, path, destination) in entries {
+            if !media.is_valid() {
+                return Err("Invalid file details in Library recovery record".into());
+            }
+            let backup = backup_path(&media.sha256);
+            for name in [Some(path), destination].into_iter().flatten() {
+                if name.starts_with("files/") && (destination.is_some() || name != backup) {
+                    return Err("Invalid backup path in Library recovery record".into());
+                }
+                self.parent(root, name, false)?;
+            }
+            if let Some((folder, name)) = self.parent(root, &backup, false)? {
+                match fs::symlink_metadata(folder.fd_path().join(name)) {
+                    Ok(meta) if meta.dev() != inode.device && meta.ino() == inode.number => {
+                        match verify(root, &backup, media) {
+                            Ok(Some(file)) => inode.rebind_from_backup(&file)?,
+                            Ok(None) => {}
+                            Err(error) if self.is_unrelated(error.as_ref()) => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn parent<'a, 'p>(
         &self,
         root: &Directory<'a>,
@@ -212,9 +273,7 @@ impl Rules {
         if !known || !parts.iter().all(|part| valid_component(part)) {
             return Err(format!("Invalid stored {} folder", self.noun).into());
         }
-        if parts[0] == "files"
-            && (name.len() != 64 || !name.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
-        {
+        if parts[0] == "files" && !crate::pdf_reference::is_valid_sha256(name) {
             return Err(format!("Invalid {} fingerprint path", self.noun).into());
         }
         let mut directory = None;
@@ -302,11 +361,13 @@ impl Rules {
                     }
                 }
                 let staged_name = format!(".{name}.replace.pending");
+                let staged_inode = Inode::of(replacement)?;
                 kept.link(replacement, &staged_name)?;
                 #[cfg(test)]
                 run_test_hook(&AFTER_REPLACEMENT_STAGED);
-                let remove_staged = || super::remove_repair_link(&kept, &staged_name);
-                // A failed recheck must not leave the hidden staging link behind.
+                let remove_staged =
+                    || super::retire_repair_link(&kept, &staged_name, hash, &staged_inode);
+                // Preserve an unexpected occupant even when the recheck fails.
                 let current = match folder
                     .open_file(OsStr::new(name))
                     .and_then(|current| Inode::of(&current))
@@ -323,6 +384,10 @@ impl Rules {
                 }
                 #[cfg(test)]
                 run_test_hook(&BEFORE_BACKUP_SWAP);
+                if !staged_inode.is(&fs::symlink_metadata(kept.fd_path().join(&staged_name))?) {
+                    remove_staged()?;
+                    return Err(self.occupied.into());
+                }
                 if let Err(error) = exchange_entries(&kept, &staged_name, &folder, name) {
                     remove_staged()?;
                     return Err(error.into());
@@ -333,7 +398,8 @@ impl Rules {
                 // the staged name ours to remove, and only then are the folders
                 // synced, so a failing sync can't cost the displaced file its bytes.
                 let displaced = kept.open_file(OsStr::new(&staged_name))?;
-                if Inode::of(&displaced)? != damaged_inode {
+                let displaced_inode = Inode::of(&displaced)?;
+                if displaced_inode != damaged_inode {
                     let mut number = 0_u32;
                     loop {
                         let aside = format!("{name}.{number}");
@@ -346,8 +412,7 @@ impl Rules {
                 }
                 sync_after_swap(&folder, 0)?;
                 sync_after_swap(&kept, 1)?;
-                remove_staged()?;
-                kept.file.sync_all()?;
+                super::retire_repair_link(&kept, &staged_name, hash, &displaced_inode)?;
                 verify_path(root, &path, media)
             }
             other => other,
