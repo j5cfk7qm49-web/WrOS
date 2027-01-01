@@ -29,15 +29,13 @@ A full OS also contains GPL and other independently licensed packages. The repos
 
 ## Software inventory generation
 
-`python3 tools/generate-wros-manifests.py` uses cached `cargo metadata --locked --offline`, retains Rust package notices in `os/licenses/RUST-THIRD-PARTY-NOTICES.txt`, hashes bundled original/dictionary files, and inventories the **staged guest** Debian packages. It marks which resolved crates belong to the Linux no-audio native build. These totals describe the recorded generated snapshot. The generator's selected graph is Linux `gui-drm` without audio, and its OS inventory is Debian-only. It does not certify the NixOS release's `gui-drm,gui-wgpu,audio` graph or system closure. Regenerate and review the release graph and separately inventory NixOS packages, firmware and corresponding-source obligations before claiming release coverage. The clock widget's repository-root notices come from its packaged source revision. For `drm-fourcc` 2.2.0, WrOS retains the MIT text the maintainer later added for the existing license declaration. The manifest pins the package and notice revisions separately. Full OS corresponding-source review remains open. [Upstream license change](https://github.com/dzfranklin/drm-fourcc-rs/pull/21) · [Retained notice sources](upstream-notice-sources.json)
+`python3 tools/generate-wros-manifests.py` uses cached `cargo metadata --locked --offline`, retains Rust package notices in `os/licenses/RUST-THIRD-PARTY-NOTICES.txt`, hashes bundled original/dictionary files, and inventories the **staged guest** Debian packages. It marks which resolved crates belong to the Linux no-audio native build. These totals describe the recorded generated snapshot. The generator's selected graph is Linux without audio, and its OS inventory is Debian-only. It does not certify the NixOS release's `audio` graph or system closure. Regenerate and review the release graph and separately inventory NixOS packages, firmware and corresponding-source obligations before claiming release coverage. The clock widget's repository-root notices come from its packaged source revision. For `drm-fourcc` 2.2.0, WrOS retains the MIT text the maintainer later added for the existing license declaration. The manifest pins the package and notice revisions separately. Full OS corresponding-source review remains open. [Upstream license change](https://github.com/dzfranklin/drm-fourcc-rs/pull/21) The retained notice sources are in `upstream-notice-sources.json` in the installed notices and in `docs/upstream-notice-sources.json` in the source tree.
 
-`assets/WrOSMono.ttf` extends the existing DejaVu Sans Mono 2.37 font with the
-Braille block from DejaVu Sans 2.37. WrOS fits the added outlines to the mono
-advance and gives the resulting font its own family name. The packaged notice
-covers both source fonts. `assets/wros-startup.png` colours the owner's four-box
-WrOS sketch from `crates/wros-shell/src/logo.rs`. [Font notice](../assets/DEJAVU-LICENSE)
+The boot menu is drawn with DejaVu Sans Mono from nixpkgs
+(`nixos/pkgs/branding.nix`), and its notice ships with WrOS. `assets/wros-startup.png` colours the owner's four-box
+WrOS sketch from `crates/wros-shell/src/logo.rs`. The font notice is `DEJAVU-LICENSE` in the installed notices and `assets/DEJAVU-LICENSE` in the source tree.
 
-The native graphical session draws in GNU Unifont. rc36 embeds version 18.0.02
+WrOS's screens draw in GNU Unifont. rc36 embeds version 18.0.02
 (`assets/fonts/unifont-18.0.02.hex.gz`, unmodified upstream file, signature
 checked against Paul Hardy's key 95D2E9AB8740D8046387FD151A09227B1F435A33).
 WrOS modifies some glyphs: at build time `crates/wros-graphics/build.rs` refits
@@ -47,9 +45,17 @@ re-thinned), then replaces 23 of them with hand drawings
 `grimoire`, `wros-greeter` and `wros-boot`; the OFL text and the source notice
 ship under `share/doc/wros/` in the `wros-licenses` Nix store output. WrOS uses Unifont under the SIL Open Font License 1.1
 (Unifont is also offered under GPL 2 or later with the font-embedding
-exception); no Reserved Font Name is declared. `assets/WrOSMono.ttf` stays for
-the optional windowed renderer and is no longer used by the native session.
-[Unifont source and hashes](../assets/fonts/UNIFONT-SOURCE.md) · [OFL text](../assets/fonts/UNIFONT-OFL-1.1.txt)
+exception); no Reserved Font Name is declared.
+See `UNIFONT-SOURCE.md` and `UNIFONT-OFL-1.1.txt` in the installed notices or in the source tree under `assets/fonts/`.
+
+PDFs are laid out with the Typst program that WrOS installs, or with LibreOffice on other systems that
+don't have it. The page beside a scene is laid out with Typst 0.15.1. Its helper, `wros-page`, carries the
+fonts of the `typst-assets` package unchanged: Libertinus Serif (OFL 1.1), New Computer Modern (GUST Font
+License; its 10-point Regular is GPL 3 or later with the font and distribution exceptions), DejaVu Sans Mono
+(Bitstream Vera) and the Foxit fonts of PDFium (BSD 3-Clause). Each file's hash and license is under
+`bundled_fonts` in [software-licenses.json](software-licenses.json). The Rust notice bundle includes the
+font notices. The GUST notice for New Computer Modern links to the LPPL 1.3c or later terms. The bundle
+omits those terms. No legal review of these has been done.
 
 ## M3b content review
 
@@ -57,12 +63,12 @@ Lesson 13 now instructs an actual safe-demo secondary edit; its wording is origi
 
 ## M6 original content decision
 
-[CHALLENGE_LIBRARY](CHALLENGE_LIBRARY.md) and [spark-corpus-manifest.json](spark-corpus-manifest.json) distinguish all 1,051 literal plot drafts from 1,047 accepted situations; holds 0544/0679/0922/0986 are substantive-overlap decisions, not renumbered slots. The compiler validates stable IDs, normalized duplicates and exact provenance and publishes fixed editorial/lexical samples; none of that is independent human/legal attestation. `legal_clearance` and distribution readiness remain false.
+The source tree files `docs/CHALLENGE_LIBRARY.md` and `docs/spark-corpus-manifest.json` distinguish all 1,051 literal plot drafts from 1,047 accepted situations; holds 0544/0679/0922/0986 are substantive-overlap decisions, not renumbered slots. The compiler validates stable IDs, normalized duplicates and exact provenance and publishes fixed editorial/lexical samples; none of that is independent human/legal attestation. `legal_clearance` and distribution readiness remain false.
 
 Cook's exact 1928 Archive OCR/XML research is recorded but not ingested into runtime. Sampled extraction defects and territory/narrative-span gaps led to independently worded originals instead. A modern cleaned transcript's absent license was not inferred from US public-domain status. All evaluated third-party candidates remain unbundled. No CC BY-SA content was relabeled MIT. Lessons 22–24 instructions are new original project wording, and the license registry pins their current catalog hash.
 
 ## M7a packaged models and omitted notices
 
-Harper/Brill/POS 3.2 is now linked as an **optional disclosed local model-based grammar service**, not merely evaluated. [model-licenses.json](model-licenses.json) pins nine packaged dictionary/annotation/tagger/chunker files by hash/size and locked crate archive/VCS identity. Root Apache-2.0 notices omitted by the three Harper archives, and MIT/Apache texts omitted by five selected Burn/CubeCL/Embassy archives, are retained verbatim; the Harper notice is from an earlier revision pending verification against its packaged revision; [upstream-notice-sources.json](upstream-notice-sources.json) records URLs and hashes. The generated installed Rust bundle contains them. Run `python3 tools/audit-writing-checks-assets.py` offline against the fetched locked graph; it is a verifier gate.
+Harper/Brill/POS 3.2 is now linked as an **optional disclosed local model-based grammar service**, not merely evaluated. [model-licenses.json](model-licenses.json) pins nine packaged dictionary/annotation/tagger/chunker files by hash/size and locked crate archive/VCS identity. Root Apache-2.0 notices omitted by the three Harper archives, and MIT/Apache texts omitted by five selected Burn/CubeCL/Embassy archives, are retained verbatim; the Harper notice is from an earlier revision pending verification against its packaged revision; `upstream-notice-sources.json` in the installed notices records URLs and hashes. The generated installed Rust bundle contains them. Run `python3 tools/audit-writing-checks-assets.py` offline against the fetched locked graph; it is a verifier gate.
 
 This is integrity/upstream-declaration review, **not independent training-data/inherited-dictionary provenance, legal clearance or complete corresponding-source certification**. `distribution_ready` remains false; the package-wide Apache declaration is not silently promoted into such an attestation. Model review is distinct from creative-prompt rights. The original supplemental lesson-40 wording is project MIT text, not imported third-party exercise content.
