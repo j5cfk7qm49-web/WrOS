@@ -666,11 +666,7 @@ impl Editor {
                 line.side.sign().to_string()
             };
             let last_form = Line::read(last, b);
-            let mut now = if last_form.block == Block::Text {
-                clean::join_words(&left, &end.line, a)
-            } else {
-                clean::join(&left, &end.line, a, At::for_block(last_form.block))
-            };
+            let mut now = clean::join_left((&left, first), (&end.line, last), a, b);
             if last_form.goes_on
                 && !Line::read(&now.line, a).goes_on
                 && clean::can_carry_break(&now.line, a.scan)

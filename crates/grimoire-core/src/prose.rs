@@ -418,7 +418,7 @@ pub(crate) fn written_with_atoms(runs: &[Run], is_atom: impl Fn(char) -> bool) -
         };
         if !escaped && line.chars.iter().any(|c| matches!(c.0, '*' | '_')) {
             escaped = true;
-        } else if !line.mend(at, &letter) {
+        } else if !line.trim() && !line.mend(at, &letter) {
             break;
         }
     }
@@ -548,6 +548,36 @@ impl Styled {
         read.next().map(|_| self.chars.len().saturating_sub(1))
     }
 
+    /// No mark closes behind a quote that opens, and none opens before one that
+    /// closes. Such a sign goes without, and the words keep theirs. False when
+    /// there is none.
+    fn trim(&mut self) -> bool {
+        let mut done = false;
+        for kind in [0, 1] {
+            let mut from = 0;
+            while from < self.chars.len() {
+                let Some(start) = (from..self.chars.len()).find(|&k| self.chars[k].1[kind]) else {
+                    break;
+                };
+                let end = (start..self.chars.len())
+                    .find(|&k| !self.chars[k].1[kind])
+                    .unwrap_or(self.chars.len());
+                let is = |k: &usize, what: Side| side(Some(self.chars[*k].0)) == what;
+                let first = (start..end).take_while(|k| is(k, Side::After)).count();
+                let last = (start + first..end)
+                    .rev()
+                    .take_while(|k| is(k, Side::Before))
+                    .count();
+                for k in (start..start + first).chain(end - last..end) {
+                    self.chars[k].1[kind] = false;
+                    done = true;
+                }
+                from = end;
+            }
+        }
+        done
+    }
+
     /// Give the styled letters nearest to `at` a style that marks can say:
     /// their whole word, or none. False when there are none left.
     fn mend(&mut self, at: usize, letter: &dyn Fn(char) -> bool) -> bool {
@@ -578,23 +608,6 @@ impl Styled {
             .unwrap_or(self.chars.len());
         let whole = from == start && to == end;
         let words = self.chars[start..end].iter().any(|c| letter(c.0));
-        // No mark closes behind a quote that opens, and none opens before one
-        // that closes. That sign goes without, and the words keep theirs.
-        let odd = |k: usize, kind: Side| side(Some(self.chars[k].0)) == kind;
-        let first = (start..end).find(|&k| !odd(k, Side::After)).unwrap_or(end);
-        let last = (first..end)
-            .rev()
-            .find(|&k| !odd(k, Side::Before))
-            .map_or(end, |k| k + 1);
-        if whole && words && (first, last) != (start, end) {
-            for c in self.chars[start..first].iter_mut() {
-                c.1 = PLAIN;
-            }
-            for c in self.chars[last..end].iter_mut() {
-                c.1 = PLAIN;
-            }
-            return true;
-        }
         for c in &mut self.chars[from..to] {
             c.1 = if whole || !words { PLAIN } else { style };
         }

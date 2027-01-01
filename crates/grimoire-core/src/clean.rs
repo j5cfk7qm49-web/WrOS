@@ -760,7 +760,12 @@ fn build(front: &str, parts: &[Part<'_>]) -> String {
         }
     }
     let mut out = String::from(front);
-    for c in prose::written_with_atoms(&runs, atom).chars() {
+    // A sign that was typed as a sign is no word.
+    let word = |c: char| {
+        let n = (c as u32).wrapping_sub(FIRST) as usize;
+        atom(c) && held.get(n).is_none_or(|raw| !raw.starts_with('\\'))
+    };
+    for c in prose::written_with_atoms(&runs, word).chars() {
         let n = (c as u32).checked_sub(FIRST).map(|n| n as usize);
         match n.and_then(|n| held.get(n)) {
             Some(raw) => out.push_str(raw),
@@ -1064,7 +1069,9 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
     if line.goes_on {
         two.push('\\');
     }
-    (part(&line.signs(), left), two, look)
+    let mut one = part(&line.signs(), left);
+    protect(&line, &mut one, at);
+    (one, two, look)
 }
 
 /// The same letters, and some in other italics or bold.
@@ -1085,6 +1092,7 @@ fn before_words(text: &str, at: At) -> Line {
     }
     let mut line = Line::read(&format!("{text}x"), at);
     line.cells.pop();
+    line.len -= 1;
     line
 }
 
@@ -1322,6 +1330,38 @@ pub(crate) fn join_words(a: &str, b: &str, at: At) -> Changed {
     )
 }
 
+/// The same for what a cut leaves of two lines. What's left can look like a
+/// scene break, and is still a part of the line it `was`.
+pub(crate) fn join_left(
+    (a, was_a): (&str, &str),
+    (b, was_b): (&str, &str),
+    at_a: At,
+    at_b: At,
+) -> Changed {
+    let left = |text: &str, was: &str, at| {
+        if prose::is_scene_break(was) {
+            Line::read(text, at)
+        } else {
+            before_words(text, at)
+        }
+    };
+    let one = if Line::read(b, at_b).cells.is_empty() {
+        Line::read(a, at_a)
+    } else {
+        left(a, was_a, at_a)
+    };
+    let (two, at_b) = match Line::read(was_b, at_b).block {
+        Block::Text => (second_side(b), At::for_words()),
+        // Nothing stands before it, so it's read as the line it is now.
+        block if one.cells.is_empty() => {
+            let at = At::for_block(block);
+            (Line::read(b, at), at)
+        }
+        block => (left(b, was_b, at_b), At::for_block(block)),
+    };
+    join_read((a, one), (b, two), at_a, at_b)
+}
+
 fn join_read((a, one): (&str, Line), (b, two): (&str, Line), at_a: At, at_b: At) -> Changed {
     // Whichever has words says what the paragraph is.
     if two.cells.is_empty() && !takes_second(&one, &two) {
@@ -1417,6 +1457,7 @@ pub(crate) fn style(
     if line.goes_on {
         made.push('\\');
     }
+    protect(&line, &mut made, At::for_block(line.block));
     let read = Line::read(&made, At::for_block(line.block));
     if !same(&read.cells, &want) {
         return as_it_was;
