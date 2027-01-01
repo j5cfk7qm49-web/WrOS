@@ -3702,7 +3702,8 @@ After.";
                 .unwrap()
                 .flatten()
                 .map(|e| e.path())
-                .find(|name| crate::atomic::is_temp(name))
+                .find(|name| std::fs::read(name).is_ok_and(|b| b == b"title='Lake'"))
+                .filter(|name| crate::atomic::is_temp(name))
                 .expect("the source is waiting under a reserved name");
             std::fs::remove_file(waiting).unwrap();
         });
