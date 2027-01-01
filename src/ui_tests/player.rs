@@ -1546,7 +1546,11 @@ impl Player<'_> {
             self.words.next(dice).trim()
         );
         let editor = &self.desk.app.editor;
-        let odd = editor.lines[editor.cy].contains('%');
+        // The first half of one above, as an undo can leave it, ends where
+        // this one begins.
+        let half = |l: &String| l.matches("%%").count() % 2 == 1;
+        let above = editor.lines[..editor.cy].iter().filter(|l| half(l)).count();
+        let odd = editor.lines[editor.cy].contains('%') || above % 2 == 1;
         let said = format!("types the comment {words:?} at line {y}, after {k} letters");
         self.round.did("types a comment", said);
         for c in format!("%%{words}%%").chars() {
