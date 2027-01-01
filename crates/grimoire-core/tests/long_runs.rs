@@ -129,3 +129,19 @@ fn a_line_that_ends_in_an_open_quote_can_be_made_bold() {
         assert_eq!(letters(&bold), letters(&words), "{text}: {:?}", e.text());
     }
 }
+
+/// Words are rubbed out back to the quote that was opened before them. A word
+/// in bold, further up in the same italics, isn't bold any more.
+#[test]
+fn rubbing_out_back_to_a_quote_leaves_the_bold_before_it() {
+    for text in ["*Ada **really** said “No*", "*Ada **really** said—“No*"] {
+        let mut e = page(text);
+        let all = e.face(0).cells.len();
+        go(&mut e, 0, all);
+        for left in ["“N", "“"] {
+            e.backspace();
+            assert!(shown(&e)[0].1.ends_with(left));
+            assert_eq!(in_look(&e, 0, 1), "really", "{:?}", e.text());
+        }
+    }
+}
