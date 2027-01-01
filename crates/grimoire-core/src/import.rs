@@ -299,6 +299,8 @@ pub fn make_book(root: &Path, draft: &Draft) -> Result<()> {
 
 #[cfg(test)]
 thread_local! {static BLOCK_ROLLBACK: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
+#[cfg(test)]
+thread_local! {static WRITE_BEFORE_LAST: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
 /// Everything in `staging` goes into `root`, or nothing does. The manuscript
 /// is the last to go: a folder that has one is a book.
 fn move_in(staging: &Path, root: &Path, preserve: &mut bool) -> Result<()> {
@@ -311,6 +313,13 @@ fn move_in(staging: &Path, root: &Path, preserve: &mut bool) -> Result<()> {
         if i == 1 && BLOCK_ROLLBACK.replace(false) {
             std::fs::write(root.join(name), "Other.").unwrap();
             std::fs::write(staging.join(&names[0]), "Later.").unwrap();
+        }
+        #[cfg(test)]
+        if name == "manuscript" && WRITE_BEFORE_LAST.replace(false) {
+            std::fs::write(root.join(name), "Other.").unwrap();
+            let about = root.join("project.toml");
+            let text = std::fs::read_to_string(&about).unwrap();
+            std::fs::write(about, text + "# Mine.\n").unwrap();
         }
         if let Err(e) = crate::atomic::publish_new(&staging.join(name), &root.join(name)) {
             let mut left = Vec::new();
@@ -2383,6 +2392,51 @@ mod tests {
         );
     }
 
+    /// Nobody asked for either, so they stand together, once.
+    #[test]
+    fn a_note_nobody_asked_for_brings_its_own_from_another_scene_once() {
+        for (a, b) in [("Context.[^b]", "Detail."), ("Context.[^b]", "Detail.[^a]")] {
+            let text =
+                format!("# One\n\nIt rained.\n\n[^a]: {a}\n\n# Two\n\nIt snowed.\n\n[^b]: {b}\n");
+            let first = format!("It rained.\n\n[^a]: {a}\n\n[^b]: {b}");
+            assert_eq!(
+                chapters_of(&md_file("notes-once", &text)),
+                [("One", vec![&*first]), ("Two", vec!["It snowed."])]
+            );
+            // The same with the other one first.
+            let text = format!(
+                "# One\n\nIt snowed.\n\n[^b]: Detail.\n\n# Two\n\nIt rained.\n\n[^a]: {a}\n"
+            );
+            let last = format!("It rained.\n\n[^a]: {a}\n\n[^b]: Detail.");
+            assert_eq!(
+                chapters_of(&md_file("notes-once", &text)),
+                [("One", vec!["It snowed."]), ("Two", vec![&*last])]
+            );
+        }
+    }
+
+    /// The note it mentions has to stay, and the one with that number is another.
+    #[test]
+    fn a_note_that_moves_never_mentions_a_strangers_note() {
+        for stays in [
+            "> [^1]: Second.",
+            "[^1]: Second %% with half\n\n%% a comment.",
+        ] {
+            let text = format!(
+                "# One\n\nBo[^out] and Wren[^1].\n\n[^1]: First.\n\n\
+                 # Two\n\nIt rained.\n\n[^out]: Context.[^1]\n\n{stays}\n"
+            );
+            let first = "Bo[^out] and Wren[^1].\n\n[^1]: First.\n\n[^out]: Context.[^1-2]";
+            assert_eq!(
+                chapters_of(&md_file("notes-stranger", &text)),
+                [
+                    ("One", vec![first]),
+                    ("Two", vec![&*format!("It rained.\n\n{stays}")])
+                ]
+            );
+        }
+    }
+
     /// What a note says further down is the note's, whatever it looks like.
     #[test]
     fn a_note_keeps_its_lines_that_look_like_something_else() {
@@ -2899,6 +2953,35 @@ mod tests {
         assert_eq!(chapters_of(&d)[0].1, ["7. Seven\n\n8. Eight"]);
     }
 
+    fn two_items(tag: &str, lists: &str) -> String {
+        let item = |words| wps("<w:numPr><w:numId w:val='3'/></w:numPr>", words);
+        let body = item("Low") + &item("High");
+        let d = word_with(tag, &body, &[("word/numbering.xml", lists)]);
+        chapters_of(&d)[0].1[0].to_string()
+    }
+
+    /// The format says so, and Word counts that way.
+    #[test]
+    fn a_word_list_that_doesnt_say_where_it_starts_starts_at_nought() {
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:numFmt w:val='decimal'/><w:lvlText w:val='(%1)'/></w:lvl></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>";
+        assert_eq!(two_items("list-nought", lists), "(0) Low\n\n(1) High");
+    }
+
+    /// A list style's own plan has the levels. The others only name the style.
+    #[test]
+    fn a_word_list_with_a_list_style_keeps_its_numbers() {
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:numStyleLink w:val='Steps'/></w:abstractNum>\
+            <w:abstractNum w:abstractNumId='1'><w:styleLink w:val='Steps'/><w:lvl w:ilvl='0'><w:start w:val='4'/><w:numFmt w:val='decimal'/><w:lvlText w:val='(%1)'/></w:lvl></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num><w:num w:numId='4'><w:abstractNumId w:val='1'/></w:num>";
+        assert_eq!(two_items("list-style", lists), "(4) Low\n\n(5) High");
+        // Two that only name each other have none.
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:numStyleLink w:val='A'/><w:styleLink w:val='B'/></w:abstractNum>\
+            <w:abstractNum w:abstractNumId='1'><w:numStyleLink w:val='B'/><w:styleLink w:val='A'/></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>";
+        assert_eq!(two_items("list-round", lists), "Low\n\nHigh");
+    }
+
     #[test]
     fn r6_text_word_part_headings_keep_their_names_and_annotations() {
         let part = |name| {
@@ -3408,6 +3491,66 @@ After.";
         assert!(why.contains(&*staging.display().to_string()), "{why}");
         assert!(staging.join("manuscript").exists());
     }
+    /// Another program can write in the new project before it is all there.
+    #[test]
+    fn what_was_written_in_a_project_before_its_import_failed_is_kept() {
+        let d = tempfile::tempdir().unwrap();
+        let draft = word("import-mine", &wp("A line."));
+        WRITE_BEFORE_LAST.set(true);
+        let why = format!("{:#}", make_book(d.path(), &draft).unwrap_err());
+        let staging = std::fs::read_dir(d.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path());
+        let mut staging = staging.filter(|p| crate::atomic::is_temp(p));
+        let staging = staging.next().expect("what was written");
+        let about = std::fs::read_to_string(staging.join("project.toml")).unwrap();
+        assert!(about.ends_with("# Mine.\n"), "{about}");
+        assert!(why.contains(&*staging.display().to_string()), "{why}");
+
+        // With nothing written in it, nothing is left either.
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("book")).unwrap();
+        let staging = d.path().join("staged");
+        build_import(&staging, &draft).unwrap();
+        let root = d.path().join("book");
+        std::fs::write(root.join("manuscript"), "Other.").unwrap();
+        let mut preserve = false;
+        move_in(&staging, &root, &mut preserve).unwrap_err();
+        assert!(!preserve);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+    }
+
+    /// Comments can stand in a file with any name, and only that list knows it.
+    #[test]
+    fn a_word_file_with_a_damaged_list_of_its_parts_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("tide.docx");
+        let parts = |rels: &str| {
+            let body = "<w:p><w:r><w:t>The tide.</w:t><w:commentReference w:id='1'/></w:r></w:p>";
+            let said = wp("Low or high?");
+            [
+                (
+                    "word/document.xml",
+                    format!("<w:document xmlns:w='{W}'><w:body>{body}</w:body></w:document>"),
+                ),
+                (
+                    "word/annotations.xml",
+                    format!(
+                        "<w:comments xmlns:w='{W}'><w:comment w:id='1'>{said}</w:comment></w:comments>"
+                    ),
+                ),
+                ("word/_rels/document.xml.rels", rels.to_string()),
+            ]
+        };
+        let whole = "<Relationships xmlns='http://schemas.openxmlformats.org/package/2006/relationships'><Relationship Id='r1' Type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments' Target='annotations.xml'/></Relationships>";
+        std::fs::write(&f, word_file(&parts(whole))).unwrap();
+        assert!(all_text(&read(&f).unwrap()).contains("Low or high?"));
+        std::fs::write(&f, word_file(&parts(&whole[..90]))).unwrap();
+        let why = read(&f).unwrap_err().to_string();
+        assert!(why.contains("damaged"), "{why}");
+    }
+
     #[test]
     fn r2_text_mixed_word_chunks_are_refused() {
         let d = tempfile::tempdir().unwrap();
@@ -3439,7 +3582,7 @@ After.";
     }
     #[test]
     fn r2_text_numbering_continues_across_parts() {
-        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:lvlText w:val='Part %1'/></w:lvl><w:lvl w:ilvl='1'><w:lvlRestart w:val='0'/><w:lvlText w:val='Chapter %2'/></w:lvl></w:abstractNum><w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>";
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:lvlText w:val='Part %1'/></w:lvl><w:lvl w:ilvl='1'><w:start w:val='1'/><w:lvlRestart w:val='0'/><w:lvlText w:val='Chapter %2'/></w:lvl></w:abstractNum><w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>";
         let heading = |at| {
             format!(
                 "<w:p><w:pPr><w:numPr><w:ilvl w:val='{at}'/><w:numId w:val='3'/></w:numPr><w:outlineLvl w:val='{at}'/></w:pPr></w:p>"
@@ -3500,7 +3643,7 @@ After.";
     #[test]
     fn r4_text_word_lists_use_their_override_text() {
         let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:lvlText w:val='Chapter %1'/></w:lvl></w:abstractNum>\
-            <w:num w:numId='3'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:lvl w:ilvl='0'><w:lvlText w:val='Part %1'/></w:lvl></w:lvlOverride></w:num>";
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:lvlText w:val='Part %1'/></w:lvl></w:lvlOverride></w:num>";
         let d = word_with(
             "override-level",
             &(wps(

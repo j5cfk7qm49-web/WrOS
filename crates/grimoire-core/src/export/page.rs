@@ -1237,6 +1237,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(root);
     }
 
+    /// Word and the paperback print it again for each of its numbers.
+    #[test]
+    fn a_note_with_two_numbers_is_told_under_both() {
+        let (root, p) = book("note-twice", &["x"]);
+        let text = "A[^n]. B[^N].\n\n[^n]: Said *so*.";
+        let c = laid(&p, 0, text, 0);
+        holds(&c);
+        assert_eq!(c.typst.matches("#footnote[").count(), 2, "{}", c.typst);
+        assert!(!c.typst.contains("#super[\\*]"), "{}", c.typst);
+        // The cursor is in one place, so only the first is the scene's.
+        let said = c.pieces.iter().filter(|p| p.line == 2);
+        assert_eq!(said.map(words).collect::<Vec<_>>(), ["Said ", "so", "."]);
+
+        // A page can't grow without an end.
+        let text = format!(
+            "{}\n\n[^n]: {}",
+            "A[^n]. ".repeat(60),
+            "word ".repeat(40_000)
+        );
+        let c = laid(&p, 0, &text, 0);
+        assert!(c.typst.len() < 6 * 1024 * 1024, "{}", c.typst.len());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn notes_citations_tables_and_empty_lines_have_their_place() {
         let (root, p) = book("blocks", &["x"]);

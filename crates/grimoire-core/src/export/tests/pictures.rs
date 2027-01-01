@@ -540,6 +540,54 @@ fn a_picture_in_a_quotation_is_shown_beside_a_footnote() {
     assert!(gone.contains("pictures/mill.png"), "{gone}");
 }
 
+/// Word and EPUB can't show a picture in a note, so they say so. A caption with
+/// a note is no picture on the page, and goes out as it was typed.
+#[test]
+fn a_picture_in_a_note_is_refused_and_a_note_in_a_caption_stays() {
+    for epub in [false, true] {
+        let mut opts = all_options();
+        (opts.docx, opts.pdf, opts.epub, opts.markdown) = (!epub, false, epub, false);
+        let d = with_pictures(
+            "noted-picture",
+            "After[^a].\n\n[^a]: ![Mill](pictures/mill.png)",
+        );
+        let why = export(&Project::load(&d).unwrap(), &opts).unwrap_err();
+        assert!(why.to_string().contains("image"), "{why}");
+        assert!(!d.join("exports").exists());
+
+        let d = with_pictures(
+            "noted-caption",
+            "![Mill[^a]](pictures/mill.png)\n\n[^a]: A source.",
+        );
+        let out = export(&Project::load(&d).unwrap(), &opts).unwrap();
+        let files = unzip_bytes(&fs::read(&out.files[0]).unwrap());
+        fs::remove_dir_all(&d).unwrap();
+        let all: String = files
+            .iter()
+            .filter(|(name, _)| name.ends_with("ml"))
+            .map(|(_, bytes)| std::str::from_utf8(bytes).unwrap())
+            .collect();
+        for words in ["Mill", "(pictures/mill.png)", "A source."] {
+            assert!(all.contains(words), "{words}: {all}");
+        }
+    }
+}
+
+/// A backslash with spaces behind it is a word, also in a scene with a note.
+#[test]
+fn spaces_behind_a_backslash_end_the_paragraph_beside_a_footnote() {
+    let d = flat_book(
+        "noted-backslash",
+        &[("Chapter-One", "Low\\  \ntide[^a].\n\n[^a]: Note.")],
+    );
+    let out = export(&Project::load(&d).unwrap(), &all_options()).unwrap();
+    let files = unzip_bytes(&made(&out, "docx"));
+    fs::remove_dir_all(&d).unwrap();
+    let document = std::str::from_utf8(bytes_of(&files, "word/document.xml")).unwrap();
+    assert!(!document.contains("<w:br/>"), "{document}");
+    assert!(document.contains("Low\\<"), "{document}");
+}
+
 /// In italics that go on over the line, a dot is one of the words.
 #[test]
 fn a_dot_inside_italics_is_no_item_in_an_epub_with_footnotes() {

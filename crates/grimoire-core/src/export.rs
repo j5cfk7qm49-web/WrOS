@@ -5453,6 +5453,37 @@ mod tests {
         ));
     }
 
+    /// A backslash with spaces behind it, or alone behind a sign, is a word there.
+    #[test]
+    fn a_paragraph_goes_on_in_print_where_it_does_on_the_page() {
+        let all = blocks("Low\\  \n{.right} tide.");
+        assert!(
+            matches!(
+                &all[..],
+                [Block::Para("Low\\"), Block::Set(Side::Right, "tide.")]
+            ),
+            "{all:?}"
+        );
+        let all = blocks("> \\\nOut");
+        assert!(
+            matches!(&all[..], [Block::Quote(_), Block::Para("Out")]),
+            "{all:?}"
+        );
+        let all = blocks("{.right} \\\nOut");
+        assert!(
+            matches!(
+                &all[..],
+                [Block::Set(Side::Right, "\\"), Block::Para("Out")]
+            ),
+            "{all:?}"
+        );
+        let all = blocks("{.right} Low\\\n{.right} tide.\nOut");
+        assert!(
+            matches!(&all[..], [Block::Set(..), Block::Para("Out")]),
+            "{all:?}"
+        );
+    }
+
     /// The page reads a sign behind a number as words, so the line stays whole.
     #[test]
     fn a_line_with_a_number_and_another_sign_is_not_parted_in_markdown() {
