@@ -1978,4 +1978,33 @@ mod tests {
             assert_eq!(e.text(), start, "seed {seed}");
         });
     }
+
+    /// Ada wrote a note to herself over two lines, between two sentences. She
+    /// goes back into its first line and presses Enter there.
+    #[test]
+    fn enter_in_a_note_over_two_lines_changes_nothing_in_the_book() {
+        use crate::notes::strip_notes;
+        for shift in [false, true] {
+            let mut e = page("She left. %% ask Bo\nabout the year %% And then it rained.");
+            let words = |e: &Editor| {
+                strip_notes(&e.text())
+                    .split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            assert_eq!(words(&e), "She left. And then it rained.");
+            e.place(0, "She left. %% ask ".len());
+            if shift {
+                e.line_break()
+            } else {
+                e.newline()
+            }
+            assert_eq!(
+                words(&e).replace('\\', "").trim(),
+                "She left. And then it rained.",
+                "the page is now {:?}",
+                e.text()
+            );
+        }
+    }
 }
