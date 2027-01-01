@@ -648,3 +648,32 @@ fn what_is_typed_on_a_card_stays_when_it_cant_be_saved() {
         assert!(!d.app.msg.is_empty());
     }
 }
+
+/// Somebody else saves the scene right before Ctrl-Z. Theirs is the scene
+/// then, so nothing was undone in it.
+#[test]
+fn details_that_changed_elsewhere_arent_called_undone() {
+    let root = act_book("details-elsewhere");
+    let file = root.join("manuscript/01-Act-One/01-Interlude/01-The-Boat.md");
+    let mut d = Desk::open(root, 120, 40);
+    let i = |d: &Desk| {
+        let nodes = &d.app.project.nodes;
+        nodes.iter().position(|n| n.path == file).unwrap()
+    };
+    d.app.reveal(i(&d));
+    d.app.focus = Focus::Tree;
+    d.app.open_details();
+    d.draw();
+    d.key(KeyCode::Right);
+    d.key(KeyCode::Enter);
+    assert!(d.app.commit_saves());
+    let theirs = fs::read_to_string(&file)
+        .unwrap()
+        .replace("status: revised", "status: done");
+    assert!(theirs.contains("status: done"), "{theirs}");
+    fs::write(&file, &theirs).unwrap();
+    d.ctrl('z');
+    assert_eq!(fs::read_to_string(&file).unwrap(), theirs);
+    assert!(d.app.msg.contains("couldn't undo"), "{}", d.app.msg);
+    assert!(d.app.msg.contains("changed elsewhere"), "{}", d.app.msg);
+}

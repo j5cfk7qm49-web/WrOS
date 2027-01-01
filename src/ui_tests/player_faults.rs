@@ -336,3 +336,31 @@ fn the_words_above_show_when_the_end_of_a_scene_is_cut() {
     d.draw();
     assert_eq!(d.app.editor.scroll, end - 4);
 }
+
+/// One of the scenes was saved by somebody else right before Ctrl-Z. Theirs is
+/// the scene then, and the others are undone.
+#[test]
+fn a_scene_that_changed_elsewhere_isnt_called_undone() {
+    let scenes = [("Lamp", "It burned."), ("Ferry", "The boat burned.")];
+    let mut d = small("replace-elsewhere", &scenes);
+    let home = d.root.join("manuscript/01-Part-One/01-Rain");
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    d.run(Action::FindInBook);
+    d.typed("burned");
+    d.key(KeyCode::Tab);
+    d.typed("sank");
+    d.ctrl('r');
+    d.key(KeyCode::Char('y'));
+    d.key(KeyCode::Esc);
+    d.key(KeyCode::Esc);
+    let ferry = home.join("02-Ferry.md");
+    let theirs = fs::read_to_string(&ferry).unwrap() + "\nThey swam.\n";
+    assert!(theirs.contains("The boat sank."), "{theirs}");
+    fs::write(&ferry, &theirs).unwrap();
+    d.ctrl('z');
+    let lamp = fs::read_to_string(home.join("01-Lamp.md")).unwrap();
+    assert!(lamp.contains("It burned."), "{lamp}");
+    assert_eq!(fs::read_to_string(&ferry).unwrap(), theirs);
+    assert!(d.app.msg.contains("1 scene changed since"), "{}", d.app.msg);
+}

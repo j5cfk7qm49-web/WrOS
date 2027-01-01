@@ -4342,6 +4342,58 @@ mod tests {
         );
     }
 
+    /// The menu and Ctrl-K take back what Ctrl-Z does in the list and in
+    /// Connections, where nothing is typed.
+    #[test]
+    fn undo_in_the_menu_takes_back_a_placement_and_a_connection() {
+        use crate::palette::Action;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        assert!(app.unavailable_action(&Action::Undo).is_some());
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let (a, b, undo) = {
+            let store = app.commonplace.open_store().unwrap();
+            let today = store.ensure_today(date).unwrap();
+            let place = Place {
+                parent: Some(today),
+                after: None,
+            };
+            let a = store.create_note_with_text(place, "First note").unwrap();
+            let b = store.create_note_with_text(place, "Moved note").unwrap();
+            (
+                a,
+                b,
+                store.place_existing(b, Some(today), None).unwrap().undo,
+            )
+        };
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            outline.last_change = undo.map(|u| (u, "placing Moved note".to_owned()));
+            outline.last_connection = Some(connections::LastConnection::OldLink { from: a, to: b });
+        }
+        app.run_connection_action(ConnectionAction::Connections);
+        assert!(app.commonplace.outline.as_ref().unwrap().panel.is_some());
+        assert_eq!(app.unavailable_action(&Action::Undo), None);
+        app.run_action(Action::Undo);
+        assert!(app.msg.contains("Undone"), "{}", app.msg);
+        // Nothing of Connections is left, and the list behind it waits.
+        assert!(app.unavailable_action(&Action::Undo).is_some());
+        app.commonplace.outline.as_mut().unwrap().panel = None;
+        assert_eq!(app.unavailable_action(&Action::Undo), None);
+        assert!(app.unavailable_action(&Action::Redo).is_some());
+        app.run_action(Action::Undo);
+        assert!(app.msg.contains("Undid placing Moved note"), "{}", app.msg);
+        assert!(app.unavailable_action(&Action::Undo).is_some());
+    }
+
     #[test]
     fn rc36_cr258_4958175098_undo_during_running_query_does_not_undo_placement() {
         let dir = tempfile::TempDir::new().unwrap();
