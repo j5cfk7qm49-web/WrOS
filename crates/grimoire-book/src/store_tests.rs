@@ -1284,6 +1284,33 @@ fn a_book_file_nobody_can_look_at_just_now_is_still_there() {
     assert!(Store::open(&root).unwrap().notice.is_none());
 }
 
+/// A project is its folder, not the folder's name: another one may come to
+/// stand where it was.
+#[cfg(target_os = "linux")]
+#[test]
+fn another_project_in_its_place_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let before = store.book.state();
+    let moved = dir.path().join("moved");
+    fs::rename(&root, &moved).unwrap();
+    assert_eq!(project(dir.path()), root);
+    change(&root, WREN, "lit the", "broke the");
+    drop(Store::create(&root).unwrap());
+    let (first, second) = (files(&moved), files(&root));
+    assert!(store.take_in(true).is_err());
+    assert!(store.write_out(|_, _| panic!("written")).is_err());
+    assert!(store.is_current().is_err());
+    assert!(store.book.state() == before);
+    assert!(files(&moved) == first && files(&root) == second);
+    // Its own folder is back, and everything goes on.
+    fs::rename(&root, dir.path().join("other")).unwrap();
+    fs::rename(&moved, &root).unwrap();
+    change(&root, WREN, "went out", "never went out");
+    assert_eq!(store.take_in(true).unwrap().texts.len(), 1);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_that_cant_be_read_is_never_written_over() {
