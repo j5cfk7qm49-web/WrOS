@@ -105,11 +105,12 @@ mod tests {
                 let reply = format!(r#"[{{"success":{}}}]"#, no == 0);
                 no = no.saturating_sub(1);
                 head[6..10].copy_from_slice(&(reply.len() as u32).to_le_bytes());
-                stream.write_all(&head).unwrap();
-                stream.write_all(reply.as_bytes()).unwrap();
+                // Whoever has the answer finds the command here.
                 if send.send(String::from_utf8(command).unwrap()).is_err() {
                     return;
                 }
+                stream.write_all(&head).unwrap();
+                stream.write_all(reply.as_bytes()).unwrap();
             }
         });
         commands
@@ -177,5 +178,24 @@ mod tests {
             set(&mut keys, "");
             assert!(!heard(&mut keys, &socket, &commands).is_empty());
         }
+    }
+
+    #[test]
+    fn a_layout_set_while_another_is_asked_for_has_all_its_tries() {
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("sway.sock");
+        let commands = sway_that_listens(&socket, 9);
+        let mut keys = Keys {
+            file: dir.path().join("sway-keyboard.conf"),
+            ..Keys::default()
+        };
+        set(&mut keys, "colemak");
+        keys.follow(&socket);
+        let first = commands.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(first.contains("\"colemak\""), "{first}");
+        set(&mut keys, "colemak_dh");
+        let after = heard(&mut keys, &socket, &commands);
+        assert_eq!(after.len(), usize::from(TRIES), "{after:?}");
+        assert!(after.iter().all(|c| c.contains("\"colemak_dh\"")));
     }
 }
