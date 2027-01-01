@@ -2398,11 +2398,14 @@ fn with_book_file(tag: &str) -> (Desk, std::path::PathBuf) {
     let dir = sync_stub(&mut desk, r#"{"ok":true,"data":{"status":"synced"}}"#);
     std::fs::write(
         dir.join("wros-sync"),
-        r#"import json, os, sys
+        r#"import json, os, sys, time
 from pathlib import Path
 
 request = json.load(sys.stdin)
 here = Path(os.environ['STUB_DIR'])
+(here / 'began').touch()
+while (here / 'hold-sync').exists():
+    time.sleep(0.02)
 copies = sorted(Path(request['project']).glob('typst/manuscript/**/*.typ'))
 said = '\n'.join(copy.read_text(encoding='utf-8') for copy in copies)
 (here / 'copies').write_text(said, encoding='utf-8')
@@ -2437,14 +2440,34 @@ fn book_let_go(root: &std::path::Path) -> grimoire_book::store::Store {
 fn closing_takes_the_last_words_into_the_book_before_the_final_sync() {
     for already_syncing in [false, true] {
         let (mut desk, dir) = with_book_file(&format!("close-book-first-{already_syncing}"));
+        // The book's thread can't get at its file for a moment.
+        drop(desk.app.book_file.take());
+        let held = book_let_go(&desk.root);
+        desk.app.book_file = crate::book_file::BookFile::start(&desk.root);
+        let hold = dir.join("hold-sync");
         if already_syncing {
+            std::fs::write(&hold, "").unwrap();
             desk.app.request_sync_run(false);
+            let end = Instant::now() + Duration::from_secs(60);
+            while !dir.join("began").exists() {
+                assert!(Instant::now() < end, "the first sync never began");
+                desk.app.poll_sync(true);
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
         desk.app.focus = Focus::Editor;
         desk.typed("Water at the gate. ");
         assert!(desk.app.prepare_sync_after_close());
-        desk.app
-            .finish_sync_after_close(Instant::now() + Duration::from_secs(60));
+        let _ = std::fs::remove_file(&hold);
+        let mut finish = |secs| {
+            let end = Instant::now() + Duration::from_secs(secs);
+            desk.app.finish_sync_after_close(end);
+            runs_for(&dir, &desk.root)
+        };
+        let early = finish(3);
+        drop(held);
+        assert_eq!(early, usize::from(already_syncing), "it didn't wait");
+        finish(60);
         let runs = 1 + usize::from(already_syncing);
         assert_eq!(runs_for(&dir, &desk.root), runs);
         let sent = std::fs::read_to_string(dir.join("copies")).unwrap();

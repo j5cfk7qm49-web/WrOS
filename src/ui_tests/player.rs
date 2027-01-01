@@ -17,7 +17,7 @@ use grimoire_core::clean::{Block, Side};
 use grimoire_core::editor::Editor;
 use grimoire_core::project::{Area, Kind};
 use grimoire_core::search;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use writer::hunt::{Dice, Round, hunt};
 use writer::model::{Fault, Text, fault, say, seen};
 use writer::page::{Act, Hands, Page, Press, Scene, Words, any, detour};
@@ -67,6 +67,27 @@ struct Book {
     /// The folders that something in the Trash was in, from the inside out.
     homes: BTreeMap<usize, Vec<(Row, PathBuf)>>,
     ids: usize,
+    /// Where each scene stood in its own history when a word was replaced in it,
+    /// or that was undone. Anywhere else, and it was written in since.
+    stood: BTreeMap<usize, (usize, usize)>,
+    /// The ones that were written in between two of those.
+    written: BTreeSet<usize>,
+}
+
+impl Book {
+    fn written_since(&mut self, id: usize) -> bool {
+        let scene = &self.leaves[&id].scene;
+        let now = (scene.past.len(), scene.at);
+        if self.stood.get(&id).is_some_and(|was| *was != now) {
+            self.written.insert(id);
+        }
+        self.written.contains(&id)
+    }
+
+    fn stands_here(&mut self, id: usize) {
+        let scene = &self.leaves[&id].scene;
+        self.stood.insert(id, (scene.past.len(), scene.at));
+    }
 }
 
 /// A line of the outline as it really is.
@@ -1130,7 +1151,7 @@ impl Player<'_> {
             };
             // Between chapters without a part and parts it can stop earlier.
             let mixed = before.book.iter().any(|r| r.depth == 0 && r.scene);
-            if !edge && !mixed && row.scene {
+            if !edge && !mixed {
                 return fault("it says it's first or last, and it isn't", said);
             }
             return Ok(());
@@ -1318,7 +1339,8 @@ impl Player<'_> {
                     };
                     // One that was written in since stays as it is, also when
                     // it says the same again. The desk only says how many.
-                    let left = self.desk.app.msg.contains("changed since") && {
+                    let written = self.book.written_since(*id);
+                    let left = written && self.desk.app.msg.contains("changed since") && {
                         let mut nodes = self.desk.app.project.nodes.iter();
                         let path = self.book.paths.get(id);
                         let now = nodes.find(|n| Some(&n.path) == path);
@@ -1328,6 +1350,7 @@ impl Player<'_> {
                     if words_of(scene.raw()) == words_of(from) && !left {
                         push(scene, to);
                     }
+                    self.book.stands_here(*id);
                 }
                 let shape = self.book.shape.clone();
                 self.settle_tree(shape)?;
@@ -1662,6 +1685,7 @@ impl Player<'_> {
                 .find(|n| n.path == *path)
                 .map(|n| n.body.clone());
             let raw = body.unwrap_or_default();
+            self.book.written_since(id);
             let scene = &mut self.book.leaves.get_mut(&id).unwrap().scene;
             let before = scene.raw().to_string();
             let page = writer::model::read_afresh(&raw);
@@ -1688,6 +1712,7 @@ impl Player<'_> {
                 push(scene, &read);
             }
             push(scene, &raw);
+            self.book.stands_here(id);
             scenes.push((id, before, raw));
         }
         self.book.undo.push(Change::Words(scenes));
@@ -1847,6 +1872,8 @@ impl Book {
     fn begin_again(&mut self) {
         self.undo.clear();
         self.redo.clear();
+        self.stood.clear();
+        self.written.clear();
         for leaf in self.leaves.values_mut() {
             let raw = leaf.scene.raw().to_string();
             leaf.scene = Scene::new(&raw);
@@ -1870,6 +1897,8 @@ fn first_look(root: &Path) -> Book {
         redo: Vec::new(),
         homes: BTreeMap::new(),
         ids: 0,
+        stood: BTreeMap::new(),
+        written: BTreeSet::new(),
     };
     for there in real(&p, Area::Manuscript) {
         book.ids += 1;

@@ -443,6 +443,9 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         let all = halved
             && unclear(&w)
             && (before.get(i)).is_none_or(|b| b.words() != w.words() || looks(b) == looks(p));
+        // The key may not be able to do anything for a comment beside a footnote.
+        let refused = touch[i] != Touch::No
+            && (before.get(i)).is_some_and(|b| b.words() == w.words() && looks(b) == looks(p));
         let blurred = |k: usize| all || halved && (unclear_at(p, k) || unclear_at(&w, k));
         for (_, (a, b)) in pairs.enumerate().filter(|(k, _)| !blurred(*k)) {
             // A comment that's cut in two, or typed beside, is one again or
@@ -451,7 +454,10 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             if a.kind != b.kind && !loose {
                 return fault("a letter isn't the kind of thing it was", both(i));
             }
-            let shows = a.c.is_alphanumeric() && !a.kind.whole();
+            // A comment beside words that only got half of it can do without.
+            let shows = a.c.is_alphanumeric()
+                && !a.kind.whole()
+                && !(a.kind == Kind::Note && (refused || halved && unclear(&w)));
             if shows && b.look.is_some_and(|look| Some(look) != a.look) {
                 return fault(
                     if untouched {

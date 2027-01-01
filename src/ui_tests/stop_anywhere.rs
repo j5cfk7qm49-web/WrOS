@@ -1032,11 +1032,14 @@ fn a_merge_that_is_done_again_adds_the_same_scene_once() {
     let scenes = look["folders"]["Documents/The Lamp"]["scenes"]
         .as_array()
         .unwrap();
-    let theirs = scenes
-        .iter()
-        .filter(|s| s["text"].as_str().unwrap().contains("on931"));
-    let files: Vec<_> = theirs.map(|s| s["file"].as_str().unwrap()).collect();
-    assert_eq!(files.len(), 1, "{files:#?}");
+    // One that was here already, and one that's new.
+    for word in ["on931", "calm933"] {
+        let theirs = scenes
+            .iter()
+            .filter(|s| s["text"].as_str().unwrap().contains(word));
+        let files: Vec<_> = theirs.map(|s| s["file"].as_str().unwrap()).collect();
+        assert_eq!(files.len(), 1, "{word}: {files:#?}");
+    }
 }
 
 /// *Replace* a project with the one from a USB stick, and the power goes

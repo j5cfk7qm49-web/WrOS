@@ -1033,12 +1033,23 @@ impl<H: Hands> Page<'_, H> {
         }
         self.round.did(what, format!("{what} at {}", self.at(at)));
         self.hands.press(key);
+        let deaf = next && self.hands.editor().look()[which] == on;
         self.settle(want)?;
-        let (y, _) = self.here();
+        let (y, k) = self.here();
+        let letters = &self.scene.now[y].letters;
+        let beside = [k.checked_sub(1), Some(k)].into_iter().flatten();
+        let mut beside = beside.filter_map(|k| letters.get(k));
+        if deaf && !beside.any(|l| matches!(l.kind, Kind::Note | Kind::Link)) {
+            return fault(
+                "the key for italics or bold does nothing",
+                say(&self.scene.now),
+            );
+        }
         // A break that was pasted into an empty line is a backslash, until
         // something stands before it.
         let slash = self.scene.now[y].words() == "\\";
-        if next && !slash && dice.often(70) {
+        // In a note or a link the key does nothing then.
+        if next && !slash && dice.often(70) && self.hands.editor().look()[which] != on {
             // What's typed next looks like it.
             let words = self.words.next(dice);
             self.round.log.push(format!("types {words:?} there"));
