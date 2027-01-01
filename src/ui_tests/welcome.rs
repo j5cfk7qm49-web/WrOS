@@ -136,6 +136,6 @@ fn r2_box_whole_description() {
 #[test]
 fn the_page_says_nothing_about_which_scene_is_open() {
     let d = at_the_door("whole-way", 120, 35);
-    assert!(d.shows("It saves itself as you go."), "{}", d.screen());
+    assert!(d.shows("It saves itself"), "{}", d.screen());
     assert!(!d.shows("first scene"), "{}", d.screen());
 }

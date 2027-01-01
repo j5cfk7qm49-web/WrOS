@@ -263,7 +263,12 @@ fn no_words_become_a_sign_behind_a_letter_or_a_pasted_line() {
             } else {
                 e.delete()
             };
-            assert_eq!(shown(&e), [words.clone()], "{left} {back}: {:?}", e.text());
+            assert_eq!(
+                shown(&e),
+                std::slice::from_ref(&words),
+                "{left} {back}: {:?}",
+                e.text()
+            );
             e.insert('y');
             assert_eq!(shown(&e)[0].1, format!("y{}", words.1), "{:?}", e.text());
         }

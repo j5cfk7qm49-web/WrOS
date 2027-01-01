@@ -455,7 +455,11 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             let same = page.len() == before.len()
                 && was(i) == Some(w.block)
                 && !above
-                && !(0..i).any(parted);
+                && !(0..i).any(parted)
+                // The list it's in now lost its first item in the same cut.
+                && !(touch[i] != Touch::No
+                    && (i + 1..page.len())
+                        .any(|j| touch[j] != Touch::No && was(j) == Some(Block::Number(1))));
             if same && n == 1 && w.block == Block::Number(last.saturating_add(1)) && last > 0 {
                 return fault("an item begins its list again", both(i));
             }
@@ -735,8 +739,16 @@ impl Edit {
     }
 
     fn join_next(&mut self, y: usize) {
+        let signs = |p: &Para| p.block == Block::Text && all_signs(&p.words());
+        let bare = signs(&self.text[y]);
         let (p, k) = Self::joined(self.text[y].clone(), self.text[y + 1].clone());
-        self.put(y..y + 2, vec![(p, Touch::Kept)]);
+        // As when words are typed there: "• * * *" was a scene break.
+        let touch = if bare && !signs(&p) && sign_of(&p.words()) > 0 {
+            Touch::Either
+        } else {
+            Touch::Kept
+        };
+        self.put(y..y + 2, vec![(p, touch)]);
         self.caret = (y, k);
     }
 
