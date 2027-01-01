@@ -245,23 +245,31 @@ pkgs.testers.runNixOSTest {
         before_password = "/run/wros-test-before-sign-in"
         ready = f"pgrep -u writer -x grimoire && test /run/user/1000/wros-session-ready -nt {before_password}"
 
+        # The session's script takes this file away before it starts a greeter, and the greeter
+        # makes it with its first picture. It throws away any key that came before that.
+        drawn = (
+            "pgrep -u _greetd -x wros-greeter && "
+            "ls /run/user/*/wros-greeter-ready /tmp/wros-greeter-rt.*/wros-greeter-ready | grep ."
+        )
+
+        def enter_name():
+            wayland.wait_until_succeeds(drawn, timeout=60)
+            wayland.send_chars("writer\n")
+            # Keys that come before greetd's answer go too, and nothing outside shows it.
+            time.sleep(3)
+
         def enter_password():
             wayland.succeed(f"touch {before_password}")
             wayland.send_chars("writer-secret-password\n")
 
-        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
-        time.sleep(2)
-        wayland.send_chars("writer\n")
-        time.sleep(1)
+        enter_name()
         enter_password()
         wayland.wait_until_succeeds(ready, timeout=150)
         wayland.succeed("touch /run/wros-test-sound-stuck")
         wayland.succeed("pkill -TERM -u writer -x sway")
         wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
         stopping = "systemctl show -P ActiveState user@1000.service | grep -x deactivating"
-        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
-        time.sleep(2)
-        wayland.send_chars("writer\n")
+        enter_name()
         wayland.wait_until_succeeds(stopping, timeout=30)
         enter_password()
         begun = time.monotonic()
