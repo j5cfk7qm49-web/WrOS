@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "next_id": 2,
+  "active": 1,
+  "profiles": [
+    {
+      "id": 1,
+      "label": "Reference",
+      "algorithm": "writingdeck-native-1",
+      "created_at": "2026-10-26T10:00:00Z",
+      "options": {
+        "analysis": {
+          "profile": "drafting",
+          "dialect": "american",
+          "include_footnotes": false,
+          "include_notes": false,
+          "include_research": false,
+          "relaxed_dialogue": true,
+          "disabled_rules": []
+        },
+        "preset": "General"
+      },
+      "references": [
+        {
+          "document": "scene.md",
+          "unit": "editor-body",
+          "role": "manuscript",
+          "sha256": "8374f29f7bbcb83d66f6db28b0293352699a90d97f4c880ade9f0f37e3cfc483",
+          "analysis_words": 5479,
+          "unique_normalized_words": 170
+        }
+      ],
+      "metrics": {
+        "analysis_words": 5479,
+        "unique_normalized_words": 0,
+        "word_letters": 32471,
+        "syllables_heuristic": 15905,
+        "sentence_segments": 91,
+        "sentence_word_sum": 5479,
+        "sentence_word_sum_squares": 729141,
+        "paragraph_segments": 91,
+        "paragraph_word_sum": 5479,
+        "dialogue_words_heuristic": 0,
+        "long_words": 0,
+        "commas": 0,
+        "semicolons": 0,
+        "colons": 25,
+        "dashes": 0,
+        "function_words": {
+          "then": 40
+        },
+        "approximate_english_grade": null,
+        "sentence_words": []
+      }
+    }
+  ]
+}

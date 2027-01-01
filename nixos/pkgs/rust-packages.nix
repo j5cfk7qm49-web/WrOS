@@ -22,23 +22,10 @@ let
   commonBuildInputs = [
     pkgs.alsa-lib
     pkgs.openssl
-    pkgs.libdrm
     pkgs.linux-pam
-    pkgs.libinput
     pkgs.systemd
-    pkgs.seatd
     pkgs.libxkbcommon
     pkgs.wayland
-    pkgs.mesa
-    pkgs.libGL
-  ];
-
-  wgpuRuntimeLibs = lib.makeLibraryPath [
-    pkgs.wayland
-    pkgs.libxkbcommon
-    pkgs.libGL
-    pkgs.mesa
-    pkgs.vulkan-loader
   ];
 
   # The start screens go into the initrd, which an update re-sends whole (35 MB) whenever a byte
@@ -46,7 +33,7 @@ let
   # depends on, the vendored crossterm, its two font files, and the other workspace members'
   # manifests (Cargo reads every member's), with empty stand-ins for their sources. Grimoire's
   # code changing, or the release number, no longer rebuilds it.
-  otherMembers = [ "grimoire-core" "grimoire-app" "grimoire-brain" "wros-sys" "wros-greeter" "wros-input" "wros-installer" "wros-media-key" "wros-wayland" ];
+  otherMembers = [ "grimoire-core" "grimoire-app" "grimoire-book" "grimoire-brain" "grimoire-copy" "wros-sys" "wros-greeter" "wros-input" "wros-installer" "wros-media-key" "wros-page" "wros-wayland" ];
   bootSrc = lib.fileset.toSource {
     root = src;
     fileset = lib.fileset.unions ([
@@ -62,13 +49,14 @@ let
   };
   bootStandIns = ''
     mkdir -p src tests
-    touch src/main.rs tests/driven.rs tests/colour_process.rs
+    touch src/main.rs tests/driven.rs
     ${lib.concatMapStrings (member: ''
       mkdir -p crates/${member}/src
       touch crates/${member}/src/lib.rs
     '') otherMembers}
     mkdir -p crates/grimoire-brain/src/bin
     touch crates/grimoire-brain/src/bin/brain-bench.rs
+    touch crates/wros-page/src/main.rs
   '';
 
   mkWrosRustPkg = { pname, cargoBuildFlags, buildFeatures ? [], pathEnv, postFixup ? "", doCheck ? false,
@@ -89,13 +77,15 @@ let
       inherit installCheckPhase;
     } // pathEnv);
 
-  # Release features from docs/RELEASE_CHECKLIST.md: gui-drm,gui-wgpu,audio (never test-driver).
-  # Add DT_RUNPATH for dlopen-loaded Wayland/EGL/xkbcommon/GL/Vulkan libraries (H5) without wrapping
-  # the binary (so /proc/<pid>/exe remains grimoire for wros-lock and wros-install-session).
+  # Release features from docs/RELEASE_CHECKLIST.md: audio (never test-driver). The binary isn't
+  # wrapped, so /proc/<pid>/exe remains grimoire for wros-lock and wros-install-session.
   grimoire = mkWrosRustPkg {
     pname = "grimoire";
-    buildFeatures = [ "gui-drm" "gui-wgpu" "audio" ];
-    cargoBuildFlags = [ "-p" "grimoire-tui" "--bin" "grimoire" "--bin" "wros-epub-picture" "--bin" "wros-pdf-reader" ];
+    buildFeatures = [ "audio" ];
+    cargoBuildFlags = [
+      "-p" "grimoire-tui" "--bin" "grimoire" "--bin" "wros-epub-picture" "--bin" "wros-pdf-reader"
+      "-p" "wros-page" "--bin" "wros-page"
+    ];
     postPatch = ''
       # Harper's blanket macro emits trait impls in HashSet order, changing their Rust symbols.
       substituteInPlace "$cargoDepsCopy/blanket-0.4.0/src/lib.rs" --replace-fail HashSet BTreeSet
@@ -110,7 +100,6 @@ let
       WROS_PDFIUM_LIB = pdfiumLibrary;
     };
     postFixup = ''
-      patchelf --add-rpath "${wgpuRuntimeLibs}" "$out/bin/grimoire"
       install -Dm644 assets/csl/README.md "$out/share/doc/grimoire/csl/README.md"
       install -Dm644 assets/csl/modern-language-association.csl "$out/share/doc/grimoire/csl/modern-language-association.csl"
       install -Dm644 assets/csl/locales-en-US.xml "$out/share/doc/grimoire/csl/locales-en-US.xml"
@@ -164,7 +153,7 @@ let
     inherit version;
     dontCargoUseSystemLibs = true;
     # The packages' sources, plus the gamma-control protocol and test server the
-    # compositor-warmth tests build (kept out of rustSrc so the shipped packages don't rebuild).
+    # standard-colours test builds (kept out of rustSrc so the shipped packages don't rebuild).
     src = lib.fileset.toSource {
       root = src;
       fileset = lib.fileset.unions [
@@ -179,7 +168,6 @@ let
         (src + "/docs/superpowers/specs/pdf-fixtures")
         (src + "/os/tests/wlr-gamma-control-unstable-v1.xml")
         (src + "/os/tests/wayland-gamma-server.c")
-        (src + "/os/tests/gamma-frozen-parent.py")
         # The driven Wayland test's virtual keyboard client.
         (src + "/os/tests/protocols")
         (src + "/os/tests/wayland-keys.c")
@@ -189,7 +177,7 @@ let
       lockFile = src + "/Cargo.lock";
     };
     # git: grimoire-core's writing-session history is a Git repository, and its tests make real ones.
-    # wayland-scanner: the compositor-warmth tests build a small gamma-control server.
+    # wayland-scanner: the standard-colours test builds a small gamma-control server.
     nativeBuildInputs = commonNativeBuildInputs ++ [ rustToolchain pkgs.git pkgs.wayland-scanner ] ++ extraNativeBuildInputs;
     buildInputs = commonBuildInputs;
     # The tests build what they need themselves (dev and test profiles); the release build
@@ -266,18 +254,13 @@ let
   # development build), so that one path stays the uninstalled default.
   rust-driven-suite = mkRustSuite {
     pname = "wros-rust-driven-suite";
-    extraNativeBuildInputs = [ pkgs.sway-unwrapped pkgs.mesa ];
+    extraNativeBuildInputs = [ pkgs.sway-unwrapped ];
     pathEnv = paths.rustPathEnv // { WROS_PATH_HELPER_UPDATE = "/usr/libexec/wros-update"; };
     commands = ''
       # sway-unwrapped: the wrapped sway starts dbus-run-session, which the sandbox lacks.
       export WROS_TEST_SWAY="${pkgs.sway-unwrapped}/bin/sway"
-      # As the shipped grimoire (postFixup above): the colour worker starts with a clean
-      # environment, so the dlopened Wayland/GL libraries come from the binary's own search path.
-      export RUSTFLAGS="-C link-arg=-Wl,-rpath,${wgpuRuntimeLibs}"
-      export LIBGL_DRIVERS_PATH="${pkgs.mesa}/lib/dri" __EGL_VENDOR_LIBRARY_DIRS="${pkgs.mesa}/share/glvnd/egl_vendor.d"
-      export LD_LIBRARY_PATH="${lib.makeLibraryPath [ pkgs.wayland pkgs.libxkbcommon pkgs.libGL pkgs.mesa pkgs.vulkan-loader ]}"
       export XDG_RUNTIME_DIR="$TMPDIR/xdg"; mkdir -m 700 -p "$XDG_RUNTIME_DIR"
-      cargo test --no-default-features --features test-driver,gui-wgpu,pty-qa --test driven --locked
+      cargo test --no-default-features --features test-driver,pty-qa --test driven --locked
       cargo test --no-default-features --features test-driver --bin grimoire locking_is_not_advertised --locked
     '';
   };

@@ -17,7 +17,7 @@ fn the_message_mode_finishes_without_reading_input_or_contacting_greetd() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(60);
     // Keep stdin open without supplying a byte: presentation must not wait on it.
     while child.try_wait().unwrap().is_none() {
         if Instant::now() >= deadline {

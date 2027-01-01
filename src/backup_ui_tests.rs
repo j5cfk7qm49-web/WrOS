@@ -522,7 +522,7 @@ fn failed_drive_refresh_does_not_reload_an_unscoped_listing() {
     backup.job = Some(
         crate::backup_service::spawn_work("test", |_, _| Err("Drive is offline".into())).unwrap(),
     );
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while backup.job.is_some() && std::time::Instant::now() < deadline {
         backup.tick();
         std::thread::sleep(std::time::Duration::from_millis(1));

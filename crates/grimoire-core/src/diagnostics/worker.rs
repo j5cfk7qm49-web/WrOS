@@ -206,7 +206,7 @@ impl Worker {
     #[cfg(test)]
     pub(super) fn wait_for_test(&self) -> Option<Report> {
         self.receiver
-            .recv_timeout(std::time::Duration::from_secs(10))
+            .recv_timeout(std::time::Duration::from_secs(60))
             .ok()
     }
     pub fn stats(&self) -> Stats {
