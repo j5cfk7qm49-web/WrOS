@@ -155,15 +155,6 @@ pub fn seen(e: &Editor) -> Text {
         .collect()
 }
 
-/// `# ` with nothing after it is read as a scene break and not as a heading, so
-/// it shows its signs, and the words typed after them make no heading either
-/// (`a_heading_is_made_before_its_words`). To get past that fault the player
-/// takes such a line for what the page says it is.
-pub fn is_hashes(words: &str) -> bool {
-    let signs = words.trim_end_matches(' ');
-    (1..=6).contains(&signs.len()) && signs.chars().all(|c| c == '#')
-}
-
 /// What a scene shows that is opened for the first time.
 pub fn read_afresh(raw: &str) -> Text {
     let mut e = Editor::from_scene(raw);
@@ -229,8 +220,14 @@ pub fn all_signs(words: &str) -> bool {
 /// Stars can't say that a word is half in italics, so there they stay on the
 /// page as signs until they can. Not a word is lost by it.
 pub fn half(p: &Para) -> bool {
+    p.letters.iter().any(|l| "“”".contains(l.c)) || unclear(p)
+}
+
+/// The same, where the quotes alone don't count: every word with them is in
+/// italics as a whole or not at all, so the page can show it.
+pub fn unclear(p: &Para) -> bool {
     let word = |l: &Letter| !l.c.is_whitespace() && !l.kind.whole();
-    p.letters.iter().any(|l| "*“”\\".contains(l.c))
+    p.letters.iter().any(|l| "*\\".contains(l.c))
         || p.letters.windows(2).any(|two| {
             word(&two[0]) && word(&two[1]) && {
                 let looks = (two[0].look, two[1].look);
@@ -372,7 +369,8 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             return fault("a line break inside a paragraph changed", both(i));
         }
         let pairs = p.letters.iter().zip(&w.letters);
-        for (a, b) in pairs.filter(|_| !halved) {
+        let blurred = halved && (unclear(p) || unclear(&w));
+        for (a, b) in pairs.filter(|_| !blurred) {
             // A comment that's cut in two, or typed beside, is one again or
             // it isn't. Nobody loses a word by that.
             let loose = !untouched && !a.kind.whole() && !b.kind.whole();
@@ -497,7 +495,6 @@ impl Edit {
             (Some(a), Some(b)) if a.kind == b.kind && !a.kind.whole() => a.kind,
             _ => Kind::Word,
         };
-        let known = is_hashes(&p.words());
         let was = sign_of(&p.words());
         let new = words.chars().map(|c| Letter {
             kind,
@@ -507,7 +504,7 @@ impl Edit {
         p.goes_on |= std::mem::take(&mut self.broke);
         // Only what stands at the start says what a line is.
         let sign = sign_of(&p.words());
-        self.touch[y] = if !known && p.block == Block::Text && k < sign {
+        self.touch[y] = if p.block == Block::Text && k < sign {
             // Something typed in the middle of what looks like one can go
             // either way.
             if k < was || k + n < sign && n == 1 {

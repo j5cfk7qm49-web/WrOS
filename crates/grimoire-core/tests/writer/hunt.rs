@@ -99,6 +99,7 @@ pub fn hunt<A: Clone + Sync>(
     let runs = one.map_or(number("WROS_PLAY_RUNS").unwrap_or(runs), |n| n + 1);
     let all = number("WROS_PLAY_ALL").is_some();
     let threads = number("WROS_PLAY_THREADS").map_or(threads, |n| n as usize);
+    assert!(threads > 0, "nobody would play");
     let next = AtomicU64::new(from);
     type Kinds = BTreeMap<String, Vec<u64>>;
     let found: Mutex<Kinds> = Mutex::default();

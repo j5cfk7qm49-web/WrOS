@@ -607,6 +607,27 @@ fn a_cut_that_ends_inside_a_number_keeps_the_rest_of_it() {
     assert_eq!(shown(&e), [text("It1. The lamp went out.")]);
 }
 
+/// Words that begin with typed signs, and then only the signs are left. They
+/// are a scene break now, and the page showed a backslash nobody had typed. The
+/// next Backspace made it stay.
+#[test]
+fn r8_signs_that_are_left_alone_show_no_backslash() {
+    for (typed, left) in [("# # w1", "#  "), ("* * * w1", "* *  ")] {
+        let mut e = page("");
+        write(&mut e, &typed[..2]);
+        e.replace_selection_with(&typed[2..]);
+        let words = typed.chars().count();
+        go(&mut e, 0, words);
+        e.backspace();
+        e.backspace();
+        let alone = &typed[..words - 2];
+        assert_eq!(shown(&e), [text(alone)], "{:?}", e.lines);
+        go(&mut e, 0, words - 3);
+        e.backspace();
+        assert_eq!(shown(&e), [text(left)], "{:?}", e.lines);
+    }
+}
+
 /// *Edit › Format › Large heading* on an empty line, and then the title. The
 /// page shows `# The storm`, and that's what every export prints.
 #[test]

@@ -116,9 +116,13 @@ fn r7c_keep_both_follows_its_own_link() {
         let text = format!("---\ntitle: Leaf\n---\n[[{rel}]]");
         fs::write(&copy, &text).unwrap();
         let out = project::settle(root, &copy, project::Settle::KeepBoth, None).unwrap();
-        let saved = fs::read_to_string(out.kept.unwrap()).unwrap();
-        assert!(!saved.contains(rel.as_ref()), "{saved}");
-        assert!(saved.contains("Leaf — "), "{saved}");
+        let kept = out.kept.unwrap();
+        let saved = fs::read_to_string(&kept).unwrap();
+        let (_, link) = saved.split_once("[[").unwrap();
+        let (target, rest) = link.split_once("]]").unwrap();
+        assert!(!rest.contains("[["), "{saved}");
+        let file = target.strip_suffix(".md").unwrap_or(target);
+        assert_eq!(root.join(format!("{file}.md")), kept, "{saved}");
     }
 }
 

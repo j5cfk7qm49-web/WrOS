@@ -752,6 +752,20 @@ mod tests {
     }
 
     #[test]
+    fn r8_a_quote_left_open_costs_no_word_its_look() {
+        let bold = |text: &str| Run {
+            text: text.into(),
+            italic: false,
+            bold: true,
+        };
+        assert_eq!(written(&[bold("She said “")]), "**She said** “");
+        assert_eq!(written(&[bold("She said (“")]), "**She said** (“");
+        assert_eq!(written(&[bold("她说“")]), "**她说**“");
+        assert_eq!(written(&[bold("” she said")]), "” **she said**");
+        assert_eq!(written(&[bold("She said “no”")]), "**She said “no”**");
+    }
+
+    #[test]
     fn r5_text_a_written_run_keeps_a_literal_slash_before_a_bullet() {
         for italic in [false, true] {
             let text = r"Words \• beside ink";

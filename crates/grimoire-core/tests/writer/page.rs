@@ -3,8 +3,8 @@
 
 use super::hunt::{Dice, Round};
 use super::model::{
-    Edit, Fault, Para, Place, Text, Touch, agree, fault, half, is_hashes, read_afresh, say, seen,
-    signs_alone, starless,
+    Edit, Fault, Para, Place, Text, Touch, agree, fault, half, read_afresh, say, seen, signs_alone,
+    starless,
 };
 use grimoire_core::clean::{Block, Kind, Side};
 use grimoire_core::editor::Editor;
@@ -233,9 +233,7 @@ impl<H: Hands> Page<'_, H> {
     /// Somewhere between two letters.
     pub fn somewhere(&self, dice: &mut Dice) -> Option<Place> {
         let text = &self.scene.now;
-        let y = (0..9)
-            .map(|_| dice.below(text.len()))
-            .find(|&y| !(detour() && is_hashes(&text[y].words())))?;
+        let y = dice.below(text.len());
         let chars: Vec<char> = text[y].letters.iter().map(|l| l.c).collect();
         let k = match dice.below(10) {
             0..=3 => chars.len(),
@@ -994,12 +992,14 @@ fn same_words(a: &Para, b: &Para) -> bool {
     if a.block == Block::Bullet && b.block == Block::Text && b.words().starts_with("• ") {
         return a.block.sign() + &a.words() == b.words();
     }
-    if half(a) || half(b) {
-        return starless(a) == starless(b);
-    }
-    a.words() == b.words()
-        && (a.block == b.block || number(a.block) && number(b.block))
+    let same_line = (a.block == b.block || number(a.block) && number(b.block))
         && a.side == b.side
+        && (a.goes_on == b.goes_on || b.letters.is_empty());
+    if half(a) || half(b) {
+        return same_line && starless(a) == starless(b);
+    }
+    same_line
+        && a.words() == b.words()
         && a.letters.iter().zip(&b.letters).all(|(a, b)| {
             a.kind == b.kind && (a.look == b.look || !a.c.is_alphanumeric() || a.kind != Kind::Word)
         })

@@ -95,9 +95,26 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
     let there = bare(there);
     // After the title page.
     let mut from = there.find("byNobody").map_or(0, |k| k + 8);
+    let short = |w: &String| w.chars().count() < 3;
+    // What's left of `gap` without the titles, and without the words just before
+    // `i` that are too short to look for.
+    let stray = |gap: &str, i: usize| {
+        let mut gap = gap.to_string();
+        for title in titles {
+            gap = gap.replace(title.as_str(), " ");
+        }
+        let skipped: String = want[..i]
+            .iter()
+            .rev()
+            .take_while(|w| short(w))
+            .cloned()
+            .collect();
+        gap.retain(|c| !skipped.contains(c));
+        gap.chars().any(|c| c.is_alphabetic()).then_some(gap)
+    };
     for (i, words) in want.iter().enumerate() {
         // Too short to know it from a piece of a title.
-        if words.chars().count() < 3 {
+        if short(words) {
             continue;
         }
         let Some(k) = there[from..].find(words.as_str()) else {
@@ -107,26 +124,23 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
                 format!("{words}\nshould come next, and there is:\n{here}\n"),
             );
         };
-        let mut gap = there[from..from + k].to_string();
-        for title in titles {
-            gap = gap.replace(title.as_str(), " ");
-        }
         // Words that weren't there before come twice.
-        let short = |w: &String| w.chars().count() < 3;
-        let skipped: String = want[..i]
-            .iter()
-            .rev()
-            .take_while(|w| short(w))
-            .cloned()
-            .collect();
-        gap.retain(|c| !skipped.contains(c));
-        if i > 0 && gap.chars().any(|c| c.is_alphabetic()) {
+        if let Some(gap) = stray(&there[from..from + k], i).filter(|_| i > 0) {
             return fault(
                 &format!("words come twice or from nowhere in {at}"),
                 format!("{gap}\nstands before\n{words}\n"),
             );
         }
         from += k + words.len();
+    }
+    // A project that goes out says where it ends.
+    let rest = there[from..].trim_end();
+    let rest = rest.strip_suffix("END").unwrap_or(rest);
+    if let Some(gap) = stray(rest, want.len()).filter(|_| !want.is_empty()) {
+        return fault(
+            &format!("words come twice or from nowhere in {at}"),
+            format!("{gap}\nstands at the end\n"),
+        );
     }
     Ok(())
 }
@@ -446,10 +460,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
     };
     let out = match export(&p, &opts) {
         Ok(out) => out,
-        Err(e) if want.is_empty() || e.to_string().contains("nothing written") => {
-            let _ = e;
-            return Ok(());
-        }
+        Err(_) if want.is_empty() => return Ok(()),
         Err(e) if e.to_string().contains("this footnoted scene contains") => {
             round.did("isn't exported, and it says why", String::new());
             return Ok(());
