@@ -938,6 +938,39 @@ mod tests {
         assert_eq!(fs::metadata(index).unwrap().len(), (MAX_BYTES + 1) as u64);
         fs::remove_dir_all(r).unwrap();
     }
+    /// The program is killed in the middle of writing the new scene.
+    #[cfg(unix)]
+    #[test]
+    fn a_promotion_cut_short_can_be_done_again() {
+        if let Some(r) = std::env::var_os("CUT_PROMOTION") {
+            let mut s = Store::load(Path::new(&r)).unwrap();
+            let f = Fingerprint::read(&s.root.join(scratch_path(1))).unwrap();
+            let _ = s.promote(1, f);
+            return;
+        }
+        let r = root("cut-promotion");
+        let mut s = Store::load(&r).unwrap();
+        let (id, source, _) = written(&mut s);
+        assert_eq!(id, 1);
+        let words = "The lamp went out. ".repeat(10_000);
+        fs::write(&source, &words).unwrap();
+        drop(s);
+        let run = std::process::Command::new("sh")
+            .args(["-c", "ulimit -c 0; ulimit -f 64; exec \"$0\" \"$1\""])
+            .arg(std::env::current_exe().unwrap())
+            .arg("a_promotion_cut_short_can_be_done_again")
+            .env("CUT_PROMOTION", &r)
+            .output()
+            .unwrap();
+        assert!(!run.status.success());
+        let mut s = Store::load(&r).unwrap();
+        let phase = |s: &Store| s.state.note(id).unwrap().promotion.as_ref().unwrap().phase;
+        assert_eq!(phase(&s), Phase::Prepared);
+        let target = s.promote(id, Fingerprint::read(&source).unwrap()).unwrap();
+        assert!(fs::read_to_string(target).unwrap().ends_with(&words));
+        assert_eq!(phase(&s), Phase::Ready);
+        fs::remove_dir_all(r).unwrap();
+    }
     #[test]
     fn prepared_exact_target_completion_write_failure_recovers_without_recopying() {
         let r = root("completion-io");
