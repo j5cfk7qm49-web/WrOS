@@ -121,4 +121,5 @@ palette or Tools to queue the current scene and following included
 scenes in the chapter or across the manuscript. During read-aloud, press
 `Space` to pause or resume, `Left`/`Right` to step by sentence, `m` to mark the
 highlighted sentence in **Revision notes**, `n` for the next queued scene, or
-`p` for the previous scene.
+`p` for the previous scene. An initial at the start of a name, such as J. Smith,
+is read with the name.
