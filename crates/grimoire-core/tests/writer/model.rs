@@ -781,13 +781,18 @@ impl Edit {
         let alone = k == old.letters.len();
         old.goes_on |= std::mem::take(&mut self.broke) && !whole;
         // The desk receives plain text from either clipboard. A dash starts
-        // an item only when the pasted line stands on its own.
+        // an item only when the pasted line stands on its own, and an empty
+        // line in the middle of a paragraph doesn't.
+        let middle = end == 0 && old.goes_on && y > 0 && self.text[y - 1].goes_on;
         let mut lines = lines.to_vec();
         for (i, (line, _)) in lines.iter_mut().enumerate() {
-            if (i != 0 || k == 0 && old.block == Block::Text && old.side == Side::Left)
+            if !middle
+                && (i != 0 || k == 0 && old.block == Block::Text && old.side == Side::Left)
                 && (i != end || alone)
                 && line.block == Block::Text
                 && line.words().starts_with("- ")
+                // In italics or bold it's a dash.
+                && line.letters[0].look.is_none_or(|look| look == [false; 2])
             {
                 line.block = Block::Bullet;
                 line.letters.drain(..2);
