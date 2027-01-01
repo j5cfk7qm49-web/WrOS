@@ -50,6 +50,13 @@ alongside the lock. Offline attempts do not prevent leaving. A phone edit or a l
 laptop can miss the last couple of minutes of writing. Forced process termination
 can interrupt the final sync.
 
+- **What syncs.** Every ordinary file in the project, except hidden ones (`.grimoire/`
+  with the book file is one), parked copies (`Scene (from Drive, 2026-12-31 10-00).md`, always
+  with a date, so `Letter (from Dad).md` does sync), and the plain Typst copies WrOS makes in
+  the top-level `typst/`. The file `typst/wros.typ`, here, on Drive or in the saved
+  sync record, marks that folder as WrOS's. So does `book_file: true` in the project's
+  Drive marker. Either one leaves the folder alone on both sides. Without either,
+  the writer's own folder syncs. A `typst` folder deeper in the project still syncs.
 - **Base versions.** A private ledger (`$XDG_DATA_HOME/grimoire/wros/sync/<project>/`)
   records the version both sides last agreed on, by MD5. A file changed on one side is
   copied to the other; the first sync of a project never deletes.
@@ -57,11 +64,15 @@ can interrupt the final sync.
   in Drive's version history (Manage versions on drive.google.com). WrOS normally
   stops making dated copies in `WrOS-History/<project>/<date>/`. If it cannot record
   the timeline before sync, it still makes a dated copy before replacing or deleting
-  a local file. Drive's trash handles remote deletions.
+  a local file. Drive's trash handles remote deletions. Before replacing or deleting a local
+  export or a file in a synced top-level `typst/` folder, sync makes a dated copy
+  even when the timeline is available.
 - **Conflicts.** A file changed on both sides keeps the WrOS version in place and
   parks Drive's as `<name> (from Drive, <date> <time>).md` beside it; that file pauses
-  until merged. Edits to different paragraphs merge by themselves; where both sides
-  changed the same paragraph the writer picks theirs, Drive's or both, clash by clash.
+  until settled. With a shared version to compare, edits to different paragraphs
+  merge by themselves once the open project is saved and up to date. If the edits
+  clash, the writer picks their words, Drive's or both, clash by clash. If there
+  is no shared version, the copy stays for review.
 - **Delete guard.** A sync that would delete more than 5 files, or empty either side,
   stops and asks (**Sync and delete N files**).
 - **Safe writes.** A local file is replaced only if it still matches what the sync read;
@@ -69,7 +80,9 @@ can interrupt the final sync.
 
 The project's identity is `.grimoire/sync.json` plus a `.wros-sync.json` marker in the Drive
 folder, so a second computer can join the same folder later. Encrypted backups are
-unchanged and remain the recovery path.
+unchanged and remain the recovery path. In the marker, `"book_file": true` says that
+the project has a book file, so an import makes a new one. Without it, the import opens as
+a project from RC36 or earlier.
 
 ## Project timeline
 
@@ -77,6 +90,14 @@ On WrOS, every project keeps a Git timeline of small saves, marked writing sessi
 and changes brought in from Drive. The local repository lives in
 `~/.local/share/grimoire/sessions/<project-id>.git`. Scene history (`H` in the outline)
 lists the scene's timeline versions and saved copies.
+
+The timeline leaves out `.grimoire/book/`, exports, recovery copies and other local state.
+When `.grimoire/book/` is present it also leaves out the top-level `typst/` folder.
+In older projects without that directory it records the writer's own `typst/` folder. Restoring
+a version writes only that scene, and rebuilding from bundles writes nothing into the
+project but its ID, so neither touches the book file. A timeline that recorded these files before drops
+them with the next change, and doesn't count them as words the writer deleted. Its
+older entries still have them.
 
 When sync is enabled, WrOS uploads append-only Git bundles to
 `WrOS-History/<project>/timeline/<machine>/` at the end of a session, hourly during
