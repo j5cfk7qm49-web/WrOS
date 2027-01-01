@@ -60,7 +60,7 @@ static const struct call { long nr; const char *name, *args; int room; } CALLS[]
 };
 
 /* gone: the inode that loses its last name, if the call it is in works. */
-struct thread { pid_t tid; int inside, fail, end, flushes; ino_t gone; };
+struct thread { pid_t tid; int inside, fail, end, flushes; ino_t gone; int logged; };
 static struct thread threads[4096];
 static int many;
 static pid_t pid;
@@ -70,7 +70,7 @@ static struct thread *of(pid_t tid) {
     for (int i = 0; i < many; i++)
         if (threads[i].tid == tid) return &threads[i];
     if (many == 4096) exit(3);
-    threads[many] = (struct thread){tid, 0, 0, 0, -1, 0};
+    threads[many] = (struct thread){tid, 0, 0, 0, -1, 0, 0};
     return &threads[many++];
 }
 
@@ -232,6 +232,12 @@ int main(int argc, char **argv) {
             t->flushes = -1;
             if (t->gone && !t->fail && r.rax == 0) forget(t->gone);
             t->gone = 0;
+            /* Linux said no by itself, so nothing came of the call. */
+            if (t->logged && !t->fail && (long)r.rax < 0) {
+                fprintf(log, "%d\tno\t0\t\t\t\n", tid);
+                written(log);
+            }
+            t->logged = 0;
             if (t->fail) {
                 r.rax = -t->fail;
                 ptrace(PTRACE_SETREGS, tid, 0, &r);
@@ -306,6 +312,7 @@ int main(int argc, char **argv) {
             }
             fprintf(log, "%d\t%s\t%d\t%s\t%s\t%s\n", tid, name, room, did, paths[0], paths[1]);
             written(log);
+            t->logged = 1;
             if (end) {
                 kill(pid, SIGKILL);
                 break;

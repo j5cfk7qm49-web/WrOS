@@ -203,11 +203,25 @@ class Slot:
         raise RuntimeError(f"{a} doesn't stand still")
 
 
+def lines(log):
+    """What the watcher wrote down. A call that Linux refused by itself was denied too."""
+    out, last = [], {}
+    for line in log.read_text("utf-8", "replace").splitlines() if log.exists() else []:
+        tid, call, room, did, *paths = line.split("\t")
+        if call == "no":
+            if tid in last:
+                out[last[tid]][2] = "denied"
+            continue
+        if call != "mark":
+            last[tid] = len(out)
+        out.append([call, room, did, paths])
+    return out
+
+
 def calls(log, base):
     """Each call of the work, and what WrOS said and when."""
     out, said = [], []
-    for line in log.read_text("utf-8", "replace").splitlines() if log.exists() else []:
-        tid, call, room, did, *paths = line.split("\t")
+    for call, room, did, paths in lines(log):
         if call == "mark":
             said.append((len(out), paths[0]))
             continue
@@ -231,8 +245,7 @@ def unflushed(log):
     def moved(p, a, b):
         return b + p[len(a):] if p == a or p.startswith(a + "/") else p
 
-    for line in log.read_text("utf-8", "replace").splitlines():
-        _, call, _, did, a, b = line.split("\t")
+    for call, _, did, (a, b) in lines(log):
         if call == "mark":
             spoken.append((len(before), a, sorted(dirty), sorted(p for some in names.values() for p in some)))
             continue
@@ -393,7 +406,8 @@ def exports(base):
     return out
 
 
-def judge(look, before, after, said, work, again=False):
+def judge(look, before, after, said, work, again=None):
+    """`again`: what was there when the same work was done once more."""
     out = troubles(look)
     if "failed" in look:
         return out
@@ -427,7 +441,7 @@ def judge(look, before, after, said, work, again=False):
     for w, there in now.items():
         # Doing it again types some words again, and a note that is brought back
         # twice is there twice.
-        again_too = again and (w in TYPED or work == "brain-recover")
+        again_too = bool(again) and (w in TYPED or work == "brain-recover")
 
         # In one project: a second copy of all of it is named below.
         def most(state):
@@ -447,6 +461,17 @@ def judge(look, before, after, said, work, again=False):
         if odd:
             out.append(f"elsewhere: {w} in {odd}")
     known = set(before["folders"]) | set(after["folders"])
+    # What came the first time comes again beside it, whole.
+    second = {f"{name} 2": name for name in set(after["folders"]) - set(before["folders"])
+              if again and name in again["folders"]}
+    known |= set(second)
+    for name, like in second.items():
+        if name in look["folders"]:
+            says = [collections.Counter(w for w, there in state.items()
+                                        for (p, *_), n in there.items() if p == at for _ in range(n))
+                    for state, at in ((now, name), (will, like))]
+            if says[0] != says[1]:
+                out.append(f"{name} isn't what {like} is: {sorted((says[0] - says[1]) + (says[1] - says[0]))}")
     for name in look["folders"]:
         # A hidden folder is work that isn't done, and the next try clears it.
         if name not in known and not Path(name).name.startswith("."):
@@ -456,7 +481,14 @@ def judge(look, before, after, said, work, again=False):
             out.append(f"gone from its place: {name}")
     for name, text in look["exports"].items():
         whole = [e["exports"].get(name) for e in (before, after)]
-        if text.startswith("can't be read") or (not again and text not in whole and ".tmp" not in name):
+        fine = text in whole or ".tmp" in name
+        if again and ".tmp" not in name:
+            # The work types some words once more, and they're the same words.
+            # One that was kept under another name says what one of them says.
+            some = whole[1:] if whole[1] is not None else [
+                t for e in (before, after) for t in e["exports"].values()]
+            fine = set(text.split()) in [set(t.split()) for t in some]
+        if text.startswith("can't be read") or not fine:
             out.append(f"the export {name} isn't the old one and not the new one: {text[:200]!r}")
     for name in before["exports"]:
         if name not in look["exports"]:
@@ -469,7 +501,7 @@ def judge(look, before, after, said, work, again=False):
         if there.get(name) not in fine:
             lacks = (whole.get(name) or collections.Counter()) - (there.get(name) or collections.Counter())
             out.append(f"{name} isn't the old copy and not the new one, and lacks {sorted(lacks)}")
-    roots = {before["open"]["root"], after["open"]["root"]}
+    roots = {before["open"]["root"], after["open"]["root"]} | {f"home/{name}" for name in second}
     if look["open"]["root"] not in roots:
         out.append(f"another project opens: {look['open']['root']}")
     return out
@@ -536,7 +568,7 @@ class Tool:
             code2, out2 = slot.work() if self.args.like else slot.run("work")
             if code2 != 0:
                 again.append("the same work fails: " + " ".join(out2.split())[-300:])
-            again += judge(slot.look(), self.before, self.after, [], self.args.work, again=True)
+            again += judge(slot.look(), self.before, self.after, [], self.args.work, again=look)
         row = {"how": how, "n": n, "at": hit[0] if hit else None, "said": [s for _, s in said],
                "exit": str(code), "verdicts": verdicts, "again": again}
         if verdicts or again:
