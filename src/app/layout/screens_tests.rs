@@ -268,3 +268,27 @@ fn a_view_on_the_other_screen_is_not_opened_twice() {
     assert_eq!(layout(&desk).leaf_count(), 3);
     assert_eq!(layout(&desk).focus, Outline);
 }
+
+/// The same for one that waits behind another there.
+#[test]
+fn a_hidden_tab_on_the_other_screen_is_not_opened_twice() {
+    let mut desk = state();
+    desk.command(Command::ToScreen, Read);
+    desk.command(Command::OpenBelow(Outline), Read);
+    desk.command(Command::NextShow, Read);
+    assert!(layout(&desk).tabs(Read).is_some());
+    let hidden = if layout(&desk).contains(Outline) {
+        Read
+    } else {
+        Outline
+    };
+    assert!(!layout(&desk).contains(hidden) && layout(&desk).holds(hidden));
+    let front = layout(&desk).focus;
+    assert!(desk.switch(front, Write));
+    desk.command(Command::OpenBeside(Study), Write);
+    assert!(desk.switch(layout(&desk).focus, Write) || layout(&desk).focus == Write);
+    desk.command(Command::PairWith(hidden), Write);
+    assert!(layout(&desk).valid(), "{:?}", layout(&desk).views());
+    assert!(layout(&desk).contains(Study), "its place was taken");
+    assert_eq!(layout(&desk).focus, hidden);
+}

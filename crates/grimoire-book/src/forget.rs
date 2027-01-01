@@ -756,6 +756,20 @@ mod tests {
         }
     }
 
+    /// Where variants were before RC36. WrOS reads no newer ones beside it.
+    #[test]
+    fn variants_from_an_older_wros_go_with_the_others() {
+        for stay in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let mut store = Store::create(&root).unwrap();
+            let old = ".grimoire/variants.json";
+            put(&root, old, RARE);
+            store.forget(stay).unwrap();
+            assert_eq!(root.join(old).exists(), stay);
+        }
+    }
+
     #[test]
     fn what_the_writer_put_away_can_stay() {
         let dir = tempfile::tempdir().unwrap();

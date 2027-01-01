@@ -1048,10 +1048,15 @@ fn a_replaced_project_is_there_whenever_the_power_goes() {
     };
     assert!(l.work(Some(("rename .wros-import-", 2))));
     let look = l.look();
-    let there: Vec<_> = look["folders"].as_object().unwrap().keys().collect();
+    let scenes = look["folders"]["Documents/The Lamp"]["scenes"].as_array();
+    let scenes = scenes.unwrap_or_else(|| panic!("no project there: {look:#}"));
+    let says = |words: &str| {
+        let mut texts = scenes.iter().filter_map(|s| s["text"].as_str());
+        texts.any(|t| t.contains(words))
+    };
     assert!(
-        there.iter().any(|name| *name == "Documents/The Lamp"),
-        "{there:?}"
+        says("lamp201 went out202.") && says("tide301 came in302."),
+        "{scenes:#?}"
     );
 }
 
@@ -1068,7 +1073,12 @@ fn a_save_that_stops_on_a_usb_stick_leaves_the_scene_in_its_chapter() {
     let scenes = l.look()["folders"]["Documents/The Lamp"]["scenes"].clone();
     let scenes = scenes.as_array().unwrap().iter();
     let lamps: Vec<_> = scenes.filter(|s| s["title"] == "Lamp").collect();
-    assert!(lamps.iter().any(|s| s["trash"] == false), "{lamps:#?}");
+    let whole = lamps.iter().any(|s| {
+        let text = s["text"].as_str().unwrap_or_default();
+        let all = ["lamp201 went out202.", "*nobody203* saw204 it."];
+        s["trash"] == false && all.iter().all(|words| text.contains(words))
+    });
+    assert!(whole, "{lamps:#?}");
 }
 
 /// An export over an older one, on the same kind of stick.

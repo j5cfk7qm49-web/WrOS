@@ -2761,6 +2761,112 @@ mod tests {
         assert!(desk.between_bars);
     }
 
+    /// One view over the whole screen, and a second screen with nothing on it.
+    #[test]
+    fn the_other_screens_bars_work_while_one_view_is_in_focus() {
+        const SETUP: &str = "a:960x640+b:960x640";
+        let (_dir, mut app) = r5_solo_app();
+        app.pair.use_project(&app.project.root, SETUP.into());
+        app.desk_view = DeskView::Write;
+        app.focus_mode = true;
+        let (bars, top, [mut primary, _], _wire) = crate::display::bars::two_screens();
+        let whole = sway::Rect {
+            x: 0,
+            y: 0,
+            width: 960,
+            height: 640,
+        };
+        let (send, result) = mpsc::sync_channel(1);
+        send.send(Ok(Some(Tiles {
+            slots: vec![whole],
+            focus: 0,
+            total: whole,
+            outputs: vec![("a".into(), 960, 640), ("b".into(), 960, 640)],
+            on: "a".into(),
+        })))
+        .unwrap();
+        let mut desk = Desk {
+            bars,
+            asked_full: Some(true),
+            flight: Some(Flight {
+                layout: None,
+                mode: Mode::Solo,
+                preview: false,
+                project: app.project.root.clone(),
+                setup: app.pair.setup_key.clone(),
+                solo_rollback: None,
+                result,
+            }),
+            ..Desk::default()
+        };
+        desk.tick_state(&mut app);
+        let mut bar = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 1)).unwrap();
+        bar.draw(|f| crate::ui::draw_top_bar(f, &app)).unwrap();
+        let title = app.bar_hits.borrow()[0].0;
+        desk.draw(&mut primary, &mut app);
+        let click = WindowEvent::PointerButton {
+            window: top,
+            cell: CellPos {
+                column: title.x,
+                row: title.y,
+            },
+            button: PointerButton::Left,
+            pressed: true,
+        };
+        desk.input(&mut primary, &mut app, InputEvent::Wayland(click));
+        assert!(app.overlay.is_menu(), "the click did nothing");
+    }
+
+    /// In Focus, the view on the other screen stands between that screen's bars.
+    /// The pointer has to meet it as it was drawn.
+    #[test]
+    fn the_pointer_meets_the_view_on_the_other_screen_as_it_was_drawn() {
+        let (_dir, mut app) = paired_app();
+        app.pair.setup_key = TWO_SCREENS.into();
+        app.pair.on = "eDP-1".into();
+        app.pair.command(layout::Command::ToScreen, DeskView::Read);
+        let layout = app.pair.saved.clone().unwrap();
+        assert!(layout.on_two_screens());
+        assert_eq!(layout.views(), [DeskView::Read, DeskView::Write]);
+        app.pair.mode = Mode::Focus;
+        app.desk_view = DeskView::Read;
+        let (bars, _, [mut primary, companion], _wire) = crate::display::bars::two_screens();
+        let mut desk = Desk {
+            bars,
+            between_bars: true,
+            full: Some(0),
+            confirmed: Some(layout),
+            companions: vec![companion],
+            ..Desk::default()
+        };
+        desk.draw(&mut primary, &mut app);
+        let write = wayland(&desk.companions[0]).unwrap().id;
+        let height = app.edit_height;
+        let scroll = WindowEvent::PointerScroll {
+            window: write,
+            cell: CellPos { column: 9, row: 9 },
+            vertical: 1,
+            horizontal: 0,
+        };
+        desk.input(&mut primary, &mut app, InputEvent::Wayland(scroll));
+        assert_eq!(app.edit_height, height);
+        // Its first line is its own. The menus are on the bar above it.
+        let title = app.bar_hits.borrow()[0].0;
+        let click = WindowEvent::PointerButton {
+            window: write,
+            cell: CellPos {
+                column: title.x,
+                row: title.y,
+            },
+            button: PointerButton::Left,
+            pressed: true,
+        };
+        let click = desk.input(&mut primary, &mut app, InputEvent::Wayland(click));
+        assert!(matches!(click, Some(Event::Mouse(_))));
+        app.on_click(title.x, title.y);
+        assert!(!app.overlay.is_menu());
+    }
+
     #[test]
     fn a_click_on_the_other_screen_keeps_an_arrangement_that_can_be_loaded() {
         let (_dir, mut app) = paired_app();

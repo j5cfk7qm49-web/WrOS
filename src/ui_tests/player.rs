@@ -1696,6 +1696,9 @@ impl Player<'_> {
     /// The app is closed: every word of every scene is in the project file.
     fn in_the_book(&mut self) -> Done {
         let Some(book) = self.desk.app.book_file.take() else {
+            if self.with_book {
+                return fault("nobody keeps the project file", "");
+            }
             return Ok(());
         };
         if !book.finish(crate::book_file::WAIT) {

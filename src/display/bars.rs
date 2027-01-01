@@ -481,7 +481,7 @@ fn over_input(app: &mut App, event: &WindowEvent, (x, y): (u16, u16)) -> Option<
 }
 
 #[cfg(test)]
-pub(crate) use tests::exercise_popup;
+pub(crate) use tests::{exercise_popup, two_screens};
 
 #[cfg(test)]
 #[path = "bars_tests.rs"]

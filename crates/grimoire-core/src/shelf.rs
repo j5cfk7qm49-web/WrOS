@@ -970,6 +970,28 @@ mod tests {
         assert!(root.join(sync).exists());
     }
 
+    /// An old project stays where it was when it moves to the new format, with
+    /// a note that says so. A copy of it hasn't moved anywhere.
+    #[test]
+    fn a_copy_of_a_project_that_moved_is_an_ordinary_project() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("Documents");
+        let root = book(&home, "Ash");
+        let note = ".grimoire/moved-to-new-format.json";
+        fs::write(root.join(note), "{}").unwrap();
+        let copy = save_copy(&root, "Ash", &copies_dir(&home), day()).unwrap();
+        let opened = open_copy(&copy, &home).unwrap();
+        assert!(is_book(&opened));
+        assert!(!opened.join(note).exists());
+        let brought = home.join("Brought");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        crate::book_copy::copy_book_without_sync_identity(&root, &brought, &stop, &mut |_| {})
+            .unwrap();
+        assert!(is_book(&brought));
+        assert!(!brought.join(note).exists());
+        assert!(root.join(note).exists());
+    }
+
     #[test]
     fn two_copies_same_day_are_two_files() {
         let d = tempfile::tempdir().unwrap();

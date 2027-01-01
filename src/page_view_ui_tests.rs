@@ -947,3 +947,33 @@ fn r3_app_draw_retry() {
             .any(|ask| matches!(ask, Ask::LayOut { .. }))
     );
 }
+
+#[test]
+fn a_first_page_that_cant_be_laid_out_says_so() {
+    if !shelf_home("page_view_ui_tests::a_first_page_that_cant_be_laid_out_says_so") {
+        return;
+    }
+    use crate::page_worker::{Ask, Press, Told};
+    let mut l = Leaf::open("page-first-fails", 150, 40);
+    let (asks, asked) = std::sync::mpsc::channel();
+    let (tell, told) = std::sync::mpsc::channel();
+    l.d.app.page_view.press_is(Press::with(asks, told));
+    l.d.app.run_action(palette::Action::PageBeside);
+    l.draw();
+    assert!(l.d.shows("Laying the page out"), "{}", l.d.screen());
+    let turn = asked.try_iter().find_map(|ask| match ask {
+        Ask::LayOut { turn, .. } => Some(turn),
+        _ => None,
+    });
+    let bad = Told::Unreadable(turn.unwrap(), "Bad page input".into());
+    tell.send(bad).unwrap();
+    l.draw();
+    // It stays after the message has gone.
+    l.d.app.msg.clear();
+    l.draw();
+    assert!(!l.d.shows("Laying the page out"), "{}", l.d.screen());
+    assert!(l.d.shows("can't be laid out"), "{}", l.d.screen());
+    l.d.key(KeyCode::Char('x'));
+    l.draw();
+    assert!(l.d.shows("Laying the page out"), "{}", l.d.screen());
+}

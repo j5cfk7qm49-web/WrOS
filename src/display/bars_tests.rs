@@ -140,6 +140,41 @@ pub(crate) fn exercise_popup(app: &mut App, case: u8) {
     }
 }
 
+/// The bars of two screens, as if all of them were on, with the keyboard on
+/// the first. Also the window of the second one's top bar, and two big ones.
+pub(crate) fn two_screens() -> (Bars, WindowId, [Terminal; 2], impl Sized) {
+    let (p, wire) = Presenter::layer_presenter(&[10, 11], true).unwrap();
+    let outputs = p.outputs();
+    let presenter = Rc::new(RefCell::new(p));
+    for (output, name) in outputs.iter().zip(["a", "b"]) {
+        presenter.borrow_mut().name_output_for_test(output.id, name);
+    }
+    let mut bars = Bars::default();
+    bars.sync(&presenter, "a:960x640+b:960x640", "a", false);
+    for bar in bars.screens.iter().flat_map(|s| [&s.top, &s.bottom]) {
+        let id = state(bar).unwrap().id;
+        let mut presenter = presenter.borrow_mut();
+        presenter.window_mut(id).unwrap().presented_frames = 1;
+    }
+    assert!(bars.ready());
+    let views = [0, 1].map(|n| {
+        let id = (presenter.borrow_mut())
+            .open_bar(outputs[n].id, BarEdge::Top, 640)
+            .unwrap();
+        let size = wros_wayland::PixelSize {
+            width: 960,
+            height: 640,
+        };
+        let mut shown = presenter.borrow_mut();
+        shown.window_mut(id).unwrap().resize(size);
+        drop(shown);
+        terminal(&presenter, id).unwrap()
+    });
+    let other = bars.screens.iter().find(|s| s.output == outputs[1].id);
+    let top = state(&other.unwrap().top).unwrap().id;
+    (bars, top, views, wire)
+}
+
 #[test]
 fn r3_box_short_screen() {
     assert!(places("a:960x640+b:960x48").is_empty());

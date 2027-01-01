@@ -166,3 +166,28 @@ fn details_that_could_not_be_read_come_by_themselves() {
     d.draw();
     assert!(said(d, "BACKLINKS  1"), "{}", d.rows().join("\n"));
 }
+
+/// A note that couldn't be saved closes the notes' store until something wants
+/// it again. Another row can be clicked meanwhile.
+#[test]
+fn another_notes_links_never_stand_under_this_ones_title() {
+    let mut o = outlined("gone", 150, 45, &["Alpha", "Beta", "Gamma"]);
+    let d = &mut o.d;
+    let (alpha, beta) = (note(d, "Alpha"), note(d, "Beta"));
+    let store = d.app.outline_store_for_test().unwrap();
+    store.add_link(alpha, beta).unwrap();
+    select(d, "Alpha");
+    d.key(KeyCode::Char('i'));
+    assert!(said(d, "LINKS  1"), "{}", d.rows().join("\n"));
+    d.app.outline_store_is_gone_for_test();
+    d.draw();
+    assert!(said(d, "LINKS  1"), "they are still Alpha's");
+    let rows = d.rows();
+    let y = rows.iter().position(|r| r.contains("• Gamma")).unwrap();
+    let at = rows[y].find("Gamma").unwrap();
+    let x = rows[y][..at].chars().count();
+    d.click(x as u16, y as u16);
+    d.draw();
+    assert!(said(d, "Gamma"), "{}", d.rows().join("\n"));
+    assert!(!said(d, "LINKS  1"), "{}", d.rows().join("\n"));
+}

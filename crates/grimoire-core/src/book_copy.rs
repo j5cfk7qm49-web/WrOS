@@ -425,6 +425,12 @@ pub fn merge_into(
         check_cancel(cancel, to)?;
         rename_new(&staging.0.join(i.to_string()), to)?;
         added.paths.push((to.clone(), false));
+        #[cfg(test)]
+        tests::ADDED.with(|change| {
+            if let Some(change) = change.take() {
+                change(to);
+            }
+        });
     }
     check_cancel(cancel, local)?;
     added.committed = true;
@@ -771,6 +777,13 @@ mod tests {
     thread_local! {
         /// Something else writes between the copying and the last look.
         pub(super) static BEFORE_CHECK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    type Added = Box<dyn FnOnce(&Path)>;
+    thread_local! {
+        /// Something else writes in a scene that was just added.
+        pub(super) static ADDED: std::cell::Cell<Option<Added>> =
             const { std::cell::Cell::new(None) };
     }
 
@@ -1227,6 +1240,37 @@ mod tests {
         }
         assert!(merge().unwrap().conflicts.is_empty());
         no_staging(&f.0);
+    }
+
+    #[test]
+    fn a_stopped_merge_leaves_words_that_were_written_meanwhile() {
+        for written in [false, true] {
+            let f = Fixture::new("merge-stopped");
+            let source = f.book("Source");
+            let local = f.book("Book");
+            put(&source, "manuscript/01-Tide.md", "At sea.");
+            put(&source, "manuscript/02-Wren.md", "Wren woke.");
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let now = stop.clone();
+            ADDED.with(|change| {
+                change.set(Some(Box::new(move |scene| {
+                    if written {
+                        fs::write(scene, "At sea, and then home.").unwrap();
+                    }
+                    now.store(true, Ordering::Relaxed);
+                })));
+            });
+            assert!(merge_into(&source, &local, "Laptop", when(), &stop).is_err());
+            let there = tree(&local.join("manuscript"));
+            let there: Vec<_> = there.into_values().collect();
+            let kept: &[&[u8]] = if written {
+                &[b"At sea, and then home."]
+            } else {
+                &[]
+            };
+            assert_eq!(there, kept, "written in: {written}");
+            no_staging(&f.0);
+        }
     }
 
     #[test]

@@ -203,6 +203,52 @@ fn a_scene_is_whole_when_the_project_is_somewhere_else_by_then() {
     }
 }
 
+/// On a drive that can't check and rename in one step and gives a file one
+/// name only, a scene steps aside before it gets its new name. The power goes
+/// in between, before anything of the new name is on the disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scene_keeps_its_chapter_when_the_power_goes_during_a_rename() {
+    thread_local! {
+        static LEFT: std::cell::RefCell<Option<tempfile::TempDir>> =
+            const { std::cell::RefCell::new(None) };
+    }
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    let chapter = d.path().join("manuscript/01-One");
+    let _back = atomic::drive::that_cant(atomic::drive::Cant {
+        swap: true,
+        claim: true,
+        link: true,
+        ..Default::default()
+    });
+    atomic::drive::when_claimed(|to| {
+        let left = book(&[("manuscript/01-One/02-Wren.md", "Wren woke.\n")]);
+        for entry in fs::read_dir(to.parent().unwrap()).unwrap().flatten() {
+            let name = entry.file_name().into_string().unwrap();
+            if entry.path() != to && !name.starts_with(".wros-pouring-") {
+                let copy = left.path().join("manuscript/01-One").join(name);
+                fs::copy(entry.path(), copy).unwrap();
+            }
+        }
+        LEFT.set(Some(left));
+    });
+    atomic::publish_new(&chapter.join("01-Tide.md"), &chapter.join("01-Ebb.md")).unwrap();
+    let names: Vec<_> = fs::read_dir(&chapter).unwrap().flatten().collect();
+    assert_eq!(names.len(), 1, "nothing is left behind: {names:?}");
+    let left = LEFT.take().unwrap();
+    open(left.path());
+    assert_eq!(
+        outline(left.path()),
+        [
+            (
+                "manuscript/01-One/01-Tide.md".into(),
+                "The tide went out.\n".into()
+            ),
+            ("manuscript/01-One/02-Wren.md".into(), "Wren woke.\n".into()),
+        ]
+    );
+}
+
 /// `Letter (from Dad).md` is the writer's own already. So is this.
 #[test]
 fn a_scene_named_for_a_letter_from_ada_in_june_is_the_writers_own() {
