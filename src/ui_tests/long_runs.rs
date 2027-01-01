@@ -28,6 +28,28 @@ fn a_scene_comes_back_to_its_chapter_when_that_came_back_first() {
     assert_eq!(outline(&d), ["Rain", "Lamp", "Ferry"]);
 }
 
+/// The manuscript has only scenes, and no chapter yet. They press `c` for the
+/// first one. Its folder is made beside the manuscript and not in it, so the
+/// outline never shows it, and "n adds a scene to it" isn't so.
+#[test]
+fn the_first_chapter_beside_loose_scenes_is_in_the_manuscript() {
+    let root = book("first-chapter", true);
+    let manuscript = root.join("manuscript");
+    fs::remove_dir_all(&manuscript).unwrap();
+    fs::create_dir_all(&manuscript).unwrap();
+    let words = "---\ntitle: \"Lamp\"\n---\n\nIt burned.\n";
+    fs::write(manuscript.join("01-Lamp.md"), words).unwrap();
+    let mut d = Desk::open(root.clone(), 100, 40);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Char('c'));
+    d.typed("Rain");
+    d.key(KeyCode::Enter);
+    open_all(&mut d);
+    let mut there = outline(&d);
+    there.sort();
+    assert_eq!(there, ["Lamp", "Rain"], "{}", d.app.msg);
+}
+
 /// The power goes while a project moves to the projects folder, and the disk
 /// has another number after the restart, as a USB disk or a second disk can.
 /// The note about the move counts only with the old number, so the next start
