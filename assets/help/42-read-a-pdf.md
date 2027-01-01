@@ -55,7 +55,8 @@ even offline. WrOS checks near the end of the PDF too. It leaves out details it 
 the new filename before saving. See *On disk* and *Read an EPUB*.
 
 WrOS skips details it finds in PDF comments. If it can't tell which details belong to the latest
-version of the PDF, or the latest details can't be read, it leaves those details out.
+version of the PDF, or the latest details can't be read, it leaves those details out. A PDF over 4 MB with a damaged list of contents
+is only looked through at its beginning and its end, so WrOS can offer details from an older version or a comment. Check them before you save.
 
 ## Choose a view
 

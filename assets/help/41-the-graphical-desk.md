@@ -8,8 +8,8 @@ Outline on the right).
 Open **View › Open a view** (or **Find anything**) and choose **Open Write
 beside**, **Open read beside**, **Open Outline beside**, **Open Study beside**,
 or the matching **Open … below** action. The current view keeps keyboard focus.
-Each view can appear once; asking to open a view that is already open goes to
-it instead. **View › Arrange views** holds **Focus next view**, **Swap with next
+Each view can appear once, so one that's already open isn't in that list or in
+**Find anything**. Go to it with its tile on the bar or its shortcut. **View › Arrange views** holds **Focus next view**, **Swap with next
 view**, **Equalise views**, **Split left-right**, **Split top-bottom**, **Set
 split to 50:50** / **60:40** / **70:30** (when the focused split can take a
 preset), and **Close this view** (the last remaining view cannot be closed). The

@@ -49,7 +49,7 @@ exception); no Reserved Font Name is declared.
 See `UNIFONT-SOURCE.md` and `UNIFONT-OFL-1.1.txt` in the installed notices or in the source tree under `assets/fonts/`.
 
 PDFs are laid out with the Typst program that WrOS installs, or with LibreOffice on other systems that
-don't have it. The page beside a scene is laid out with Typst 0.15.1. Its helper, `wros-page`, carries the
+don't have it. PDFs of MLA papers always need Typst. The page beside a scene is laid out with Typst 0.15.1. Its helper, `wros-page`, carries the
 fonts of the `typst-assets` package unchanged: Libertinus Serif (OFL 1.1), New Computer Modern (GUST Font
 License; its 10-point Regular is GPL 3 or later with the font and distribution exceptions), DejaVu Sans Mono
 (Bitstream Vera) and the Foxit fonts of PDFium (BSD 3-Clause). Each file's hash and license is under

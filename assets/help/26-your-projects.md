@@ -23,7 +23,7 @@ From a terminal, `grimoire where [folder]` shows the project folder, file count 
 
 Behind the folder, WrOS keeps one book file. It takes in what you save every few seconds, and also the scenes you add, move or delete and what a Google Drive sync brings down. It knows each chapter and paragraph, so it can tell a line that moved from a line that's new. You never need to open it. If it's damaged, WrOS goes back to the one before it, or makes a new one from your folder, and tells you. It keeps the damaged one. If WrOS can't read the file or its saved history, it leaves them in place and reports the problem.
 
-If a newer WrOS saved the book file, an older one leaves it alone and asks you to update. Until then you can go on writing: your words are saved in the project's folder, and the book file takes them in after the update.
+If a newer WrOS saved the book file, an older one leaves it alone and asks you to update. Until then you can go on writing: your words are saved in the project's folder, and the book file takes them in after the update. That goes for RC37 and later. RC36 doesn't know the book file, so it says nothing and works with the folder.
 
 `typst/` in the project's folder has a plain copy of each chapter and note, in Typst. Typst is a way of writing pages as plain text, a bit like Markdown. Any editor can read the copies, and the free Typst program can make a PDF from them. WrOS writes them again when your words change. They stay on this laptop: Google Drive sync takes your scenes and notes, and leaves the copies out.
 

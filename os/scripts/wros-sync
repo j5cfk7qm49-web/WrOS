@@ -720,9 +720,12 @@ class Service:
                 raise Offline('The old versions on Google Drive could not be cleared yet.')
         # Without the agreed text a later conflict shows both versions whole.
         for home in self.state.glob(f"{identity['project_id']}*"):
-            for name in ('base', 'merge-base'):
-                if (home / name).is_dir() and not home.is_symlink():
-                    shutil.rmtree(home / name)
+            if home.is_symlink():
+                continue
+            # What an upload was reading when it was cut off is the writer's words too.
+            for kept in (home / 'base', home / 'merge-base', *home.glob('.upload-*')):
+                if kept.is_dir() and not kept.is_symlink():
+                    shutil.rmtree(kept)
         return {'cleared': True}
 
     # ----------------------------------------------------- complete copies

@@ -53,7 +53,7 @@ that this project needs one. **Run queued backups and retry interrupted jobs** m
 **Clear pending backup queue** forgets what's waiting.
 
 To put readable copies of a project on Google Drive, open the project and choose **Sync this project with Google Drive** on the
-Backups page. **Sync now** doesn't wait for the next time, and **Stop syncing this project** turns it off. The files
+Backups page. **These copies aren't encrypted.** Anyone who can open your Google account can read them. **Sync now** doesn't wait for the next time, and **Stop syncing this project** turns it off. The files
 stay where they are, here and on Drive. If a sync would delete more than five files, it waits, and **Sync and delete … files** lets it go on.
 If Drive stops answering, **Verify Google Drive connection** on the Google Drive page says whether the link still works.
 **Relink Google Drive with your phone** or **Reauthorize Google Drive** makes a new one, and
@@ -82,7 +82,8 @@ remain unavailable.
 If WrOS cannot check the whole project or identify its Drive folder, sync stops.
 If a file changes before WrOS can copy or delete it, sync can skip that file.
 Sync again to compare the versions.
-Drive gets your scenes, notes and the project's other files. The book file and the plain
+Drive gets your scenes, notes and the project's other files. Parked copies (*Scene (from WrOS, 2026-12-25).md*, say)
+stay on this laptop until you settle them. An encrypted backup has them too. The book file and the plain
 copies in `typst/` stay on this laptop, because WrOS makes them from those files. If
 those copies are on Drive already, sync leaves them as they are, and you can delete them
 there. When you import a project from Drive, WrOS makes them again.
@@ -118,8 +119,9 @@ as your files take here. The page says how much that is before you say yes.
 
 - WrOS looks for changes every ten minutes, and sends only what is new. The project you have open
   goes first, then Commonplace, then your other projects.
-- It finds the projects in your Documents folder, the last few you opened and every one it has
-  copied before. If you keep a project somewhere else, open it once and it's copied from then on.
+- It finds the projects in your Documents folder, up to three folders deep, the last few you opened
+  and every one it has copied before. If you keep a project deeper or somewhere else, open it once
+  and it's copied from then on.
 - When you quit or shut down, WrOS tries for up to three minutes to send your last changes.
   Anything left waits for the next run.
 - It waits while the battery is at 20% or less.

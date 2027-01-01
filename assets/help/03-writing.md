@@ -53,7 +53,7 @@ You can type the signs instead: `*stars*` turn into italics at the second star, 
 
 ## Pictures
 
-*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in, including any lines joined by `Shift-Enter`. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`. If WrOS finds damaged picture data in a PNG, it asks for another copy.
+*Edit › Format › Insert picture…* puts one after the paragraph the cursor is in, including any lines joined by `Shift-Enter`. Type or paste where the JPEG or PNG is, and write what goes under it if you like. The project keeps a copy in its `pictures/` folder, so yours can move. On the desk you see the picture under its words while you write, and it prints in the Word file, the PDF, the paperback and the EPUB. A picture with more than 24 million dots, like a photo from a good camera, shows only its words while you write. It still prints. The text console shows its words only. To take a picture out, delete its line. The copy stays in `pictures/`. If WrOS finds damaged picture data in a PNG, it asks for another copy.
 
 If the file goes missing, the words stay and an export tells you which picture it needs. A picture whose file was cut short, say by a copy that stopped halfway, isn't taken: copy it again first. WrOS also checks that the file has picture data.
 

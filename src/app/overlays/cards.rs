@@ -465,17 +465,18 @@ pub(super) fn draw_cork(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         height: body.height.saturating_sub(2),
         ..body
     };
+    // A book without chapters has nothing to head.
+    let named = groups.iter().any(|g| g.node.is_some());
     if cards.is_empty() {
+        // Chapters that wait for a scene stand above it.
+        let above = if named { 2 * groups.len() as u16 } else { 0 };
         let words = "No scenes here yet. Press n to add the first one: it gets a \
                      card here, and a page in the project.";
-        kit::nothing(f, body, words, t);
-        return;
+        kit::nothing(f, kit::below(body, above), words, t);
     }
 
     // Down the board: each chapter's heading, its rows of cards, some air.
     let (room, cols) = (body.width as usize, app.cork_cols(&groups));
-    // A book without chapters has nothing to head.
-    let named = groups.iter().any(|g| g.node.is_some());
     let (mut y, mut heads, mut rows) = (0, Vec::new(), Vec::new());
     for g in &groups {
         if named {

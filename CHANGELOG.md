@@ -89,7 +89,7 @@
   them. They are in the export box, in *Settings › Writing › Manuscript* and in `Ctrl-K`. RC36 reads
   what they save.
 - **A welcome page** greets you the first time WrOS starts, with a few ways to begin. A project is
-  ready behind it as before, and any key but `↑`, `↓` and `Enter` goes straight through. *Welcome
+  ready behind it as before, and any key but `↑`, `↓`, `Enter` and `F1` goes straight through. `F1` opens the help. *Welcome
   page* in `Ctrl-K` brings it back. On a USB stick it comes after the question about installing.
 - **New project** is one box: a name, the shape it starts in and what its big pieces are called,
   with the outline you'll get drawn beside them. There are four new shapes: **Poetry**, **Memoir**,

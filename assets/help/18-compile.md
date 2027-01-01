@@ -97,7 +97,7 @@ If there's still a TK in the text, you see it before anything is written: `x` ex
 
 `p` is a preflight: it looks through what you've picked before you make anything. It checks footnotes, public TK/TODO/FIXME markers, links, pictures and covers in the project, unclosed `%% notes`, continuity and revision notes. It doesn't write files, lay out pages or go online. `↑` `↓`, `Page Up`, `Page Down`, `Home` and `End` scroll, and `Esc` goes back to the box. Open it again after you change the text. It looks at up to 512 scenes and 16 MiB in all, with 2 MiB and 8,192 footnote markers a scene, and lists up to 512 things. Past any of those it says so instead of showing you half.
 
-The files go in the project's `exports/` folder, named the way agents ask: `Surname_Title_Manuscript.docx`. When it's done, use the arrow keys to read all the results. Press `o` to open that folder or click a file.
+The files go in the project's `exports/` folder, named the way agents ask: `Surname_Title_Manuscript.docx`. When it's done, use the arrow keys to read all the results. Press `o` to open that folder. Clicking a file opens the folder too.
 
 Each export makes its files new. If you or an editor wrote in the last one (comments in the Word file, say), that one stays too: it gets the day it was changed in its name, and the new one goes beside it.
 
