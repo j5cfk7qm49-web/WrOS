@@ -7,7 +7,6 @@ use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 /// A file for the copy.
 #[derive(Debug, Clone)]
@@ -170,11 +169,8 @@ pub(crate) fn copy_root(path: &Path) -> Result<PathBuf> {
 pub(crate) fn stamp_files(all: impl Iterator<Item = (PathBuf, String)>) -> String {
     let mut text = String::new();
     for (path, at) in all {
-        let time = |m: fs::Metadata| {
-            let since = m.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-            Some((m.len(), since.as_nanos()))
-        };
-        let now = fs::symlink_metadata(path).ok().and_then(time);
+        let now = fs::symlink_metadata(path).ok();
+        let now = now.map(|m| (m.len(), m.modified().ok()));
         text.push_str(&format!("{at:?} {now:?}\n"));
     }
     Mark::of_bytes(text.as_bytes()).sha256

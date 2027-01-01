@@ -431,7 +431,19 @@ pub fn working(state: &State) -> Working {
                 let (stray, scenes) = t.scenes();
                 let mut scenes: Vec<Page> = scenes.into_iter().map(|(id, w)| page(id, w)).collect();
                 if !stray.is_empty() {
-                    scenes.push(page(id, stray));
+                    // Words that stood there before can have the name by now.
+                    let mut found = page(id, stray);
+                    let stem = found.details.file.trim_end_matches(".md").to_string();
+                    let taken = |file: &str| {
+                        let file = file.to_lowercase();
+                        scenes.iter().any(|s| s.details.file.to_lowercase() == file)
+                    };
+                    let mut n = 1;
+                    while taken(&found.details.file) {
+                        n += 1;
+                        found.details.file = format!("{stem}-{n}.md");
+                    }
+                    scenes.push(found);
                 }
                 scenes.sort_by(|a, b| a.details.file.cmp(&b.details.file));
                 out.folders.push(Folder {

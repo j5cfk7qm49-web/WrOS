@@ -201,8 +201,22 @@ fn copy_book_inner(
             cancel,
         )?;
     }
+    flush_folders(&staging.0);
     check_cancel(cancel, dest)?;
-    rename_new(&staging.0, dest)
+    rename_new(&staging.0, dest)?;
+    crate::atomic::sync_parent(dest);
+    Ok(())
+}
+
+/// Get the names in every folder of `top` onto the disk. A power cut can take
+/// a file out of its folder until then, whatever became of its words.
+pub fn flush_folders(top: &Path) {
+    for entry in fs::read_dir(top).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            flush_folders(&entry.path());
+        }
+    }
+    crate::atomic::sync_parent(&top.join("any"));
 }
 
 /// Keep the old book beside the new one, moving it only after the copy is checked.

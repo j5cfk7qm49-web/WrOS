@@ -775,6 +775,15 @@ pub fn outputs(socket: &Path) -> io::Result<(Vec<Output>, String)> {
     Ok((outputs, on.unwrap_or_default().to_owned()))
 }
 
+/// What the keys of every keyboard type from now on.
+pub fn keyboard(socket: &Path, variant: &str) -> io::Result<()> {
+    let mut conn = Connection {
+        socket: connect(socket)?,
+        deadline: Instant::now() + DEADLINE,
+    };
+    conn.command(&format!("input type:keyboard xkb_variant \"{variant}\""))
+}
+
 /// The windows of one screen: what is wanted there, and its share of the window IDs.
 struct Group<'a> {
     screen: &'a str,

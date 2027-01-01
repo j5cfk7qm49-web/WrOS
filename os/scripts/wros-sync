@@ -823,7 +823,11 @@ class Service:
             folder, _, leaf = final.rpartition('/')
             listing = self.copy_rclone('lsjson', '--files-only', '--hash', folder)
             rows = [r for r in json.loads(listing.stdout) if r.get('Path') == leaf] if listing else []
-            if len(rows) != others + 1 or any(r.get('Size') == size for r in rows):
+            # Drive can say that one of the right size isn't the right one.
+            def could_be_good(row):
+                sums = {kind.lower(): value for kind, value in (row.get('Hashes') or {}).items() if value}
+                return row.get('Size') == size and sums.get('sha256', sha256) == sha256 and sums.get('md5', md5) == md5
+            if len(rows) != others + 1 or any(map(could_be_good, rows)):
                 with suppress(CopyTrouble):
                     self.copy_erase(part)
                 raise CopyTrouble('here', 'Several files on Drive have the same name. WrOS left them alone.')

@@ -89,6 +89,13 @@ fn directory(root: &Path) -> Option<String> {
     }
 }
 
+/// Is it the folder that was written down, maybe before a restart? The disk
+/// can have another number since. The folder keeps its own, and its birthday.
+fn same_directory(now: Option<&str>, kept: Option<&str>) -> bool {
+    let own = |it: &str| it.split_once(':').map(|(_, own)| own.to_string());
+    now.is_some() && now.and_then(own) == kept.and_then(own)
+}
+
 fn opened() -> MutexGuard<'static, BTreeMap<PathBuf, String>> {
     static OPENED: Mutex<BTreeMap<PathBuf, String>> = Mutex::new(BTreeMap::new());
     OPENED.lock().unwrap_or_else(PoisonError::into_inner)
@@ -340,7 +347,7 @@ pub(crate) fn publish_id(
             Some(old) => r.has_id(old),
             None => {
                 r.id.is_none()
-                    && (here.is_some() && here == r.directory
+                    && (same_directory(here.as_deref(), r.directory.as_deref())
                         || names::same_path(root, Path::new(&r.project)))
             }
         };
@@ -351,7 +358,7 @@ pub(crate) fn publish_id(
             here.is_some() && r.directory.is_some(),
             "Can't identify the folder for a recovery copy."
         );
-        if r.directory == here {
+        if same_directory(here.as_deref(), r.directory.as_deref()) {
             r.id = previous.map(String::from);
             r.next_id = Some(id.into());
             let text = toml::to_string(&r)?;
@@ -556,7 +563,8 @@ impl Record {
         if names::same_path(&real(&p.root), &real(old)) {
             // Another window can have given it a new one that this one never
             // heard of. It's still this folder, with the same scenes.
-            let same_folder = self.directory.is_some() && self.directory == directory(&p.root);
+            let here = directory(&p.root);
+            let same_folder = same_directory(here.as_deref(), self.directory.as_deref());
             if self.id.is_some() && id.is_some() {
                 return same_id || same_folder && self.looks_the_same(p);
             }

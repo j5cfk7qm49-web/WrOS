@@ -191,8 +191,12 @@ fn folder_of(p: &Project, parents: &[Option<usize>], i: usize) -> Option<usize> 
     }
 }
 
-fn parent_dir(path: &Path, or: &Path) -> PathBuf {
-    path.parent().unwrap_or(or).to_path_buf()
+/// The folder `path` is in, or `top` itself, which holds the loose ones.
+fn parent_dir(path: &Path, top: &Path) -> PathBuf {
+    path.parent()
+        .filter(|_| path != top)
+        .unwrap_or(top)
+        .to_path_buf()
 }
 
 /// The last folder directly inside `dir` that is a `level`.

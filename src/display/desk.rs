@@ -15,6 +15,7 @@ use crate::app::{App, Overlay};
 
 use super::backend::{Backend, WaylandState};
 use super::bars::Bars;
+use super::keys::Keys;
 use super::sway::{self, Arrange, Tiles};
 use super::{InputEvent, Terminal, frame_pictures};
 
@@ -52,6 +53,7 @@ pub struct Desk {
     over_one_screen: bool,
     screens_changed: bool,
     output_retry: Option<(PathBuf, u8, Instant)>,
+    keys: Keys,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -432,9 +434,10 @@ impl Desk {
     }
 
     pub fn tick(&mut self, terminal: &Terminal, app: &mut App) {
-        let Some(primary) = wayland(terminal).filter(|_| self.socket.is_some()) else {
+        let (Some(primary), Some(socket)) = (wayland(terminal), &self.socket) else {
             return;
         };
+        self.keys.follow(socket);
         self.sync_bars(primary, app);
         let Some(layout) = self.tick_state(app) else {
             return;

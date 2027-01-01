@@ -6,6 +6,8 @@ mod bars;
 #[cfg(target_os = "linux")]
 pub mod desk;
 #[cfg(target_os = "linux")]
+mod keys;
+#[cfg(target_os = "linux")]
 mod sway;
 #[cfg(target_os = "linux")]
 pub(crate) use sway::move_divider_shares;

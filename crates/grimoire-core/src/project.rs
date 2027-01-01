@@ -3009,6 +3009,22 @@ pub(crate) fn note_trash_origin(root: &Path, went: &Path, from: &Path) {
 
 /// Keep the home of a trashed item with its folder when the outline moves.
 pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Option<String> {
+    follow_origins(root, renames, None)
+}
+
+/// A folder that came back from the Trash: where it was, where it is now, and
+/// what had gone from it to the Trash before it went itself.
+struct CameBack {
+    was: PathBuf,
+    now: PathBuf,
+    names: std::collections::HashSet<String>,
+}
+
+fn follow_origins(
+    root: &Path,
+    renames: &[(PathBuf, PathBuf)],
+    back: Option<&CameBack>,
+) -> Option<String> {
     let trash = trash_dir(root);
     let folders: Vec<_> = renames
         .iter()
@@ -3018,7 +3034,10 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
                 && to.symlink_metadata().is_ok_and(|meta| meta.is_dir())
         })
         .collect();
-    if folders.is_empty() || !trash.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+    let back = back.filter(|b| !b.names.is_empty() && b.now.is_dir());
+    if (folders.is_empty() && back.is_none())
+        || !trash.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+    {
         return None;
     }
     let warning = "Couldn't update the original folders in the Trash.";
@@ -3030,6 +3049,9 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
     let mut seen = std::collections::HashSet::new();
     let mut changed = std::collections::HashMap::new();
     let mut changes = String::new();
+    // What went to the Trash later comes first here. If one of these folders is
+    // newer than one that went from its place, what went before isn't from it.
+    let mut newer = vec![false; folders.len()];
     for (name, was) in origins
         .text
         .lines()
@@ -3040,10 +3062,21 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
             continue;
         }
         let was = root.join(was);
-        if let Some(now) = folders.iter().find_map(|(from, to)| {
+        let inside = |from: &Path, to: &Path| {
             let rest = was.strip_prefix(from).ok()?;
             (!rest.as_os_str().is_empty()).then(|| to.join(rest))
-        }) && let Ok(now) = now.strip_prefix(root)
+        };
+        let now = if let Some(back) = back.filter(|b| b.names.contains(name)) {
+            inside(&back.was, &back.now)
+        } else {
+            let mut all = folders.iter().zip(&newer).filter(|(_, newer)| !**newer);
+            all.find_map(|((from, to), _)| inside(from, to))
+        };
+        for ((from, _), newer) in folders.iter().zip(&mut newer) {
+            *newer |= from.starts_with(&was) && trash.join(name).symlink_metadata().is_ok();
+        }
+        if let Some(now) = now.filter(|now| *now != was)
+            && let Ok(now) = now.strip_prefix(root)
         {
             use std::fmt::Write;
             let _ = writeln!(changes, "{name}\t{}", now.display());
@@ -3406,7 +3439,10 @@ pub fn restore_with_moves(root: &Path, trashed: &Path) -> Result<Restored> {
         lock.may_rewrite(),
         "something else is using the Trash · try again in a moment"
     );
-    let mut wanted = trashed_from_checked(root, trashed)?
+    let was = trashed_from_checked(root, trashed)?;
+    let before = was.as_deref().map(|was| gone_before(root, trashed, was));
+    let mut wanted = was
+        .clone()
         .unwrap_or_else(|| root.join("manuscript").join(original_name));
     let wanted_parent = wanted.parent().context("nowhere to put it back")?;
     check_ancestors(root, wanted_parent, "restore", !top)?;
@@ -3498,7 +3534,12 @@ pub fn restore_with_moves(root: &Path, trashed: &Path) -> Result<Restored> {
         }
     }
     drop(lock);
-    let origins = follow_trash_origins(root, &renames[1..]);
+    let back = was.zip(before).map(|(was, names)| CameBack {
+        was,
+        now: target.clone(),
+        names,
+    });
+    let origins = follow_origins(root, &renames[1..], back.as_ref());
     let note = match (note, origins) {
         (Some(a), Some(b)) => Some(format!("{a} {b}")),
         (a, b) => a.or(b),
@@ -3508,6 +3549,33 @@ pub fn restore_with_moves(root: &Path, trashed: &Path) -> Result<Restored> {
         moves: renames,
         note,
     })
+}
+
+/// The names in the Trash of what went out of the folder at `was` before it
+/// went itself, as `trashed` or inside of it. What went out of an older folder
+/// there isn't this one's.
+fn gone_before(root: &Path, trashed: &Path, was: &Path) -> std::collections::HashSet<String> {
+    let trash = trash_dir(root);
+    let went = trashed.strip_prefix(&trash).ok();
+    let went = went.and_then(|inside| inside.components().next());
+    let went = went.map(|name| name.as_os_str().to_string_lossy());
+    let Some(went) = went.filter(|_| trashed.is_dir()) else {
+        return Default::default();
+    };
+    // The last line about a name is the one that holds.
+    let mut seen = std::collections::HashSet::new();
+    let text = read_origins(&trash).text;
+    let lines = text.lines().rev().filter_map(|line| line.split_once('\t'));
+    lines
+        .filter(|(name, _)| seen.insert(name.to_string()))
+        .skip_while(|(name, _)| *name != went)
+        .skip(1)
+        .take_while(|(name, from)| {
+            !was.starts_with(root.join(from)) || trash.join(name).symlink_metadata().is_err()
+        })
+        .filter(|(_, from)| is_safe_rel_path(Path::new(from)) && root.join(from).starts_with(was))
+        .map(|(name, _)| name.to_string())
+        .collect()
 }
 
 /// `text` without `gone`, each of which goes once.
@@ -5901,6 +5969,48 @@ mod tests {
         let back = restore(root, &old).unwrap();
         assert!(back.join("02-Lamp.md").is_file());
         assert_eq!(restore(root, &ferry).unwrap().parent(), Some(&*back));
+    }
+
+    #[test]
+    fn a_scene_of_a_deleted_chapter_follows_the_part_they_were_in() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let part = root.join("manuscript/01-Coast");
+        let rain = part.join("01-Rain");
+        fs::create_dir_all(part.join("02-Hail")).unwrap();
+        fs::create_dir_all(&rain).unwrap();
+        fs::write(rain.join("01-Ferry.md"), "Ferry").unwrap();
+        fs::write(part.join("02-Hail/01-Lamp.md"), "Lamp").unwrap();
+        let ferry = trash(root, &rain.join("01-Ferry.md")).unwrap();
+        trash(root, &rain).unwrap();
+        let new = root.join("manuscript/02-Coast");
+        apply_moves(root, &[(part.clone(), new.clone())], false).unwrap();
+        let back = restore(root, &ferry).unwrap();
+        assert_eq!(back, new.join("01-Rain/01-Ferry.md"));
+        assert!(!part.exists());
+    }
+
+    /// Three chapters had the same place, one after the other. Each lost a
+    /// scene before it went.
+    #[test]
+    fn scenes_find_the_right_one_of_three_chapters_with_one_name() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let rain = root.join("manuscript/01-Rain");
+        let gone = ["Ferry", "Coal", "Salt"].map(|name| {
+            fs::create_dir_all(&rain).unwrap();
+            fs::write(rain.join("01-Cut.md"), format!("{name} was cut")).unwrap();
+            fs::write(rain.join("02-Kept.md"), format!("{name} was kept")).unwrap();
+            let scene = trash(root, &rain.join("01-Cut.md")).unwrap();
+            (name, scene, trash(root, &rain).unwrap())
+        });
+        for (name, scene, chapter) in gone {
+            let chapter = restore(root, &chapter).unwrap();
+            let scene = restore(root, &scene).unwrap();
+            let chapter = scene.parent().filter(|at| *at == chapter).unwrap();
+            let kept = fs::read_to_string(chapter.join("02-Kept.md")).unwrap();
+            assert_eq!(kept, format!("{name} was kept"));
+        }
     }
 
     #[cfg(unix)]

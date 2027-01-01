@@ -48,12 +48,21 @@ struct Moved {
 }
 
 /// A local folder keeps this identity if it is renamed on the same drive.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct SourceDirectory {
     device: u64,
     inode: u64,
     born: Option<std::time::SystemTime>,
 }
+
+/// The drive can have another number after a restart. The folder keeps its own.
+impl PartialEq for SourceDirectory {
+    fn eq(&self, other: &Self) -> bool {
+        (self.inode, self.born) == (other.inode, other.born)
+    }
+}
+
+impl Eq for SourceDirectory {}
 
 fn source_directory(old: &Path) -> Option<SourceDirectory> {
     #[cfg(unix)]

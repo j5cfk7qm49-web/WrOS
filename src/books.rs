@@ -71,7 +71,8 @@ pub fn last(state: &Path) -> Option<PathBuf> {
         .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
         && let Some(moved) = read_move(state)
         && moved.last == last
-        && project_folder(&moved.to).ok() == Some(moved.folder)
+        // The disk can have another number since a restart. The folder keeps its own.
+        && project_folder(&moved.to).is_ok_and(|now| now.1 == moved.folder.1)
         && is_book(&moved.to)
     {
         return Some(moved.to);

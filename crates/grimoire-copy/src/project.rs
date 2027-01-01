@@ -306,6 +306,7 @@ pub fn unfold(got: &Path, to: &Path) -> Result<Vec<String>> {
         let file = File::options().write(true).open(&path).map_err(io)?;
         file.sync_all().map_err(io)?;
     }
+    grimoire_core::book_copy::flush_folders(to);
 
     let want = working(&store.book.state());
     let now = Reader::default().read(to).map_err(here)?;

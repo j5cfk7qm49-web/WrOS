@@ -7,6 +7,9 @@
 - Replacing a name keeps a raised apostrophe like ʼ.
 - Signing in again right after you sign out no longer gets stuck while the sound shuts down.
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted. If a name there differs only in capitals or accents, the note gets a number.
+- A new chapter beside scenes that are in no chapter goes into your project. Before, it could land outside it, where the outline doesn't show it.
+- If the power went while a file in the library was moving, the library could refuse to open after the restart. It opens now and finishes the move.
+- On the graphical desk, a keyboard layout you try in *Settings* works at once. Before, the keys changed only at your next sign-in.
 - Empty headings no longer add scene breaks to an export.
 - Cut the end of a long scene and you see the text above it, not an empty page.
 - A file you name like *Letter (from Dad)* now goes to Google Drive and into your project's history too. *Letter (from Ada, June 1944)* isn't taken for a second version of *Letter* any more.

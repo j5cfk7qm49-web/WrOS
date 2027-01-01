@@ -939,7 +939,10 @@ impl Store {
                     && (changed_owner || there_mark.as_ref() != Some(&mark))
                 {
                     // Somebody worked in it. It waits until they were asked.
-                    if before.is_some() {
+                    // Without its text there's nobody to ask, and the place is
+                    // another one's now.
+                    let owner = self.seen.copy_texts.get(at);
+                    if before.is_some() && owner.is_none_or(|old| current.contains_key(old)) {
                         seen.keep_copy(&self.seen, at);
                         continue;
                     }

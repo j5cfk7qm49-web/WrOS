@@ -1274,16 +1274,8 @@ fn settle_detached(
     inode: &Inode,
 ) -> Result<bool> {
     let detached = fs::symlink_metadata(folder.fd_path().join(private))?;
-    if detached.is_file()
-        && detached.dev() == inode.device
-        && detached.ino() == inode.number
-        && super::filing::retire_detach(
-            folder,
-            private,
-            inode.device,
-            inode.number,
-            detached.nlink() > 1,
-        )?
+    if inode.is(&detached)
+        && super::filing::retire_detach(folder, private, inode, detached.nlink() > 1)?
     {
         return Ok(true);
     }
@@ -1333,14 +1325,9 @@ fn settle_leftover_detaches(root: &Directory<'_>, intent: &Intent, committed: bo
             return Ok(());
         };
         let private = detach_name(name, inode);
-        super::filing::clean_detach(
-            &folder,
-            &private,
-            inode.device,
-            inode.number,
-            media,
-            |entry, _| set_aside(root, &folder, entry, name),
-        )?;
+        super::filing::clean_detach(&folder, &private, inode, media, |entry, _| {
+            set_aside(root, &folder, entry, name)
+        })?;
         Ok(())
     };
     for step in &intent.moves {
