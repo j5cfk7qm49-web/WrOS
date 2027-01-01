@@ -9,6 +9,7 @@
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted.
 - Empty headings no longer add scene breaks to an export.
 - Cut the end of a long scene and you see the text above it, not an empty page.
+- If the power goes while a scratchpad note becomes a scene, or while a Story Spark is saved, you can do it again.
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
 - Read aloud keeps a name like J. Smith in the same sentence.

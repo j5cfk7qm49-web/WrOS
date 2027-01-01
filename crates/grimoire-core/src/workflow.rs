@@ -11,7 +11,7 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -234,14 +234,8 @@ fn create_new(path: &Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
-        .context("source already exists or cannot be created; not overwritten")?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
+    crate::atomic::write_new(path, text.as_bytes())
+        .context("source already exists or cannot be created; not overwritten")
 }
 pub fn ensure_handoff(root: &Path) -> Result<PathBuf> {
     let path = source_path(root, Path::new(HANDOFF), "notes")?;

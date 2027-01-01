@@ -853,6 +853,18 @@ pub fn publish_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
+/// Make a new file, which has its name only once all its bytes are there.
+/// Never over another one.
+pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = stage(path, bytes)?;
+    if let Err(e) = publish_new(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("making {}", path.display()));
+    }
+    sync_parent(path);
+    Ok(())
+}
+
 /// Publish a staged file only when it can appear with all its bytes at once.
 /// If there is no safe operation available, the staged file stays in place.
 pub(crate) fn publish_complete(from: &Path, to: &Path) -> io::Result<()> {
