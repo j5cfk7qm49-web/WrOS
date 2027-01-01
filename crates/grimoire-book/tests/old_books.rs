@@ -510,6 +510,9 @@ fn an_old_project_opens_whole_takes_new_words_and_opens_again() {
     put(&root, BOAT, "A scene written after the update.\n");
     fs::remove_file(root.join(LETTER)).unwrap();
     store.take_in(true).unwrap();
+    let words = store.book.working().words().join(" ");
+    assert!(words.contains("After the update it went out"));
+    assert!(words.contains("A scene written after the update."));
     let state = store.book.state();
     drop(store);
     let mut store = Store::open(&root).unwrap();
@@ -547,6 +550,8 @@ fn what_is_on_drive_opens_whole_on_a_new_laptop() {
         assert_eq!(now, store.book.working(), "{name}");
         change(&root, WREN, "It went out", "After the update it went out");
         store.take_in(true).unwrap();
+        let words = store.book.working().words().join(" ");
+        assert!(words.contains("After the update it went out"), "{name}");
         let state = store.book.state();
         drop(store);
         assert_eq!(Store::open(&root).unwrap().book.state(), state, "{name}");

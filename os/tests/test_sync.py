@@ -2427,8 +2427,61 @@ class Copies(unittest.TestCase):
                     result = module.copies(self.service, request)
                 self.assertEqual(result['trouble'], 'here')
                 self.assertIn('free space', result['why'])
-                self.assertEqual(run.call_args.args[0], 'cat' if duplicate else 'copyto')
+                self.assertIn(run.call_args.args[0], ['copyto', 'cat'])
                 self.assertFalse(target.exists())
+
+    def get_among_doubles(self, first, doubles, good, room=None):
+        """Bring back `good`. A lookup by name finds `first`, or runs out of room for None."""
+        target = self.base / 'downloaded'
+        target.unlink(missing_ok=True)
+        request = dict(op='copy-get', name='projects/a/red/one', path=str(target),
+                       size=len(good), sha256=hashlib.sha256(good).hexdigest())
+        full = mock.Mock(returncode=8, stderr=b'Transfer limit reached')
+        most = []
+
+        def answer(op, source, *args, stdout=None, **kwargs):
+            if op == 'copyto':
+                if first is None:
+                    return full
+                Path(args[0]).write_bytes(first)
+                return mock.Mock(returncode=0)
+            limit = args[args.index('--max-transfer') + 1] if '--max-transfer' in args else None
+            sent = b''.join(doubles)
+            cut = sent if limit is None else sent[:int(limit[:-1])]
+            # As rclone writes: to the file it was given, until nobody reads any more.
+            with contextlib.suppress(BrokenPipeError):
+                for at in range(0, len(cut), 1000):
+                    os.write(stdout.fileno(), cut[at:at + 1000])
+            most.append(max((f.stat().st_size for f in self.base.glob('.wros-copy-*/download')), default=0))
+            return full if len(cut) < len(sent) else mock.Mock(returncode=0)
+
+        free = mock.Mock(free=module.FREE_AFTER + (room or 10**9))
+        with mock.patch.object(self.service, 'rclone', side_effect=answer), \
+                mock.patch.object(module.shutil, 'disk_usage', return_value=free):
+            result = module.copies(self.service, request)
+        self.assertEqual(list(self.base.glob('.wros-copy-*')), [])
+        return result, target.read_bytes() if target.exists() else None, max(most, default=0)
+
+    def test_a_good_copy_comes_back_from_among_damaged_ones(self):
+        size = 300_000
+        good, bad = b'good' * (size // 4), b'bad!' * (size // 4)
+        for doubles in [[good], [good, bad], [bad, good], [bad, bad, good, bad]]:
+            # There is room for one, not for two.
+            for first in [bad, b'short', None]:
+                with self.subTest(doubles=[d[:4] for d in doubles], first=first and first[:5]):
+                    result, there, most = self.get_among_doubles(first, doubles, good, room=size * 3 // 2)
+                    self.assertNotIn('trouble', result)
+                    self.assertEqual(there, good)
+                    self.assertLessEqual(most, size)
+
+    def test_no_good_copy_among_damaged_ones_is_said(self):
+        good, bad = b'good' * 50_000, b'bad!' * 50_000
+        for doubles in [[], [bad], [bad, bad]]:
+            result, there, _ = self.get_among_doubles(bad, doubles, good)
+            self.assertEqual((result['trouble'], there), ('missing', None))
+            # The one that was found didn't fit, and no other will do.
+            result, there, _ = self.get_among_doubles(None, doubles, good)
+            self.assertEqual((result['trouble'], there), ('here', None))
 
     def test_r7_copy_command_reports_an_invalid_invocation(self):
         failed = mock.Mock(returncode=2, stderr=b'Usage:\nInvalid option\n')

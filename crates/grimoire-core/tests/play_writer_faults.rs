@@ -830,6 +830,24 @@ fn a_scene_break_shows_no_backslash() {
     assert!(!shown(&e)[0].1.contains('\\'), "{:?}", shown(&e));
 }
 
+/// The dot and the bar are drawn in the empty columns before the words. A line
+/// that goes on after `Shift-Enter` had none, so its sign wasn't seen at all.
+#[test]
+fn a_sign_after_a_line_break_has_room_on_the_page() {
+    for above in ["One", "# One", "• One", "1. One"] {
+        for (sign, block) in [("• ", Block::Bullet), ("> ", Block::Quote)] {
+            let e = page(&format!("{above}\\\n{sign}two words"));
+            let rows = e.layout(40);
+            let row = rows.iter().find(|r| r.line == 1).unwrap();
+            assert_eq!(e.face(1).block, block);
+            assert!(row.pad >= 2, "{above:?}, {sign:?}: {}", row.pad);
+        }
+    }
+    // A line without a sign begins where the one above it does.
+    let rows = page("One\\\ntwo words").layout(40);
+    assert_eq!(rows[1].pad, 0);
+}
+
 /// Two lines are joined, and what they make looks like an item, so its number
 /// is protected with a backslash. The cursor is left between the backslash and
 /// the dot. `Enter` there makes a line break in the paragraph, not a paragraph.

@@ -2996,6 +2996,46 @@ mod tests {
         assert!(scene.trim_end().ends_with("Now E:\\\\"), "{scene}");
     }
 
+    /// Alone at the end of a line it would say that the paragraph goes on.
+    #[test]
+    fn a_backslash_at_the_end_of_a_line_from_word_stays() {
+        let bold = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Then D:\\</w:t></w:r></w:p>";
+        let body = [wp("Use C:\\"), bold.into(), wp("Or E:\\\\"), wp("The end.")].concat();
+        let d = word("backslash-at-the-end", &body);
+        let said = all_text(&d);
+        let lines: Vec<&str> = said.lines().filter(|l| !l.is_empty()).collect();
+        let ends = ["Use C:\\", "Then D:\\", "Or E:\\\\", "The end."];
+        assert_eq!(lines.len(), ends.len(), "{said}");
+        for (line, end) in lines.iter().zip(ends) {
+            let face = crate::clean::Line::read(line, crate::clean::At::default());
+            let words: String = face.letters().into_iter().collect();
+            assert!(words == end && !face.goes_on, "{line:?}: {words}");
+        }
+    }
+
+    #[test]
+    fn a_backslash_at_the_end_of_a_line_in_plain_text_stays() {
+        let d = txt("Chapter 1\n\nUse C:\\\n\nThe end.\n");
+        let said = all_text(&d);
+        let first = said.lines().next().unwrap();
+        let face = crate::clean::Line::read(first, crate::clean::At::default());
+        let words: String = face.letters().into_iter().collect();
+        assert!(words == "Use C:\\" && !face.goes_on, "{said}");
+    }
+
+    /// The sign of a note is no bracket of the words before it.
+    #[test]
+    fn a_note_behind_a_backslash_in_word_stays_a_note() {
+        let body =
+            "<w:p><w:r><w:t>Use C:\\</w:t></w:r><w:r><w:footnoteReference w:id='2'/></w:r></w:p>";
+        let note = format!("<w:footnote w:id='2'>{}</w:footnote>", wp("A drive."));
+        let d = word_with("backslash-and-note", body, &[("word/footnotes.xml", &note)]);
+        let said = all_text(&d);
+        let analysis = crate::footnotes::analyze_footnotes(&said);
+        assert!(said.starts_with("Use C:\\\\[^"), "{said}");
+        assert_eq!(analysis.references.len(), 1, "{said}");
+    }
+
     #[test]
     fn r7_text_word_headings_in_comments_do_not_end_the_note() {
         let body = "<w:p><w:r><w:t>The bell.</w:t><w:commentReference w:id='1'/></w:r></w:p>";

@@ -5433,6 +5433,23 @@ mod tests {
         );
     }
 
+    /// The page reads a sign behind a number as words, so the line stays whole.
+    #[test]
+    fn a_line_with_a_number_and_another_sign_is_not_parted_in_markdown() {
+        for (s, out) in [
+            ("4. * * *w3\n 2", "4\\. * * *w3\n\n2"),
+            ("2. * * * and/or\n a<b", "2\\. * * * and/or\n\na<b"),
+            ("4. <i>", "4\\. <i>"),
+            ("> 1. w4\n> 1.  <i>", "> 1\\. w4  \n> 1\\.  <i>"),
+            ("> 4. > - a\n> b", "> 4\\. > - a  \n> b"),
+        ] {
+            assert_eq!(md_paragraphs(s, &Pictures::default()), out, "{s:?}");
+        }
+        // The writer's own Markdown stays as it is.
+        let s = "- One\n  - Two";
+        assert_eq!(md_paragraphs(s, &Pictures::default()), s);
+    }
+
     #[test]
     fn r3_text_quoted_list() {
         let s = "> - Outer\n>   - Inner";

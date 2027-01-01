@@ -163,7 +163,23 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
         if short(words) {
             continue;
         }
-        let Some(k) = there[from..].find(words.as_str()) else {
+        // "1." and "1.1" are "1.1.1" together: the second isn't where it is
+        // first found, if the short one has no room before it then.
+        let places = || there[from..].match_indices(words.as_str()).map(|(k, _)| k);
+        let fits = |k: &usize| {
+            lost(&there[from..from + k], i).is_ok() && stray(&there[from..from + k], i).is_none()
+        };
+        let overlaps = |k: &usize| {
+            let first = places().next().unwrap_or(0);
+            *k < first + words.len() + 2
+        };
+        let later = there[from..]
+            .char_indices()
+            .map(|(k, _)| k)
+            .filter(|k| there[from + k..].starts_with(words.as_str()))
+            .take_while(overlaps)
+            .find(fits);
+        let Some(k) = later.or_else(|| places().next()) else {
             let here: String = there[from..].chars().take(300).collect();
             return fault(
                 &format!("words are missing or in the wrong place in {at}"),

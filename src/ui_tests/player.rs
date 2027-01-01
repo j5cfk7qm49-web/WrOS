@@ -1593,6 +1593,16 @@ impl Player<'_> {
         {
             return Ok(());
         }
+        // Of "n’w6" the app takes "w6" for a word, as "homme" in "l’homme".
+        let mut pages = self.book.leaves.values().flat_map(|leaf| &leaf.scene.now);
+        if pages.any(|p| {
+            let words = p.words();
+            ['\'', '’']
+                .iter()
+                .any(|a| words.contains(&format!("{a}{old}")))
+        }) {
+            return Ok(());
+        }
         self.words.0 += 1;
         let new = format!("w{}", self.words.0);
         let mut scenes = Vec::new();
@@ -1665,6 +1675,14 @@ impl Player<'_> {
                     "replacing a word changed something else",
                     format!("It should be:\n{}It is:\n{}", say(&now), say(&page)),
                 );
+            }
+            // A file has no empty line at its top, so the scene as it was read
+            // from it, before the word was replaced, is a state of its own.
+            let read = raw.replace(&new, &old);
+            let ends = |t: &str| t.trim_end_matches('\n').to_string();
+            if ends(&read) != ends(&before) && ends(&read) == ends(before.trim_start_matches('\n'))
+            {
+                push(scene, &read);
             }
             push(scene, &raw);
             scenes.push((id, before, raw));
