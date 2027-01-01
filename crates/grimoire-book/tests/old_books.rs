@@ -492,9 +492,11 @@ fn an_old_project_opens_whole_takes_new_words_and_opens_again() {
     assert_eq!(plain(store.book.state()), x.saved);
     assert_eq!(past(&store.book), x.past);
     assert_eq!(store.book.project(), x.project);
-    assert!(store.is_current().unwrap());
     // The folder has what the book has, so nothing is new and nothing is written.
+    // The version that wrote this didn't note the folders yet. WrOS always looks
+    // at the project first, and that notes them.
     assert!(store.take_in(true).unwrap().texts.is_empty());
+    assert!(store.is_current().unwrap());
     assert!(store.write_out(write).unwrap().is_empty());
     assert_eq!(plain(store.book.state()), x.saved);
     assert_eq!(own(&root), before);
@@ -559,6 +561,7 @@ fn two_laptops_merge_what_older_versions_wrote_as_before() {
     let dir = tempfile::tempdir().unwrap();
     let (x, root) = copied(dir.path());
     let mut store = Store::open(&root).unwrap();
+    assert!(store.take_in(true).unwrap().texts.is_empty());
     let mine = again(&store.book);
 
     // Without a question, the same as the version that wrote it.
