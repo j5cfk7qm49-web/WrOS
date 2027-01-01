@@ -1187,6 +1187,51 @@ mod r2_tests {
     use super::*;
 
     #[test]
+    fn r8_a_quoted_key_can_have_a_quote_in_it() {
+        for key in ["'writer''s note'", "\"the \\\"old\\\" name\""] {
+            let text = format!("---\ntitle: Salt\n{key}: private\n---\n\nWords.\n");
+            let (front, body) = split(&text);
+            assert_eq!(get(front.unwrap(), "title").as_deref(), Some("Salt"));
+            assert_eq!(body.trim(), "Words.", "{key}");
+        }
+    }
+
+    #[test]
+    fn r8_a_list_in_brackets_can_start_below_its_key() {
+        for front in [
+            "pov:\n  [Wren, Ada]\n",
+            "pov:\n  # Who tells it.\n  [Wren,\n   Ada]\n",
+        ] {
+            assert_eq!(list(front, "pov"), ["Wren", "Ada"]);
+            assert_eq!(get(front, "pov").as_deref(), Some("Wren, Ada"));
+        }
+    }
+
+    #[test]
+    fn r8_a_hash_in_a_quoted_item_of_a_list_in_brackets_is_text() {
+        for front in [
+            "aliases: [\"Room\n  #3\n  under stairs\", Lake]\nother: Here\n",
+            "aliases:\n  [\"Room\n  #3\n  under stairs\", Lake]\nother: Here\n",
+            "aliases: [Lake, 'Room\n  #3\n  under stairs']\nother: Here\n",
+        ] {
+            let mut items = list(front, "aliases");
+            items.sort();
+            assert_eq!(items, ["Lake", "Room #3 under stairs"], "{front}");
+            assert!(
+                get(front, "aliases").unwrap().contains("Room #3 under"),
+                "{front}"
+            );
+            let now = set(Some(front), "aliases", "Cellar");
+            assert!(!now.contains("#3"), "{now}");
+            assert_eq!(get(&now, "other").as_deref(), Some("Here"));
+        }
+        // A remark between the items is still one.
+        let front = "aliases: [\"Room\",\n  # the old name\n  Lake]\n";
+        assert_eq!(list(front, "aliases"), ["Room", "Lake"]);
+        assert!(set(Some(front), "aliases", "Cellar").contains("# the old name"));
+    }
+
+    #[test]
     fn r4_inline_and_block_lists_supply_the_same_metadata() {
         let inline = "pov: [Wren, 'Ada, the elder'] # mine\n";
         let block = "pov:\n  - Wren\n  - 'Ada, the elder'\n";

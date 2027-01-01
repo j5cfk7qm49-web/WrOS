@@ -661,6 +661,54 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn r8_bytes_after_the_picture_in_a_png_are_nothing_to_it() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("map.png");
+        let good = samples::png(1, 1);
+        let part = |data: &[u8]| {
+            let mut said = b"IDAT".to_vec();
+            said.extend(data);
+            let mut crc = flate2::Crc::new();
+            crc.update(&said);
+            let mut out = (data.len() as u32).to_be_bytes().to_vec();
+            out.extend(said);
+            out.extend(crc.sum().to_be_bytes());
+            out
+        };
+        // The head takes 33 bytes, and the end 12.
+        let data = good[41..good.len() - 16].to_vec();
+        let (head, end) = (&good[..33], &good[good.len() - 12..]);
+        let longer = [&data[..], &[0]].concat();
+        for parts in [part(&longer), [part(&data), part(&[0, 0])].concat()] {
+            fs::write(&file, [head, &parts, end].concat()).unwrap();
+            assert!(read(&file).is_ok());
+        }
+        // Too little is still too little.
+        fs::write(&file, [head, &part(&data[..data.len() - 1]), end].concat()).unwrap();
+        assert!(read(&file).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn r8_a_pictures_folder_that_wont_open_is_said_to_be_one() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().join("book");
+        let folder = root.join(FOLDER);
+        fs::create_dir_all(&folder).unwrap();
+        let from = d.path().join("map.png");
+        fs::write(&from, samples::png(1, 1)).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o600)).unwrap();
+        let said = format!("{:#}", bring(&root, &from).unwrap_err());
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!said.contains("too many"), "{said}");
+        assert!(said.contains("ermission"), "{said}");
+    }
+
+    #[test]
     fn r6_png_chunks_have_to_match_their_checksums() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("map.png");

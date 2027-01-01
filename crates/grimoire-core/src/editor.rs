@@ -2581,6 +2581,49 @@ mod r2_tests {
     use super::*;
 
     #[test]
+    fn r8_a_replacement_in_a_plain_text_box_gets_no_signs_of_its_own() {
+        let mut e = Editor::from_text("cat");
+        let opts = crate::search::Opts::default();
+        assert_eq!(e.replace_matches("cat", "1. cat", opts), 1);
+        assert_eq!(e.text(), "1. cat");
+        // In a scene the number stays one of the words.
+        let mut e = Editor::from_scene("cat");
+        assert_eq!(e.replace_matches("cat", "1. cat", opts), 1);
+        assert_eq!(e.text().trim_end(), "1\\. cat");
+    }
+
+    #[test]
+    fn r8_a_pasted_star_makes_nothing_italic_with_one_that_was_there() {
+        for (line, at, paste, whole) in [
+            ("\\*", 2, "word*", "*word*"),
+            ("*", 1, "word*", "*word*"),
+            ("2 * 3 and 4", 11, "* 5*", "2 * 3 and 4* 5*"),
+            ("*", 1, "word*\nnext", "*word*\nnext"),
+        ] {
+            let mut e = Editor::from_text(line);
+            e.clean = true;
+            e.cx = at;
+            e.insert_str(paste);
+            let shown: Vec<String> = (0..e.lines.len())
+                .map(|y| e.face(y).cells.iter().map(|c| c.c).collect())
+                .collect();
+            assert_eq!(shown.join("\n"), whole, "{line:?} + {paste:?}");
+        }
+        // Between two stars that were typed for it, pasted words are italic,
+        // and a link can have its address pasted.
+        let mut e = Editor::from_text("**");
+        e.clean = true;
+        e.cx = 1;
+        e.insert_str("word");
+        assert_eq!(e.text().trim_end(), "*word*");
+        let mut e = Editor::from_text("[home]()");
+        e.clean = true;
+        e.cx = 7;
+        e.insert_str("https://example.org/a*b");
+        assert_eq!(e.text().trim_end(), "[home](https://example.org/a*b)");
+    }
+
+    #[test]
     fn r2_pasted_space_stays_outside_emphasis() {
         let mut e = Editor::from_text("*word*");
         e.clean = true;

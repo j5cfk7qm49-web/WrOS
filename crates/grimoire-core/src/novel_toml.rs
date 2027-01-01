@@ -615,6 +615,40 @@ mod r2_tests {
     use super::*;
 
     #[test]
+    fn r8_the_rest_of_the_settings_file_stays_as_it_is() {
+        for (text, key, value, now) in [
+            (
+                "title = 'Salt'\n\n\n",
+                ("ebook", "language"),
+                Some("fr"),
+                "title = 'Salt'\n\n\n[ebook]\nlanguage = \"fr\"\n",
+            ),
+            (
+                "title = 'Salt'\r\n\r\n\r\n",
+                ("ebook", "language"),
+                Some("fr"),
+                "title = 'Salt'\r\n\r\n\r\n[ebook]\r\nlanguage = \"fr\"\r\n",
+            ),
+            (
+                "title = 'Salt'",
+                ("ebook", "language"),
+                Some("fr"),
+                "title = 'Salt'\n\n[ebook]\nlanguage = \"fr\"\n",
+            ),
+            (
+                "\u{feff}finish_by = '2027-03-01'\ntitle = 'Salt'\n",
+                ("", "finish_by"),
+                None,
+                "\u{feff}title = 'Salt'\n",
+            ),
+        ] {
+            let value = value.map(Value::from);
+            let out = put(text, "novel.toml", key.0, key.1, value.as_ref()).unwrap();
+            assert_eq!(out, now, "{text:?}");
+        }
+    }
+
+    #[test]
     fn r2_a_racing_save_of_the_settings_survives() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();

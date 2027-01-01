@@ -820,6 +820,36 @@ mod tests {
     use std::collections::BTreeMap;
     use std::fs;
 
+    #[test]
+    fn r8_links_follow_a_scene_out_of_a_chapter_that_gets_another_number() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let ms = root.join("manuscript");
+        fs::create_dir_all(ms.join("02-One")).unwrap();
+        fs::write(ms.join("01-p.md"), "P.\n").unwrap();
+        fs::write(ms.join("02-One/01-a.md"), "A.\n").unwrap();
+        fs::write(ms.join("02-One/02-b.md"), "B.\n").unwrap();
+        let links = "[[manuscript/01-p]] [[manuscript/02-One/01-a|a]] [[manuscript/02-One/02-b]]\n";
+        let note = root.join("notes/01-n.md");
+        fs::create_dir_all(root.join("notes")).unwrap();
+        fs::write(&note, links).unwrap();
+        let p = Project::load(root).unwrap();
+        let row = |name: &str| {
+            let at = ms.join(name);
+            p.nodes.iter().position(|n| n.path == at).unwrap()
+        };
+        let (it, onto) = (row("02-One/02-b.md"), row("01-p.md"));
+        let spot = spot_for(&p, it, onto).unwrap().unwrap();
+        let done = move_to(root, &p.nodes[it].path, &spot).unwrap();
+        assert!(!done.room.is_empty(), "the chapter made room first");
+        assert_eq!(
+            fs::read_to_string(&note).unwrap(),
+            "[[manuscript/02-p]] [[manuscript/03-One/01-a|a]] [[manuscript/01-b]]\n"
+        );
+        take_back(root, &done);
+        assert_eq!(fs::read_to_string(&note).unwrap(), links);
+    }
+
     /// A book with these scenes, each with its own name as its words.
     fn book(tag: &str, files: &[&str]) -> PathBuf {
         let root =

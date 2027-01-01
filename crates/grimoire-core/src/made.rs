@@ -216,6 +216,17 @@ mod r2_tests {
     use super::*;
 
     #[test]
+    fn r8_a_folder_with_the_name_of_an_export_stays_where_it_is() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Draft.docx");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("mine.txt"), "Not an export.").unwrap();
+        assert!(step_aside(d.path(), &path).is_err());
+        assert!(put(d.path(), &path, b"New version.").is_err());
+        assert_eq!(fs::read(path.join("mine.txt")).unwrap(), b"Not an export.");
+    }
+
+    #[test]
     fn r4_an_export_conflict_names_the_earlier_edited_file() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();

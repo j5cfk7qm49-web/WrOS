@@ -500,6 +500,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r8_a_backtick_in_a_note_never_shows_the_next_one() {
+        for (text, out) in [
+            (
+                "A %% ` %% B `code` C %% secret ` words %% D",
+                "A B `code` C D",
+            ),
+            ("A %% ` %% B %% secret ` words %% D", "A B D"),
+            (
+                "> A %% ` %% B\n> `code` C %% secret ` words %% D",
+                "> A B\n> `code` C D",
+            ),
+            // The signs in code are still the code's own.
+            ("A %% ` %% B `50 %% 7` C %% no %% D", "A B `50 %% 7` C D"),
+            (
+                "A `50 %% 7` B %% ` %% C `8 %% 9` D",
+                "A `50 %% 7` B C `8 %% 9` D",
+            ),
+            (
+                "A %% ` %% B\n\nC `8 %% 9` D %% no %% E",
+                "A B\n\nC `8 %% 9` D E",
+            ),
+            (
+                "%%\none `\n\ntwo\n%% B `8 %% 9` C %% no ` %% D",
+                "B `8 %% 9` C D",
+            ),
+        ] {
+            assert_eq!(strip(text), out, "{text:?}");
+        }
+    }
+
+    #[test]
     fn notes_and_tks_are_not_words() {
         assert_eq!(count_words("one two three"), 3);
         assert_eq!(count_words("one %% not these four words %% two"), 2);
