@@ -207,3 +207,29 @@ fn a_note_comes_back_from_the_trash_beside_no_name_that_clashes() {
     let name = back.file_name().unwrap().to_str().unwrap();
     assert_eq!(crate::names::clash(&notes, name, Some(&back)), None);
 }
+
+/// Nothing can be given a history on such a drive. It shouldn't fill up with
+/// hidden copies nobody is shown either.
+#[test]
+fn a_drive_that_cant_keep_history_isnt_filled_with_hidden_copies() {
+    use crate::history;
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    let scene = d.path().join("manuscript/01-One/01-Tide.md");
+    let _back = atomic::drive::that_cant(atomic::drive::Cant {
+        claim: true,
+        link: true,
+        ..Default::default()
+    });
+    for minute in 0..20 {
+        let words = format!("The tide went out {minute} times.\n");
+        let _ = history::snapshot(d.path(), &scene, &words, Some(history::GAP));
+    }
+    let kept = fs::read_dir(history::dir_for(d.path(), &scene))
+        .unwrap()
+        .count();
+    assert!(
+        kept <= 1,
+        "{kept} files, and the history has {}",
+        history::versions(d.path(), &scene).len()
+    );
+}
