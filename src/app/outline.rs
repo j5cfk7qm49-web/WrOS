@@ -4414,6 +4414,13 @@ mod tests {
         app.commonplace.outline.as_mut().unwrap().panel = None;
         assert_eq!(app.unavailable_action(&Action::Undo), None);
         assert!(app.unavailable_action(&Action::Redo).is_some());
+        // Not under the question what to delete, as with Ctrl-Z.
+        app.run_outline_action(OutlineAction::DeleteEverywhere);
+        let asks = |app: &App| app.commonplace.outline.as_ref().unwrap().confirm.is_some();
+        assert!(asks(&app), "{}", app.msg);
+        assert!(app.unavailable_action(&Action::Undo).is_some());
+        app.on_desk_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!asks(&app));
         app.run_action(Action::Undo);
         assert!(app.msg.contains("Undid placing Moved note"), "{}", app.msg);
         assert!(app.unavailable_action(&Action::Undo).is_some());
