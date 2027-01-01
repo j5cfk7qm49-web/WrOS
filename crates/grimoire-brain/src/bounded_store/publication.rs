@@ -237,8 +237,11 @@ impl Rules {
             if let Some((folder, name)) = self.parent(root, &backup, false)? {
                 match fs::symlink_metadata(folder.fd_path().join(name)) {
                     Ok(meta) if meta.dev() != inode.device && meta.ino() == inode.number => {
-                        if let Some(file) = verify(root, &backup, media)? {
-                            inode.rebind_from_backup(&file)?;
+                        match verify(root, &backup, media) {
+                            Ok(Some(file)) => inode.rebind_from_backup(&file)?,
+                            Ok(None) => {}
+                            Err(error) if self.is_unrelated(error.as_ref()) => {}
+                            Err(error) => return Err(error),
                         }
                     }
                     Err(e) if e.kind() != ErrorKind::NotFound => return Err(e.into()),
