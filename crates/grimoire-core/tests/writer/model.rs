@@ -312,7 +312,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
                 .first()
                 .is_some_and(|l| l.look != Some([false; 2]));
             let bold = bold || touch[i] == Touch::Either;
-            if !(bold && p.words() == words) {
+            if !(bold && starless(p) == words.replace(['*', '\\'], "")) {
                 w.block = block;
                 w.letters.drain(..sign);
             }
