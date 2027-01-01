@@ -18,6 +18,8 @@ pkgs.testers.runNixOSTest {
       # Sound that hangs while it stops, but only once the test asks for it.
       systemd.user.services.pipewire.serviceConfig.ExecStop =
         "${pkgs.runtimeShell} -c 'test ! -e /run/wros-test-sound-stuck || ${pkgs.coreutils}/bin/sleep 600'";
+      # Ten seconds on a laptop. Here the test stops them itself, when the greeter is ready.
+      services.logind.settings.Login.UserStopDelaySec = "10min";
     };
   };
 
@@ -241,7 +243,8 @@ pkgs.testers.runNixOSTest {
 
     with subtest("Sound that won't stop doesn't hold up the next sign-in"):
         # Ten seconds after a sign-out, systemd stops the writer's background services, and a
-        # sign-in in that moment waits for them. Sound got stuck there once.
+        # sign-in in that moment waits for them. Sound got stuck there once. How long the greeter
+        # takes differs, so the test stops them, once it has the name.
         before_password = "/run/wros-test-before-sign-in"
         ready = f"pgrep -u writer -x grimoire && test /run/user/1000/wros-session-ready -nt {before_password}"
 
@@ -271,7 +274,8 @@ pkgs.testers.runNixOSTest {
         wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
         stopping = "systemctl show -P ActiveState user@1000.service | grep -x deactivating"
         enter_name()
-        wayland.wait_until_succeeds(stopping, timeout=30)
+        wayland.succeed("systemctl stop --no-block user@1000.service")
+        wayland.wait_until_succeeds(stopping, timeout=2)
         enter_password()
         begun = time.monotonic()
         wayland.wait_until_succeeds(ready, timeout=25)

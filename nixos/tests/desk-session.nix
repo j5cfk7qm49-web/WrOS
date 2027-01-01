@@ -675,20 +675,26 @@ pkgs.testers.runNixOSTest {
                     f"journalctl -b -o cat --after-cursor={shlex.quote(cursor)} | grep 'sleep was refused'", timeout=30,
                 )
                 wait_for_lock_form(desk.succeed(LOCKER + " -o").strip())
-                desk.succeed("systemctl stop test-no-sleep")
                 return cursor
 
             app = writer_pids()
             refused_sleep()
+            desk.succeed("systemctl stop test-no-sleep")
             desk.send_chars(PASSWORD + "\n")
             desk.wait_until_fails(LOCKER, timeout=30)
             wait_ocr("didn.t sleep")
             assert writer_pids() == app
 
-            # Shut, it sleeps as soon as it can. Then there's nothing to say.
+            # Shut, it asks again until it can sleep. Then there's nothing to say.
             cursor = refused_sleep()
             desk.succeed(f"touch {release}")
             lid(closed=True)
+            # Refused with the lid shut too, and nothing but WrOS asks after that.
+            desk.wait_until_succeeds(
+                f"test $(journalctl -b -o cat --after-cursor={shlex.quote(cursor)} | grep -c 'sleep was refused') -ge 3",
+                timeout=150,
+            )
+            desk.succeed("systemctl stop test-no-sleep")
             desk.wait_until_succeeds(
                 f"journalctl -b -k --after-cursor={shlex.quote(cursor)} --grep 'PM: suspend exit'", timeout=75,
             )
