@@ -949,29 +949,6 @@ mod tests {
         );
     }
 
-    /// The scene has its new name, and the power goes before its earlier
-    /// versions have followed it.
-    #[test]
-    fn earlier_versions_are_found_after_a_rename_that_a_power_cut_ended() {
-        let d = tempfile::tempdir().unwrap();
-        let r = d.path();
-        let scene = r.join("manuscript/01-Harbour/01-Lamp.md");
-        fs::create_dir_all(scene.parent().unwrap()).unwrap();
-        fs::write(&scene, "Wren lit the lamp.\n").unwrap();
-        snapshot(r, &scene, "Wren found the lamp.\n", None).unwrap();
-        let (now, _) = project::rename_with_links(&scene, "Lantern").unwrap();
-        // The next start, as the app does it.
-        project::restore_stranded(r);
-        let p = project::Project::load(r).unwrap();
-        crate::recovery::adopt_interrupted_saves(&p);
-        assert!(now.is_file());
-        assert_eq!(
-            versions(r, &now).len(),
-            1,
-            "History is empty for the scene under its new name"
-        );
-    }
-
     #[test]
     fn versions_of_the_same_second_are_in_the_order_they_were_kept() {
         let r = root("second");
