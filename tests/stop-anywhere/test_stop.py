@@ -103,6 +103,7 @@ getattr(os, sys.argv[2])(fd)
 os.write(fd, b"more")
 """
             with subprocess.Popen([sys.executable, "-I", "-c", code, path, sync],
+                                  env={**os.environ, "LD_PRELOAD": ""},
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE) as child:
                 self.assertEqual(child.stdout.readline(), b"ready\n")
                 with subprocess.Popen([watcher, str(child.pid), log, self.root],
