@@ -5,21 +5,21 @@ use super::*;
 use crate::palette::Action;
 
 /// The rows of the manuscript, as the outline shows them.
-fn outline(d: &Desk) -> Vec<String> {
+pub(super) fn outline(d: &Desk) -> Vec<String> {
     let nodes = &d.app.project.nodes;
     let row =
         |&i: &usize| (nodes[i].in_manuscript && nodes[i].depth > 0).then(|| nodes[i].title.clone());
     d.app.visible.iter().filter_map(row).collect()
 }
 
-fn open_all(d: &mut Desk) {
+pub(super) fn open_all(d: &mut Desk) {
     let nodes = &mut d.app.project.nodes;
     nodes.iter_mut().for_each(|n| n.expanded = true);
     d.app.refresh_visible();
 }
 
 /// Select a row of the outline, the `n`th with that title.
-fn pick(d: &mut Desk, title: &str, n: usize) {
+pub(super) fn pick(d: &mut Desk, title: &str, n: usize) {
     d.app.focus = Focus::Tree;
     let nodes = &d.app.project.nodes;
     let rows = d.app.visible.iter().enumerate();
@@ -29,7 +29,7 @@ fn pick(d: &mut Desk, title: &str, n: usize) {
 }
 
 /// A project with one part, one chapter and those scenes.
-fn small(tag: &str, scenes: &[(&str, &str)]) -> Desk {
+pub(super) fn small(tag: &str, scenes: &[(&str, &str)]) -> Desk {
     let root = book(tag, true);
     let part = root.join("manuscript");
     fs::remove_dir_all(&part).unwrap();

@@ -3,7 +3,8 @@
 //!
 //! `WROS_PLAY_RUNS` says how many, `WROS_PLAY_FROM` leaves out so many of the
 //! first ones, `WROS_PLAY_SEED` plays one alone, and with `WROS_PLAY_ALL=1` a
-//! fault doesn't end it: each kind is counted and shown once.
+//! fault doesn't end it: each kind is counted and shown once. With
+//! `WROS_PLAY_STRAY=1` it also looks for signs that nobody typed.
 
 use super::model::Fault;
 use std::collections::BTreeMap;

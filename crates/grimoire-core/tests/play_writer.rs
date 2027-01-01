@@ -25,7 +25,16 @@ fn play(acts: &[(Act, u64)], round: &mut Round) {
         };
         if let Err(fault) = page.act(act, &mut Dice(seed)) {
             round.fault = Some(fault);
+            round
+                .log
+                .push(format!("    the text now: {:?}", alone.editor.text()));
             return;
+        }
+        // With `WROS_PLAY_TEXT=1` a round that's shown has the text after
+        // each step, signs and all.
+        if std::env::var_os("WROS_PLAY_TEXT").is_some() {
+            let text = format!("    {:?}", alone.editor.text());
+            round.log.push(text);
         }
     }
 }

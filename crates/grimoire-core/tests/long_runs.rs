@@ -1,0 +1,179 @@
+//! What the long runs of the random writer (`play_writer.rs`, rounds 150,000
+//! and up) found on the page, each in its fewest steps. Every test here fails
+//! until its fault is fixed.
+#![cfg(test)]
+
+use grimoire_core::clean::Block;
+use grimoire_core::editor::Editor;
+
+/// A page as it's set when WrOS is new: the signs are out of sight.
+fn page(text: &str) -> Editor {
+    let mut e = Editor::from_scene(text);
+    e.clean = true;
+    e
+}
+
+fn write(e: &mut Editor, words: &str) {
+    for c in words.chars() {
+        e.delete_selection();
+        e.insert(c);
+    }
+}
+
+fn go(e: &mut Editor, y: usize, k: usize) {
+    let x = e.face(y).place(k);
+    e.place(y, x);
+}
+
+/// Select from one line and letter to another, as the page counts them.
+fn choose(e: &mut Editor, from: (usize, usize), to: (usize, usize)) {
+    let place = |e: &Editor, (y, k): (usize, usize)| (y, e.face(y).place(k));
+    let (from, to) = (place(e, from), place(e, to));
+    e.select(from, to);
+}
+
+/// Each line as the page shows it: what it is, and its words.
+fn shown(e: &Editor) -> Vec<(Block, String)> {
+    let line = |y| {
+        let face = e.face(y);
+        (face.block, face.letters().into_iter().collect())
+    };
+    (0..e.lines.len()).map(line).collect()
+}
+
+/// The words of a line that are in italics (0) or in bold (1).
+fn in_look(e: &Editor, y: usize, which: usize) -> String {
+    let cells = e.face(y).cells;
+    let some = cells.iter().filter(|cell| cell.look[which]);
+    some.map(|cell| cell.c).collect()
+}
+
+/// The cursor goes in front of a few words in italics, and a word is typed
+/// there. On the way the italics begin in the middle of a word, so their stars
+/// show. With the space they could go, but they're words by then.
+#[test]
+fn a_word_typed_before_italics_leaves_them_italics() {
+    for (text, which, words) in [
+        ("She went aboard the *Mary Rose* again.", 0, "Mary Rose"),
+        ("She went aboard the **Mary Rose** again.", 1, "Mary Rose"),
+    ] {
+        let mut e = page(text);
+        go(&mut e, 0, 20);
+        write(&mut e, "old ");
+        assert_eq!(shown(&e)[0].1, "She went aboard the old Mary Rose again.");
+        assert_eq!(in_look(&e, 0, which), words);
+    }
+}
+
+/// A paragraph is set to the middle or to the right, and has a line break in
+/// it. All the words before the break are taken away to write others.
+#[test]
+fn an_emptied_first_line_in_the_middle_shows_no_backslash() {
+    for side in ["", "{.center} ", "{.right} "] {
+        let mut e = page(&format!("{side}For Ada\\\nwho kept the lamp"));
+        choose(&mut e, (0, 0), (0, 7));
+        e.delete_selection();
+        assert_eq!(shown(&e)[0].1, "", "{side}");
+        e.toggle_wrap("**");
+        write(&mut e, "For Nell");
+        assert_eq!(in_look(&e, 0, 1), "For Nell", "{side}");
+    }
+}
+
+/// Inside a paragraph is an item with nothing in it but its line break. The
+/// line above it is emptied, so there is nothing to go on from any more.
+#[test]
+fn an_empty_item_shows_no_backslash_when_the_line_above_it_goes() {
+    for (sign, block) in [
+        ("• ", Block::Bullet),
+        ("## ", Block::Heading(2)),
+        ("> ", Block::Quote),
+    ] {
+        let mut e = page(&format!("Lamps\\\n{sign}oil\\\nand wicks"));
+        choose(&mut e, (1, 0), (1, 3));
+        e.delete_selection();
+        assert_eq!(shown(&e)[1], (block, String::new()));
+        choose(&mut e, (0, 0), (0, 5));
+        e.delete_selection();
+        assert_eq!(shown(&e)[1], (block, String::new()));
+    }
+}
+
+/// A cut from a paragraph into the heading or item below, of which only signs
+/// are left. What it was goes with the cut, as it does with words.
+#[test]
+fn a_cut_into_a_heading_of_signs_leaves_no_sign_of_it() {
+    let cut = |below: &str, k| {
+        let mut e = page(&format!("The lamp\n{below}"));
+        choose(&mut e, (0, 8), (1, k));
+        e.delete_selection();
+        shown(&e).remove(0).1
+    };
+    assert_eq!(cut("# Part two", 4), "The lamp two");
+    assert_eq!(cut("# Part ***", 4), "The lamp ***");
+    assert_eq!(cut("• Part ***", 4), "The lamp ***");
+}
+
+/// A line has a word in italics, and ends with a quote or a bracket that was
+/// just opened, right behind a word. Made bold as a whole it stays as it was.
+#[test]
+fn a_line_that_ends_in_an_open_quote_can_be_made_bold() {
+    for text in ["*Ada* said: “", "*Ada* said—“", "*他*说：“"] {
+        let mut e = page(text);
+        let all = e.face(0).cells.len();
+        choose(&mut e, (0, 0), (0, all));
+        e.toggle_wrap("**");
+        let words: String = shown(&e).remove(0).1;
+        let bold = in_look(&e, 0, 1);
+        let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+        assert_eq!(letters(&bold), letters(&words), "{text}: {:?}", e.text());
+    }
+}
+
+/// Words are chosen with the dash or colon in front of them, which stands right
+/// behind another word or a footnote. The sign can't be bold there, so none of
+/// it is. The words can.
+#[test]
+fn words_chosen_with_the_dash_before_them_can_be_made_bold() {
+    for (text, from, to) in [
+        ("He stopped—no, he ran", 10, 13),
+        ("He ran.[^1]—no one saw\n\n[^1]: Ada", 8, 11),
+        ("Ada:no", 3, 6),
+    ] {
+        let mut e = page(text);
+        choose(&mut e, (0, from), (0, to));
+        e.toggle_wrap("**");
+        assert!(in_look(&e, 0, 1).ends_with("no"), "{:?}", e.text());
+    }
+}
+
+/// Words are rubbed out back to the quote that was opened before them. A word
+/// in bold, further up in the same italics, isn't bold any more.
+#[test]
+fn rubbing_out_back_to_a_quote_leaves_the_bold_before_it() {
+    for text in ["*Ada **really** said “No*", "*Ada **really** said—“No*"] {
+        let mut e = page(text);
+        let all = e.face(0).cells.len();
+        go(&mut e, 0, all);
+        for left in ["“N", "“"] {
+            e.backspace();
+            assert!(shown(&e)[0].1.ends_with(left));
+            assert_eq!(in_look(&e, 0, 1), "really", "{:?}", e.text());
+        }
+    }
+}
+
+/// Words are taken away from the middle of an item to the line below, and only
+/// stars or dashes are left in front. The cursor should be where they were. It
+/// stands two letters further on, and what's typed next lands there.
+#[test]
+fn a_cut_out_of_an_item_of_signs_leaves_the_cursor_there() {
+    for signs in ["* *", "- -", "***"] {
+        let mut e = page(&format!("• {signs} oil\nand wicks, and lamps"));
+        choose(&mut e, (0, 4), (1, 9));
+        e.delete_selection();
+        write(&mut e, "lamps");
+        let words = format!("{signs} lamps, and lamps");
+        assert_eq!(shown(&e), [(Block::Bullet, words)]);
+    }
+}

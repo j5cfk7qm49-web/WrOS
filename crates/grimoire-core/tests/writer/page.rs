@@ -42,6 +42,13 @@ pub fn detour() -> bool {
     *SAID.get_or_init(|| std::env::var_os("WROS_PLAY_STRAIGHT").is_none())
 }
 
+/// Look for signs that nobody typed as well: a star or a backslash that stays
+/// on the page. Most rounds of a long run would end with those that are known.
+fn stray_signs() -> bool {
+    static SAID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SAID.get_or_init(|| std::env::var_os("WROS_PLAY_STRAY").is_some())
+}
+
 /// Whoever types: a page alone, or the whole desk.
 pub trait Hands {
     fn editor(&self) -> &Editor;
@@ -58,6 +65,9 @@ pub struct Scene {
     pub now: Text,
     pub past: Vec<(String, Text)>,
     pub at: usize,
+    /// Words changed from outside before anything was written here. A scene that
+    /// wasn't open then begins with them: its undo goes back no further.
+    pub given: Option<String>,
 }
 
 impl Scene {
@@ -67,6 +77,7 @@ impl Scene {
             past: vec![(raw.to_string(), now.clone())],
             now,
             at: 0,
+            given: None,
         }
     }
 
@@ -426,10 +437,29 @@ impl<H: Hands> Page<'_, H> {
 
     pub fn act(&mut self, act: Act, dice: &mut Dice) -> Done {
         let name = format!("{act:?}");
-        self.one(act, dice).map_err(|f| Fault {
+        let before = slashes(&self.scene.now);
+        let done = self.one(act, dice).and_then(|()| {
+            if !stray_signs() {
+                return Ok(());
+            }
+            // A line break can be pasted where it's only its sign.
+            let pastes = matches!(act, Act::Paste | Act::Outside | Act::Undo | Act::Redo);
+            if slashes(&self.scene.now) > before && !pastes {
+                return fault("a backslash that nobody typed", self.says());
+            }
+            if self.scene.raw().lines().any(stars_could_go) {
+                return fault("stars that could go stay on the page", self.says());
+            }
+            Ok(())
+        });
+        done.map_err(|f| Fault {
             kind: format!("{} · {name}", f.kind),
             ..f
         })
+    }
+
+    fn says(&self) -> String {
+        format!("{}The text:\n{}\n", say(&self.scene.now), self.scene.raw())
     }
 
     fn one(&mut self, act: Act, dice: &mut Dice) -> Done {
@@ -708,7 +738,8 @@ impl<H: Hands> Page<'_, H> {
                 let first = &self.scene.past[0].0;
                 // A file read again ends with a line break of its own.
                 let now = self.hands.editor().text();
-                if n < 300 && now.trim_matches('\n') != first.trim_matches('\n') {
+                let same = |a: &String| a.trim_matches('\n') == now.trim_matches('\n');
+                if n < 300 && !same(first) && !self.scene.given.as_ref().is_some_and(same) {
                     let said = format!(
                         "It began as:\n{first}\nIt is:\n{}\n",
                         self.hands.editor().text()
@@ -779,6 +810,20 @@ impl<H: Hands> Page<'_, H> {
 
     /// Paste what was cut or copied last.
     pub fn put(&mut self, at: &str, want: &mut Edit) -> Done {
+        // In a comment nothing is read, and a footnote's sign is words there.
+        let (y, k) = want.caret;
+        let here = &want.text[y].letters;
+        let beside = [k.checked_sub(1).and_then(|k| here.get(k)), here.get(k)];
+        let noted = beside.into_iter().flatten().any(|l| l.kind == Kind::Note);
+        if noted
+            && self
+                .clip
+                .iter()
+                .flat_map(|p| &p.letters)
+                .any(|l| l.kind.whole())
+        {
+            return Ok(());
+        }
         // A formatted paragraph beside existing words needs its literal sign
         // in the model's clipboard representation.
         let first = &self.clip[0];
@@ -819,16 +864,24 @@ impl<H: Hands> Page<'_, H> {
         // As it was typed and as it was read again from its file are two, and
         // differ only in the line break at the end.
         let bare = |text: &str| text.trim_end_matches('\n').to_string();
-        if found.is_none() {
-            let same = |&i: &usize| bare(&past[i].0) == bare(&raw);
+        let same = |&i: &usize| bare(&past[i].0) == bare(&raw);
+        // The nearer one is meant, also when a further one has the same end.
+        let nearer = match found {
+            Some(found) if back => (found + 1..=at).any(|i| same(&i)),
+            Some(found) => (at..found).any(|i| same(&i)),
+            None => true,
+        };
+        if nearer {
             let again = if back {
                 (0..=at).rev().find(same)
             } else {
                 (at..past.len()).find(same)
             };
-            if let Some(again) = again {
+            let page = seen(self.hands.editor());
+            let same_page = found.is_none_or(|i| past[i].1 == page);
+            if let Some(again) = again.filter(|_| same_page) {
                 self.scene.at = again;
-                self.scene.now = seen(self.hands.editor());
+                self.scene.now = page;
                 self.scene.past[again] = (raw, self.scene.now.clone());
                 return Ok(());
             }
@@ -992,6 +1045,27 @@ impl<H: Hands> Page<'_, H> {
         }
         Ok(())
     }
+}
+
+fn slashes(text: &Text) -> usize {
+    let letters = text.iter().flat_map(|p| &p.letters);
+    letters.filter(|l| l.c == '\\').count()
+}
+
+/// The stars of a word half in bold stay as signs until the word is whole
+/// again. Then they say something, and it's no use that they stand there.
+fn stars_could_go(line: &str) -> bool {
+    // Three are a scene break, or what's left of one.
+    let signs = line.matches('*').count() % 2 == 1 || line.contains("***");
+    if !line.contains("\\*") || signs || line.contains("\\*\\*\\*") || line.contains("* ") {
+        return false;
+    }
+    let shown = |line: &str| {
+        let words = read_afresh(line)[0].words();
+        (words.matches('*').count(), words.replace('*', ""))
+    };
+    let (is, could) = (shown(line), shown(&line.replace("\\*", "*")));
+    could.0 < is.0 && could.1 == is.1
 }
 
 impl Act {

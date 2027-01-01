@@ -248,6 +248,18 @@ impl Book {
 
 /// It's the text now, by something else than the keys.
 fn push(scene: &mut Scene, raw: &str) {
+    let since = match &scene.given {
+        Some(given) => scene.past.iter().position(|p| p.0 == *given).unwrap_or(0),
+        None => 0,
+    };
+    let since = since.min(scene.at);
+    let was = words_of(&scene.past[since].0);
+    if scene.past[since..=scene.at]
+        .iter()
+        .all(|p| words_of(&p.0) == was)
+    {
+        scene.given = Some(raw.to_string());
+    }
     scene.now = writer::model::read_afresh(raw);
     scene.past.truncate(scene.at + 1);
     scene.past.push((raw.to_string(), scene.now.clone()));
@@ -429,8 +441,11 @@ struct Player<'a> {
     /// The project that's put away.
     other: Book,
     /// The open scene's text since a word was replaced everywhere, or that was
-    /// undone. Until it changes, Ctrl-Z on the page is about all of that.
+    /// undone. Until it changes, Ctrl-Z on the page is about all of that, or
+    /// Ctrl-Y if it was undone.
     replaced: Option<BTreeMap<usize, String>>,
+    /// It was undone.
+    taken_back: bool,
     /// What was written in Brain.
     notes: Vec<String>,
 }
@@ -795,12 +810,21 @@ impl Player<'_> {
                 let fresh = (self.replaced.as_ref()).is_some_and(|all| {
                     all.get(&id).map(|raw| words_of(raw)) == Some(words_of(raw))
                 });
-                match act {
-                    Act::Undo | Act::Redo | Act::UndoAll if fresh => {
-                        self.tree_undo(!matches!(act, Act::Redo), false)
-                    }
-                    _ => self.page(id, |page| page.act(act, dice)),
+                let is_ours = match act {
+                    Act::Undo | Act::UndoAll => !self.taken_back,
+                    Act::Redo => self.taken_back,
+                    _ => false,
+                };
+                if fresh && is_ours {
+                    return self.tree_undo(!matches!(act, Act::Redo), false);
                 }
+                let was = raw.to_string();
+                self.page(id, |page| page.act(act, dice))?;
+                // An empty line at the end is something written, too.
+                if self.book.leaves[&id].scene.raw() != was {
+                    self.replaced = None;
+                }
+                Ok(())
             }
             Step::Go => {
                 let Some(i) = self.any_row(dice, |r| r.scene) else {
@@ -1014,8 +1038,12 @@ impl Player<'_> {
             } else {
                 Some(home)
             };
+            // Beside chapters a scene would be loose, so it goes in one of them.
+            let into = holder(&after.book, new);
+            let beside = from.scene && into.is_some_and(|f| holder(&after.book, f) == home);
+            let home = if beside { into } else { home };
             let last = home.map_or(after.book.len(), |h| whole(&after.book, h).end);
-            if new + 1 != last || holder(&after.book, new) != home {
+            if new + 1 != last || into != home {
                 return fault(
                     "a new scene isn't last in its chapter",
                     self.book.says(&after.book),
@@ -1156,11 +1184,26 @@ impl Player<'_> {
         self.desk.key(KeyCode::Char('u'));
         let mut after = before.clone();
         let back = pulled_out(&mut after.trash, i);
-        let gone: Vec<Row> = homes
-            .into_iter()
-            .map(|h| h.0)
-            .take_while(|r| before.book.iter().all(|b| b.id != r.id))
-            .collect();
+        // A chapter that moved since is in another part, and that one can be in
+        // the Trash with it.
+        let mut gone: Vec<Row> = Vec::new();
+        let mut homes = homes.into_iter().map(|h| h.0).collect::<Vec<_>>();
+        while !homes.is_empty() {
+            let home = homes.remove(0);
+            if before.book.iter().any(|b| b.id == home.id) {
+                break;
+            }
+            if let Some(mut at) = before.trash.iter().position(|t| t.id == home.id) {
+                homes.clear();
+                while let Some(up) = holder(&before.trash, at) {
+                    homes.push(before.trash[up].clone());
+                    at = up;
+                }
+                let more = self.book.homes.get(&before.trash[at].id);
+                homes.extend(more.into_iter().flatten().map(|h| h.0.clone()));
+            }
+            gone.push(home);
+        }
         if gone.is_empty() || inside {
             let after = self.landed(after, back)?;
             return self.tree_step(before, after);
@@ -1171,6 +1214,10 @@ impl Player<'_> {
             self.book.ids += 1;
             wrapped.iter_mut().for_each(|r| r.depth += 1);
             let id = self.book.ids;
+            // What else was in it comes back to the new one.
+            let homes = self.book.homes.values_mut().flatten();
+            let same = homes.filter(|h| h.0.id == home.id);
+            same.for_each(|h| h.0.id = id);
             wrapped.insert(
                 0,
                 Row {
@@ -1263,16 +1310,22 @@ impl Player<'_> {
                     } else {
                         (before, after)
                     };
+                    // One that was written in since stays as it is, also when
+                    // it says the same again. The desk only says how many.
+                    let left = self.desk.app.msg.contains("changed since") && {
+                        let mut nodes = self.desk.app.project.nodes.iter();
+                        let path = self.book.paths.get(id);
+                        let now = nodes.find(|n| Some(&n.path) == path);
+                        now.is_some_and(|n| words_of(&n.body) == words_of(from))
+                    };
                     let scene = &mut self.book.leaves.get_mut(id).unwrap().scene;
-                    // One that was written in since stays as it is.
-                    let left = self.desk.app.msg.contains("changed since");
                     if words_of(scene.raw()) == words_of(from) && !left {
                         push(scene, to);
                     }
                 }
                 let shape = self.book.shape.clone();
                 self.settle_tree(shape)?;
-                self.fresh();
+                self.fresh(back);
             }
         }
         if back {
@@ -1283,7 +1336,8 @@ impl Player<'_> {
         Ok(())
     }
 
-    fn fresh(&mut self) {
+    fn fresh(&mut self, taken_back: bool) {
+        self.taken_back = taken_back;
         let raw = |(id, leaf): (&usize, &Leaf)| (*id, leaf.scene.raw().to_string());
         self.replaced = Some(self.book.leaves.iter().map(raw).collect());
     }
@@ -1478,6 +1532,11 @@ impl Player<'_> {
             return Ok(());
         };
         let was = self.book.leaves[&id].scene.now.clone();
+        // There are no comments in a piece of Typst.
+        let fences = was[..=y].iter().filter(|p| p.words().starts_with("```"));
+        if fences.count() % 2 == 1 {
+            return Ok(());
+        }
         let words = format!(
             "{} {}",
             self.words.next(dice).trim(),
@@ -1605,7 +1664,7 @@ impl Player<'_> {
         }
         self.book.undo.push(Change::Words(scenes));
         self.book.redo.clear();
-        self.fresh();
+        self.fresh(false);
         Ok(())
     }
 
@@ -1704,7 +1763,18 @@ impl Player<'_> {
         if !book.finish(crate::book_file::WAIT) {
             return fault("the project file doesn't close", "");
         }
-        let store = grimoire_book::store::Store::open(&self.book.root).unwrap();
+        // One that was put away a moment ago may still be finishing there.
+        let mut tries = 0;
+        let store = loop {
+            match grimoire_book::store::Store::open(&self.book.root) {
+                Ok(store) => break store,
+                Err(e) if e.is::<grimoire_book::store::Busy>() && tries < 600 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => return fault("the project file doesn't open", format!("{e:#}")),
+            }
+        };
         let mut there: BTreeMap<String, usize> = BTreeMap::new();
         for word in store.book.working().words() {
             *there.entry(word).or_default() += 1;
@@ -1845,6 +1915,7 @@ fn play(thread: usize, steps: &[(Step, u64)], round: &mut Round) {
         with_book,
         other: first_look(&other),
         replaced: None,
+        taken_back: false,
         notes: Vec::new(),
     };
     player.start_book();

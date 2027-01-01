@@ -168,6 +168,12 @@ pub fn is_break(p: &Para) -> bool {
         && grimoire_core::prose::is_scene_break(&p.words())
 }
 
+/// Nothing but signs, with the one of what it is. The app goes by all of them,
+/// and by the one for a line break.
+fn stands_alone(p: &Para) -> bool {
+    !p.goes_on && grimoire_core::prose::is_scene_break(&(p.block.sign() + &p.words()))
+}
+
 /// What a line is that nobody has read before, by the rules of the help.
 /// `last` is the number of the last item above it.
 pub fn interpret(words: &str, last: u32, continued: bool) -> (Block, String) {
@@ -227,7 +233,20 @@ pub fn half(p: &Para) -> bool {
 /// italics as a whole or not at all, so the page can show it.
 pub fn unclear(p: &Para) -> bool {
     let word = |l: &Letter| !l.c.is_whitespace() && !l.kind.whole();
+    // What came in takes the look of one side, and half a word on the other
+    // side has to go with it.
+    let between = || {
+        let mut last = None;
+        p.letters.windows(2).any(|two| {
+            last = two[0].look.or(last);
+            word(&two[0])
+                && word(&two[1])
+                && two[0].look.is_none()
+                && matches!((last, two[1].look), (Some(a), Some(b)) if a != b)
+        })
+    };
     p.letters.iter().any(|l| "*\\".contains(l.c))
+        || between()
         || p.letters.windows(2).any(|two| {
             word(&two[0]) && word(&two[1]) && {
                 let looks = (two[0].look, two[1].look);
@@ -419,7 +438,9 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
                 return fault("the first item of a list isn't first any more", both(i));
             }
             last = n;
-        } else if !continued && (matches!(p.block, Block::Heading(_)) || is_break(p)) {
+        } else if !continued
+            && (matches!(p.block, Block::Heading(_)) || is_break(p) || stands_alone(p))
+        {
             last = 0;
         }
         continued = p.goes_on;
@@ -547,7 +568,9 @@ impl Edit {
     pub fn newline(&mut self) {
         if self.draw_out() {
             let y = self.caret.0;
-            self.put(y..y, vec![(Para::default(), Touch::Kept)]);
+            // The empty line above it is set to the same side, as with any Enter.
+            let above = self.text[y].empty_beside();
+            self.put(y..y, vec![(above, Touch::Kept)]);
             self.caret = (y + 1, 0);
             return;
         }
@@ -633,7 +656,8 @@ impl Edit {
     /// Shift-Enter.
     pub fn line_break(&mut self) {
         let (y, k) = self.caret;
-        if self.text[y].block == Block::Quote || k == 0 || is_break(&self.text[y]) {
+        let p = &self.text[y];
+        if p.block == Block::Quote || k == 0 || is_break(p) || stands_alone(p) {
             return self.newline();
         }
         let p = self.text[y].clone();
@@ -663,7 +687,13 @@ impl Edit {
     fn joined(a: Para, b: Para) -> (Para, usize) {
         let k = a.letters.len();
         if b.letters.is_empty() {
-            if a == Para::default() {
+            // Nor does a line break make more of an empty line.
+            let empty = Para {
+                goes_on: false,
+                ..a.clone()
+            };
+            let plain = b.block == Block::Text && b.side == Side::Left;
+            if a == Para::default() || empty == Para::default() && !plain {
                 return (b, 0);
             }
             let goes_on = false;
@@ -771,13 +801,18 @@ impl Edit {
         let alone = k == old.letters.len();
         old.goes_on |= std::mem::take(&mut self.broke) && !whole;
         // The desk receives plain text from either clipboard. A dash starts
-        // an item only when the pasted line stands on its own.
+        // an item only when the pasted line stands on its own, and an empty
+        // line in the middle of a paragraph doesn't.
+        let middle = end == 0 && old.goes_on && y > 0 && self.text[y - 1].goes_on;
         let mut lines = lines.to_vec();
         for (i, (line, _)) in lines.iter_mut().enumerate() {
-            if (i != 0 || k == 0 && old.block == Block::Text && old.side == Side::Left)
+            if !middle
+                && (i != 0 || k == 0 && old.block == Block::Text && old.side == Side::Left)
                 && (i != end || alone)
                 && line.block == Block::Text
                 && line.words().starts_with("- ")
+                // In italics or bold it's a dash.
+                && line.letters[0].look.is_none_or(|look| look == [false; 2])
             {
                 line.block = Block::Bullet;
                 line.letters.drain(..2);
@@ -807,6 +842,23 @@ impl Edit {
             self.insert(&new.words());
             self.text[y].letters[k..k + n].clone_from_slice(&new.letters);
             return;
+        }
+        // Behind a line break there are no items, so the first that's pasted
+        // there is words, and so can those be that count on from it.
+        let item = |p: &Para| matches!(p.block, Block::Number(_));
+        if k == 0 && y > 0 && self.text[y - 1].goes_on && item(&lines[0].0) {
+            for (i, (line, touch)) in lines.iter_mut().enumerate() {
+                if !item(line) {
+                    continue;
+                }
+                if i > 0 && line.block == Block::Number(1) {
+                    break;
+                }
+                let sign = line.block.sign();
+                line.letters.splice(0..0, sign.chars().map(Letter::new));
+                line.block = Block::Text;
+                *touch = Touch::Item;
+            }
         }
         let mut new = lines.clone();
         let alone: Vec<String> = lines.iter().map(|l| l.0.words()).collect();

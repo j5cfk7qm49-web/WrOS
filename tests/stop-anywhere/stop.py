@@ -219,8 +219,8 @@ NAMES = {"openat", "mkdir", "mkdirat", "link", "linkat", "rename", "renameat", "
 def unflushed(log):
     """For each call of the work: the files whose words weren't flushed right
     before it. And for each time WrOS spoke: those files, and the names whose
-    folder wasn't flushed since."""
-    dirty, names, before, spoken = set(), {}, [], []
+    folder wasn't flushed since. And the places a file was taken from."""
+    dirty, names, before, spoken, left = set(), {}, [], [], set()
 
     def moved(p, a, b):
         return b + p[len(a):] if p == a or p.startswith(a + "/") else p
@@ -243,16 +243,18 @@ def unflushed(log):
         elif call == "swap":
             dirty = {moved(p, a, b) if moved(p, a, b) != p else moved(p, b, a) for p in dirty}
         elif call.startswith("rename"):
+            left.add(a)
             dirty = {moved(p, a, b) for p in dirty if p != b}
             names = {moved(d, a, b): {moved(p, a, b) for p in some} for d, some in names.items()}
         elif call.startswith("link") and a in dirty:
             dirty.add(b)
         elif call.startswith("unlink"):
             dirty.discard(a)
+            left.add(a)
         if call in NAMES:
             for p in filter(None, (a, b)):
                 names.setdefault(os.path.dirname(p.rstrip("/")), set()).add(p)
-    return before, spoken
+    return before, spoken, left
 
 
 def plain(p, base):
@@ -584,7 +586,7 @@ class Tool:
         self.baselines()
         print(f"{len(self.calls)} calls in {self.args.work}: "
               + ", ".join(f"{k} {n}" for k, n in collections.Counter(c["call"] for c in self.calls).most_common()))
-        loose, spoken = unflushed(self.out / "whole.log")
+        loose, spoken, _ = unflushed(self.out / "whole.log")
         for n, what, files, names in spoken:
             for kind, some in (("words", files), ("a name", names)):
                 for p in dict.fromkeys(plain(p, "/".join(p.split("/")[:self.args.deep])) for p in some):
