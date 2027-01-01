@@ -168,6 +168,12 @@ pub fn is_break(p: &Para) -> bool {
         && grimoire_core::prose::is_scene_break(&p.words())
 }
 
+/// Nothing but signs, with the one of what it is. The app goes by all of them,
+/// and by the one for a line break.
+fn stands_alone(p: &Para) -> bool {
+    !p.goes_on && grimoire_core::prose::is_scene_break(&(p.block.sign() + &p.words()))
+}
+
 /// What a line is that nobody has read before, by the rules of the help.
 /// `last` is the number of the last item above it.
 pub fn interpret(words: &str, last: u32, continued: bool) -> (Block, String) {
@@ -399,7 +405,9 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
                 return fault("the first item of a list isn't first any more", both(i));
             }
             last = n;
-        } else if !continued && (matches!(p.block, Block::Heading(_)) || is_break(p)) {
+        } else if !continued
+            && (matches!(p.block, Block::Heading(_)) || is_break(p) || stands_alone(p))
+        {
             last = 0;
         }
         continued = p.goes_on;
@@ -615,7 +623,8 @@ impl Edit {
     /// Shift-Enter.
     pub fn line_break(&mut self) {
         let (y, k) = self.caret;
-        if self.text[y].block == Block::Quote || k == 0 || is_break(&self.text[y]) {
+        let p = &self.text[y];
+        if p.block == Block::Quote || k == 0 || is_break(p) || stands_alone(p) {
             return self.newline();
         }
         let p = self.text[y].clone();
