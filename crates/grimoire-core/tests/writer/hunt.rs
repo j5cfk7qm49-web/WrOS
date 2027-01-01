@@ -118,7 +118,10 @@ fn all_of<A: Clone + Sync>(
 ) -> (usize, String) {
     let one = number("WROS_PLAY_SEED");
     let from = one.unwrap_or(number("WROS_PLAY_FROM").unwrap_or(0));
-    let runs = one.map_or(number("WROS_PLAY_RUNS").unwrap_or(runs), |n| n + 1);
+    let runs = one.map_or(number("WROS_PLAY_RUNS").unwrap_or(runs), |n| {
+        n.checked_add(1)
+            .expect("the very last seed there is can't be played")
+    });
     let all = number("WROS_PLAY_ALL") == Some(1);
     let threads = number("WROS_PLAY_THREADS").map_or(threads, |n| n as usize);
     assert!(threads > 0, "nobody would play");

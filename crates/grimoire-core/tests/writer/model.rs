@@ -259,6 +259,23 @@ pub fn unclear(p: &Para) -> bool {
         })
 }
 
+/// Is the word that letter `k` is in one of those? A star or a backslash can
+/// belong to any word of the paragraph.
+fn unclear_at(p: &Para, k: usize) -> bool {
+    if p.letters.iter().any(|l| "*\\".contains(l.c)) {
+        return true;
+    }
+    let gap = |l: &Letter| l.c.is_whitespace();
+    let k = k.min(p.letters.len());
+    let from = p.letters[..k].iter().rposition(gap).map_or(0, |at| at + 1);
+    let to = (p.letters[k..].iter().position(gap)).map_or(p.letters.len(), |at| k + at);
+    let word = Para {
+        letters: p.letters[from..to.max(from)].to_vec(),
+        ..p.clone()
+    };
+    unclear(&word)
+}
+
 pub fn starless(p: &Para) -> String {
     p.words().replace(['*', '\\'], "")
 }
@@ -417,8 +434,17 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             return fault("a line break inside a paragraph changed", both(i));
         }
         let pairs = p.letters.iter().zip(&w.letters);
-        let blurred = halved && (unclear(p) || unclear(&w));
-        for (a, b) in pairs.filter(|_| !blurred) {
+        // A word that's half in italics can be shown one way or the other. That
+        // says nothing about the word beside it.
+        // Where a word has half a look already, the key for it may not be able
+        // to do anything, and then it does nothing at all. And words that come
+        // up against such a word may have to take its look, or it theirs.
+        let looks = |p: &Para| p.letters.iter().map(|l| l.look).collect::<Vec<_>>();
+        let all = halved
+            && unclear(&w)
+            && (before.get(i)).is_none_or(|b| b.words() != w.words() || looks(b) == looks(p));
+        let blurred = |k: usize| all || halved && (unclear_at(p, k) || unclear_at(&w, k));
+        for (_, (a, b)) in pairs.enumerate().filter(|(k, _)| !blurred(*k)) {
             // A comment that's cut in two, or typed beside, is one again or
             // it isn't. Nobody loses a word by that.
             let loose = !untouched && !a.kind.whole() && !b.kind.whole();
@@ -567,7 +593,6 @@ impl Edit {
             (Some(a), Some(b)) if a.kind == b.kind && !a.kind.whole() => a.kind,
             _ => Kind::Word,
         };
-        let was = sign_of(&p.words());
         // What a cut left of a heading or an item is one again with words.
         let bare = p.block == Block::Text && all_signs(&p.words().replace('\\', ""));
         let new = words.chars().map(|c| Letter {
@@ -579,13 +604,7 @@ impl Edit {
         // Only what stands at the start says what a line is.
         let sign = sign_of(&p.words());
         self.touch[y] = if p.block == Block::Text && k < sign {
-            // Something typed in the middle of what looks like one can go
-            // either way.
-            if k < was || k + n < sign && n == 1 {
-                Touch::Either
-            } else {
-                Touch::Typed
-            }
+            Touch::Typed
         } else if bare && sign > 0 && !all_signs(&p.words().replace('\\', "")) {
             Touch::Either
         } else {

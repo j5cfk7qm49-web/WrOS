@@ -265,8 +265,7 @@ fn words_copied_between_stars_that_show_are_those_chosen() {
             let copied = e.selected_text().unwrap();
             let words = shown(&page(&copied)).remove(0).1;
             let want: String = all.chars().skip(from).take(to - from).collect();
-            let letters = |s: &str| s.replace('*', "");
-            assert_eq!(letters(&words), letters(&want), "{from}..{to} {copied:?}");
+            assert_eq!(words, want, "{from}..{to} {copied:?}");
         }
     }
 }

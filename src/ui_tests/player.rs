@@ -404,7 +404,7 @@ const STEPS: [(Step, usize); 23] = [
 ];
 
 fn script(seed: u64) -> Vec<(Step, u64)> {
-    let mut dice = Dice(seed.wrapping_mul(7919) + 1);
+    let mut dice = Dice(seed.wrapping_mul(7919).wrapping_add(1));
     let all: usize = STEPS.iter().map(|s| s.1).sum();
     (0..40)
         .map(|_| {

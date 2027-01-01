@@ -46,7 +46,7 @@ fn a_page_keeps_every_word_whatever_a_writer_does() {
         300,
         4,
         |seed| {
-            let mut dice = Dice(seed.wrapping_mul(7919) + 1);
+            let mut dice = Dice(seed.wrapping_mul(7919).wrapping_add(1));
             (0..40).map(|_| (any(&mut dice), dice.next())).collect()
         },
         |_, acts, round| play(acts, round),

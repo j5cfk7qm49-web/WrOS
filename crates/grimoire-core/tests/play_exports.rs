@@ -76,10 +76,20 @@ fn spaced(words: &str) -> String {
     words.join(" ").replace(" -", "-").replace("- ", "-")
 }
 
-/// No two words of `want` became one.
+/// No two words of `want` became one, and none became one with what's before
+/// or behind it. The number of a note may stand right behind a word.
 fn apart(there: &str, want: &[String], at: &str) -> Result<(), Fault> {
     let there = spaced(there);
-    match want.iter().find(|words| !there.contains(&spaced(words))) {
+    let alone = |words: &String| {
+        let words = spaced(words);
+        there.match_indices(&words).any(|(k, _)| {
+            let (before, after) = (&there[..k], &there[k + words.len()..]);
+            let joins = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+            (words.starts_with('-') || !joins(before.chars().next_back()))
+                && (words.ends_with('-') || !joins(after.chars().next()))
+        })
+    };
+    match want.iter().find(|words| !alone(words)) {
         Some(words) => fault(
             &format!("words run into each other in {at}"),
             format!("{}\nshould be in\n{there}\n", spaced(words)),
@@ -93,6 +103,9 @@ fn two_words_that_became_one_are_a_fault() {
     let want = ["the red lamp".to_string()];
     assert!(apart("So the red\nlamp went out.", &want, "a test").is_ok());
     assert!(apart("So the redlamp went out.", &want, "a test").is_err());
+    let want = ["the red lamp".to_string(), "the blue sea".to_string()];
+    assert!(apart("the red lamp1 the blue sea", &want, "a test").is_ok());
+    assert!(apart("the red lampthe blue sea", &want, "a test").is_err());
 }
 
 /// The words of a scene, paragraph by paragraph, and those of its footnotes.
@@ -213,7 +226,7 @@ fn unzipped(path: &Path, name: &str) -> Option<String> {
     Some(out)
 }
 
-/// All the text between tags, with a line for each paragraph.
+/// All the text between tags, with a line for each of `ends`.
 fn text_of(xml: &str, only: Option<&str>, ends: &[&str]) -> String {
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
@@ -239,7 +252,9 @@ fn text_of(xml: &str, only: Option<&str>, ends: &[&str]) -> String {
 fn word_text(path: &Path) -> (String, String) {
     let part = |name| {
         let xml = unzipped(path, name);
-        xml.map_or(String::new(), |xml| text_of(&xml, Some("t"), &["p"]))
+        xml.map_or(String::new(), |xml| {
+            text_of(&xml, Some("t"), &["p", "br", "tab"])
+        })
     };
     (part("word/document.xml"), part("word/footnotes.xml"))
 }
@@ -274,7 +289,7 @@ fn epub_text(path: &Path) -> String {
         out.push_str(&text_of(
             &page,
             None,
-            &["p", "li", "h1", "h2", "h3", "h4", "h5", "h6"],
+            &["p", "br", "li", "h1", "h2", "h3", "h4", "h5", "h6"],
         ));
         out.push('\n');
     }
@@ -530,10 +545,17 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
         markdown: true,
         ..ExportOptions::default()
     };
+    // Only a scene that has both is refused, or one with a typed `<i>`.
+    let listed = all.iter().filter(|r| r.1).any(|(_, _, _, body)| {
+        let page = read_afresh(body.trim_matches('\n'));
+        let list = |p: &writer::model::Para| matches!(p.block, Block::Bullet | Block::Number(_));
+        let note = |p: &writer::model::Para| p.letters.iter().any(|l| l.kind == Kind::Footnote);
+        (page.iter().any(list) || body.contains("<i>")) && page.iter().any(note)
+    });
     let out = match export(&p, &opts) {
         Ok(out) => out,
         Err(_) if want.is_empty() => return Ok(()),
-        Err(e) if e.to_string().contains("this footnoted scene contains") => {
+        Err(e) if listed && e.to_string().contains("this footnoted scene contains") => {
             round.did("isn't exported, and it says why", String::new());
             return Ok(());
         }
@@ -645,7 +667,7 @@ fn every_word_goes_out_and_comes_back() {
         "exports",
         40,
         4,
-        |seed| vec![Seed(seed.wrapping_mul(7919) + 3)],
+        |seed| vec![Seed(seed.wrapping_mul(7919).wrapping_add(3))],
         play,
     );
 }
