@@ -1662,6 +1662,7 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
         let at = crate::clean::At {
             scan: *scan,
             source: source[y],
+            ..Default::default()
         };
         let kind = at.kind(lines[y]);
         let count = rest[..rest.len() - after.len()]
@@ -1673,6 +1674,7 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
             *scan = crate::clean::At {
                 scan: *scan,
                 source,
+                ..Default::default()
             }
             .after(line);
         }
@@ -1773,6 +1775,12 @@ fn md_number_escape(text: &str) -> Option<usize> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     let rest = text.get(digits..)?.strip_prefix(['.', ')'])?;
     (digits > 0 && (rest.is_empty() || rest.starts_with([' ', '\t']))).then_some(digits)
+}
+
+/// Is there a number, like that of an item, between the last line's start and here?
+fn behind_a_number(before: &str) -> bool {
+    let line = before.rsplit('\n').next().unwrap_or_default();
+    md_number_escape(line.trim_start_matches(['>', ' ', '\t'])).is_some()
 }
 
 fn md_literal_starts(text: &str) -> String {
@@ -1906,6 +1914,10 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
             }
             Event::End(TagEnd::BlockQuote(_)) => {
                 in_quote -= 1;
+                None
+            }
+            // Behind a number the star is only a word, like the number.
+            Event::Start(Tag::List(None)) if in_quote > 0 && behind_a_number(&s[..range.start]) => {
                 None
             }
             Event::Start(

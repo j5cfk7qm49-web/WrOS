@@ -234,6 +234,41 @@ pub(crate) fn can_carry_break(words: &str, scan: Scan) -> bool {
 pub(crate) struct At {
     pub(crate) scan: Scan,
     pub(crate) source: bool,
+    pub(crate) noted: Noted,
+}
+
+/// The notes of a line that go on beyond it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Noted {
+    /// It begins in a note that was opened above.
+    pub(crate) from: bool,
+    /// It ends in one that is closed further down.
+    pub(crate) on: bool,
+}
+
+/// What [`crate::notes::note_ranges`] says about each of these lines.
+pub(crate) fn noted<T: AsRef<str>>(lines: &[T]) -> Vec<Noted> {
+    let mut noted = vec![Noted::default(); lines.len()];
+    if !lines.iter().any(|line| line.as_ref().contains("%%")) {
+        return noted;
+    }
+    let text = lines.iter().map(AsRef::as_ref).collect::<Vec<_>>();
+    let notes = crate::notes::note_ranges(&text.join("\n"));
+    let mut notes = notes.into_iter().peekable();
+    let mut start = 0;
+    for (line, noted) in text.iter().zip(&mut noted) {
+        let end = start + line.len();
+        while let Some(&(a, b)) = notes.peek().filter(|&&(a, _)| a < end.max(start + 1)) {
+            noted.from |= a < start;
+            noted.on = b > end;
+            if noted.on {
+                break;
+            }
+            notes.next();
+        }
+        start = end + 1;
+    }
+    noted
 }
 
 impl At {
@@ -243,7 +278,14 @@ impl At {
                 continued: true,
                 ..Scan::default()
             },
-            source: false,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn noted(self, from: bool, on: bool) -> Self {
+        Self {
+            noted: Noted { from, on },
+            ..self
         }
     }
 
@@ -253,7 +295,7 @@ impl At {
         } else {
             Self {
                 scan: Scan::for_block(block),
-                source: false,
+                ..Self::default()
             }
         }
     }
@@ -282,9 +324,14 @@ pub(crate) fn paragraphs<T: AsRef<str>>(lines: &[T]) -> Vec<At> {
     let mut scan = Scan::default();
     source_lines(lines)
         .into_iter()
+        .zip(noted(lines))
         .zip(lines)
-        .map(|(source, text)| {
-            let at = At { scan, source };
+        .map(|((source, noted), text)| {
+            let at = At {
+                scan,
+                source,
+                noted,
+            };
             scan = at.after(text.as_ref());
             at
         })
@@ -364,13 +411,20 @@ pub struct Cell {
 }
 
 /// Signs around some words that belong to them: a note's fences, a link's
-/// brackets.
+/// brackets. A note that goes on in another line has a fence less here, or none.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Wrap {
     from: usize,
     open: usize,
     close: usize,
     to: usize,
+}
+
+impl Wrap {
+    /// Is a fence of it in another line?
+    fn goes_on(&self) -> bool {
+        self.from == self.open || self.close == self.to
+    }
 }
 
 /// A line, read.
@@ -405,6 +459,7 @@ pub(crate) fn plain(line: &str, at: At) -> bool {
     !line.contains(['*', '_', '[', '%', '\\'])
         && Side::of(line).0 == Side::Left
         && at.kind(line).1 == 0
+        && at.noted == Noted::default()
 }
 
 impl Line {
@@ -473,7 +528,14 @@ impl Line {
         let end = chars.len() - usize::from(line.goes_on);
 
         // Marks are looked for in the line without what is one thing.
-        let pieces = typst_text::atoms(body);
+        let noted = at.noted;
+        let shut = body.find("%%").filter(|_| noted.from);
+        let above = if noted.from {
+            shut.map_or(body.len(), |i| i + 2)
+        } else {
+            0
+        };
+        let pieces = typst_text::atoms_after(body, above);
         let mut bare = chars.clone();
         for p in &pieces {
             p.mask_marks(&mut bare[index(p.start)..index(p.end)]);
@@ -503,20 +565,26 @@ impl Line {
                     What::Cite => (0, 0, Kind::Cite),
                     What::Footnote => (0, 0, Kind::Footnote),
                     What::Picture => (0, 0, Kind::Picture),
+                    What::Note if from == 0 && noted.from => {
+                        (0, if shut.is_some() { 2 } else { 0 }, Kind::Note)
+                    }
+                    What::OpenNote if noted.on => (2, 0, Kind::Note),
                     What::OpenNote => (0, 0, Kind::Note),
                     What::Note => (2, 2, Kind::Note),
                     What::Name => (find('|').map_or(2, |b| b + 1), 2, Kind::Link),
                     What::Link => (1, to - from - find(']').unwrap_or(1), Kind::Link),
                 };
+                let apart = kind == Kind::Note
+                    && (from == 0 && noted.from || p.what == What::OpenNote && noted.on);
+                let to = if apart { to.min(end) } else { to };
                 // A note with nothing in it is its fences, or nobody would
                 // find it.
                 let empty = to - from <= before + after;
                 if kind.whole() {
                     line.cells.push(cell(from, to, '\u{fffc}', kind, None));
                 } else {
-                    let (before, after) = if empty { (0, 0) } else { (before, after) };
-                    let wrap = (before > 0).then_some(line.wraps.len());
-                    if before > 0 {
+                    let wrap = (!empty && (before > 0 || apart)).then_some(line.wraps.len());
+                    if wrap.is_some() || apart {
                         line.wraps.push(Wrap {
                             from: at(from),
                             open: at(from + before),
@@ -524,6 +592,7 @@ impl Line {
                             to: at(to),
                         });
                     }
+                    let (before, after) = if empty { (0, 0) } else { (before, after) };
                     for (n, &c) in chars
                         .iter()
                         .enumerate()
@@ -562,11 +631,24 @@ impl Line {
                 }
                 continue;
             }
-            let escaped = chars[i] == '\\' && i + 1 < end && prose::escapable(chars[i + 1]);
+            let escaped = chars[i] == '\\'
+                && i + 1 < end
+                && prose::escapable(chars[i + 1])
+                && pieces.peek().is_none_or(|p| index(p.start) != i + 1);
             let to = i + 1 + usize::from(escaped);
             line.cells
                 .push(cell(i, to, chars[to - 1], Kind::Word, None));
             i = to;
+        }
+        if noted.from && end == 0 {
+            // An empty line in a note is in it too.
+            let here = at(0);
+            line.wraps.push(Wrap {
+                from: here,
+                open: here,
+                close: here,
+                to: here,
+            });
         }
         line
     }
@@ -649,6 +731,59 @@ impl Line {
         self.wraps.iter().position(|w| w.open <= x && x <= w.close)
     }
 
+    /// The words at `x` in a note that goes on in another line: where a line
+    /// parted there is parted, and whether that's in the note.
+    pub(crate) fn in_noted(&self, x: usize) -> (usize, Option<usize>) {
+        let here = |w: &Wrap| w.goes_on() && w.from <= x && x <= w.to;
+        // The one that opens here, where another ends.
+        let Some(n) = self.wraps.iter().rposition(here) else {
+            return (x, None);
+        };
+        let w = &self.wraps[n];
+        if w.from < w.open && x <= w.open {
+            (w.from, None)
+        } else if w.close < w.to && x >= w.close {
+            (w.to, None)
+        } else {
+            (x, Some(n))
+        }
+    }
+
+    /// Is what stands at `x` in a note that goes on in another line?
+    pub(crate) fn noted_at(&self, x: usize) -> bool {
+        self.in_noted(x).1.is_some()
+    }
+
+    /// The char where a note begins that is never closed. It ends with the line.
+    fn open_note(&self) -> Option<usize> {
+        let fence = |c: &Cell| c.kind == Kind::Note && c.wrap.is_none();
+        let first = self
+            .cells
+            .iter()
+            .rposition(|c| !fence(c))
+            .map_or(0, |n| n + 1);
+        let note = &self.cells[first..];
+        let empty = note.len() == 4 && note.iter().all(|c| c.c == '%');
+        let on = self
+            .wraps
+            .last()
+            .is_some_and(|w| w.goes_on() && w.to == self.end());
+        (!empty && !on).then(|| note.first().map(|c| c.from))?
+    }
+
+    /// The cells without those at either end that are in such a note. Marks
+    /// around them would have their other half out of reach.
+    pub(crate) fn not_noted(&self, mut cells: Range<usize>) -> Range<usize> {
+        let noted = |n: usize| self.cells[n].wrap.is_some_and(|w| self.wraps[w].goes_on());
+        while !cells.is_empty() && noted(cells.start) {
+            cells.start += 1;
+        }
+        while !cells.is_empty() && noted(cells.end - 1) {
+            cells.end -= 1;
+        }
+        cells
+    }
+
     /// What a letter typed at `x` would look like.
     pub fn look_at(&self, x: usize) -> Look {
         let n = self.looks.partition_point(|&(at, _)| at <= x);
@@ -725,7 +860,8 @@ fn build(front: &str, parts: &[Part<'_>]) -> String {
         Some(r) if r.italic == italic && r.bold == bold => r.text.push_str(&text),
         _ => runs.push(Run { text, italic, bold }),
     };
-    for part in parts {
+    for (n, part) in parts.iter().enumerate() {
+        let after = parts[n + 1..].iter().find_map(|p| p.cells.first());
         let mut i = 0;
         while i < part.cells.len() {
             let cell = &part.cells[i];
@@ -747,10 +883,12 @@ fn build(front: &str, parts: &[Part<'_>]) -> String {
                 i = end;
                 continue;
             }
-            let next = part.cells.get(i + 1).map(|n| n.c);
-            let text = if cell.kind.whole() || cell.to - cell.from > 1 || atom(cell.c) {
+            let next = part.cells.get(i + 1).or(after);
+            let sign = |n: &Cell| n.wrap.is_some() || !n.c.is_alphanumeric() && n.c != ' ';
+            let fence = cell.kind == Kind::Note;
+            let text = if cell.kind.whole() || cell.to - cell.from > 1 || fence || atom(cell.c) {
                 hold(&mut held, raw(part.chars, cell.from, cell.to))
-            } else if cell.c == '\\' && next.is_some_and(|n| !n.is_alphanumeric() && n != ' ') {
+            } else if cell.c == '\\' && next.is_some_and(sign) {
                 hold(&mut held, "\\\\".into())
             } else {
                 cell.c.to_string()
@@ -965,7 +1103,10 @@ pub(crate) fn insert(text: &str, x: usize, typed: &str, look: Look, at: At) -> C
 /// The line without what stands between two places.
 pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
     let line = Line::read(text, at);
-    let kept = At::for_block(line.block);
+    let kept = At {
+        noted: at.noted,
+        ..At::for_block(line.block)
+    };
     let gone = line.between(a, b);
     let x = line.stand(a);
     if gone.is_empty() {
@@ -978,7 +1119,27 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
     } else {
         line.look_at(x)
     };
-    let want = [&line.cells[..gone.start], &line.cells[gone.end..]].concat();
+    // A fence with its other half in another line stays, and shows itself when
+    // nothing else is left of the note here.
+    let left = |w: usize| {
+        let is = |c: &Cell| c.wrap == Some(w);
+        line.cells[gone.clone()].iter().any(is)
+            && !line.cells[..gone.start].iter().any(is)
+            && !line.cells[gone.end..].iter().any(is)
+    };
+    let fences: Vec<Cell> = (line.wraps.iter().enumerate())
+        .filter(|&(n, w)| w.goes_on() && left(n))
+        .flat_map(|(_, w)| (w.from..w.open).chain(w.close..w.to))
+        .map(|from| Cell {
+            from,
+            to: from + 1,
+            c: '%',
+            look: PLAIN,
+            kind: Kind::Note,
+            wrap: None,
+        })
+        .collect();
+    let want = [&line.cells[..gone.start], &fences, &line.cells[gone.end..]].concat();
     // Their own letters, and the fences of a note with nothing left in it.
     let mut drop = vec![false; line.len];
     for c in &line.cells[gone.clone()] {
@@ -989,7 +1150,7 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
         wraps[w] = true;
     }
     for (wrap, kept) in line.wraps.iter().zip(wraps) {
-        if !kept {
+        if !kept && !wrap.goes_on() {
             drop[wrap.from..wrap.open].fill(true);
             drop[wrap.close..wrap.to].fill(true);
         }
@@ -1022,13 +1183,21 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
     Changed::at(made, x, look, kept)
 }
 
+/// `text` with a fence to end the note whose words begin at char `words`.
+pub(crate) fn shut_note(text: &str, words: usize) -> String {
+    // A percent sign at its end would be half of the fence.
+    let percent = text.ends_with('%') && text.chars().count() > words;
+    let space = if percent { " " } else { "" };
+    format!("{text}{space}%%")
+}
+
 /// The two lines that `text` makes when it's parted at `x`, and the look that
 /// goes on in the second. That one has no sign in front of it: it's for the
 /// one who asked to say what it is.
 pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
     let line = Line::read(text, at);
     let chars: Vec<char> = text.chars().collect();
-    let x = x.clamp(line.front, chars.len());
+    let (x, inside) = line.in_noted(x.clamp(line.front, chars.len()));
     let look = line.look_at(x);
     let (left, right) = line.cells.split_at(line.slot(x));
     let (side, words) = Side::of(text);
@@ -1048,14 +1217,39 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
         let read = Line::read(s, at);
         same(&read.cells, want)
     };
-    if line.wrap_at(x).is_none()
+    // A note that goes on does so in both, without a fence more.
+    let on = at.noted.on;
+    let for_words = At::for_words().noted(inside.is_some(), on);
+    let at = at.noted(at.noted.from, inside.is_some());
+    if (inside.is_some() || line.wrap_at(x).is_none())
         && !Line::read(&one, at).goes_on
         && fits(&one, left, at)
-        && fits(&two, right, At::for_words())
+        && fits(&two, right, for_words)
     {
         return (one, two, look);
     }
-    let part = |front: &str, cells: &[Cell]| {
+    // Nor does one that is never closed stop being one.
+    let end = line.end();
+    if let Some(open) = line.open_note().filter(|&open| open < x && x < end) {
+        if x <= open + 2 {
+            return (raw(&chars, 0, open), raw(&chars, open, chars.len()), look);
+        }
+        let more = if line.goes_on { "\\" } else { "" };
+        return (
+            shut_note(&raw(&chars, 0, x), open + 2),
+            shut_note(&format!("%%{}", raw(&chars, x, end)), 2) + more,
+            look,
+        );
+    }
+    let part = |front: &str, cells: &[Cell], first: bool| {
+        let mut line = line.clone();
+        if let Some(w) = inside.map(|w| &mut line.wraps[w]) {
+            if first {
+                w.to = w.close;
+            } else {
+                w.from = w.open;
+            }
+        }
         build(
             front,
             &[Part {
@@ -1065,11 +1259,11 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
             }],
         )
     };
-    let mut two = unprotect(part("", right));
+    let mut two = unprotect(part("", right, false));
     if line.goes_on {
         two.push('\\');
     }
-    let mut one = part(&line.signs(), left);
+    let mut one = part(&line.signs(), left, true);
     protect(&line, &mut one, at);
     (one, two, look)
 }
@@ -1098,9 +1292,10 @@ fn before_words(text: &str, at: At) -> Line {
 
 /// Words that come to stand behind others. A sign they begin with, `from` that
 /// many letters on, is one no more.
-fn behind_words(text: &str, from: usize) -> Line {
+fn behind_words(text: &str, from: usize, noted: Noted) -> Line {
+    let at = At::for_words().noted(noted.from, noted.on);
     if prose::is_scene_break(text) {
-        let mut line = Line::read(&format!("x{text}"), At::for_words());
+        let mut line = Line::read(&format!("x{text}"), at);
         line.cells.remove(0);
         for cell in &mut line.cells {
             (cell.from, cell.to) = (cell.from - 1, cell.to - 1);
@@ -1108,7 +1303,7 @@ fn behind_words(text: &str, from: usize) -> Line {
         line.looks.clear();
         return line;
     }
-    let mut line = Line::read(text, At::for_words());
+    let mut line = Line::read(text, at);
     let cells = Line::as_typed(text).cells;
     let from = from.min(line.front);
     let signs = cells[from..line.front].to_vec();
@@ -1119,8 +1314,8 @@ fn behind_words(text: &str, from: usize) -> Line {
 }
 
 /// The second of two sides, as it stands behind the first.
-fn second_side(text: &str) -> Line {
-    behind_words(text, Side::of(text).0.sign().len())
+fn second_side(text: &str, noted: Noted) -> Line {
+    behind_words(text, Side::of(text).0.sign().len(), noted)
 }
 
 /// [`split`], for a line that was just made of two `sides`. What the line
@@ -1165,7 +1360,7 @@ pub(crate) fn insert_sides(
     };
     let left = insert(a, a.chars().count(), typed, look, at);
     let made = join_words(&left.line, b, at);
-    let right = second_side(b);
+    let right = second_side(b, Noted::default());
     let want = [&Line::read(&left.line, at).cells[..], &right.cells].concat();
     let read = |line: &str| Line::read(line, at).cells;
     let (is, other) = (read(&now.line), read(&made.line));
@@ -1185,18 +1380,141 @@ pub(crate) fn insert_sides(
     now
 }
 
+/// What is pasted into a note, as words of it: another note's fences would end
+/// this one, and the rest of it would be in the book.
+fn words_of_note(typed: &str) -> String {
+    let mut words = typed.replace("%%", "");
+    while words.contains("%%") {
+        words = words.replace("%%", "");
+    }
+    words
+}
+
+/// The note that the cursor is in at `x`, if it's in one, and whether it goes
+/// on in another line.
+fn note_at(line: &Line, chars: &[char], x: usize) -> Option<(Wrap, bool)> {
+    let here = |w: &Wrap| w.open <= x && x <= w.close;
+    let note = |w: &&Wrap| here(w) && (w.goes_on() || chars[w.from] == '%');
+    if let Some(w) = line.wraps.iter().find(note) {
+        return Some((w.clone(), w.goes_on()));
+    }
+    let end = line.end();
+    let open = line.open_note().map(|from| Wrap {
+        from,
+        open: from + 2,
+        close: end,
+        to: end,
+    });
+    open.filter(here).map(|w| (w, false))
+}
+
+/// Words put into a note between two places of it, and the char after them. A
+/// percent sign of theirs makes no fence with one beside it.
+fn into_note(before: &[char], words: &str, after: &[char]) -> (String, usize) {
+    let apart = |a: Option<char>, b: Option<char>| {
+        let both = a == Some('%') && b == Some('%');
+        if both { " " } else { "" }
+    };
+    let fence = before.ends_with(&['%', '%']);
+    let first = apart(
+        before.last().copied().filter(|_| !fence),
+        words.chars().next(),
+    );
+    let last = apart(words.chars().last(), after.first().copied());
+    let made = format!("{first}{words}");
+    let x = before.len() + made.chars().count();
+    let (before, after) = (raw(before, 0, before.len()), raw(after, 0, after.len()));
+    (format!("{before}{made}{last}{after}"), x)
+}
+
+/// Lines pasted at `x`, when that's in a note: each is private too. None: it's
+/// not in one.
+pub(crate) fn paste_into_note(
+    text: &str,
+    x: usize,
+    parts: &[&str],
+    at: At,
+) -> Option<(Vec<String>, usize)> {
+    let line = Line::read(text, at);
+    let chars: Vec<char> = text.chars().collect();
+    let (note, goes_on) = note_at(&line, &chars, x)?;
+    let words: Vec<String> = parts.iter().map(|part| words_of_note(part)).collect();
+    let [first, middle @ .., last] = &words[..] else {
+        return None;
+    };
+    if goes_on {
+        let mut lines = vec![into_note(&chars[..x], first, &[]).0];
+        lines.extend_from_slice(middle);
+        let (last, x) = into_note(&[], last, &chars[x..]);
+        lines.push(last);
+        return Some((lines, x));
+    }
+    // Each line gets fences of its own, as Enter has it.
+    let fenced = |words: String| match words.trim() {
+        "" => words,
+        _ => shut_note(&format!("%%{words}"), 2),
+    };
+    let first = into_note(&chars[note.open..x], first, &[]).0;
+    let (last, x) = into_note(&[], last, &chars[x..note.close]);
+    let last = fenced(last);
+    let x = if last.starts_with("%%") { x + 2 } else { x };
+    let mut lines = vec![raw(&chars, 0, note.from) + &fenced(first)];
+    lines.extend(middle.iter().cloned().map(fenced));
+    lines.push(last + &raw(&chars, note.to, chars.len()));
+    Some((lines, x))
+}
+
+/// Something pasted into a note or the words of a link, which stays one.
+fn paste_inside(line: &Line, text: &str, x: usize, typed: &str, look: Look, at: At) -> Changed {
+    let chars: Vec<char> = text.chars().collect();
+    if note_at(line, &chars, x).is_some() {
+        let (made, x) = into_note(&chars[..x], &words_of_note(typed), &chars[x..]);
+        let look = Line::read(&made, at).look_at(x);
+        return Changed::at(made, x, look, at);
+    }
+    let new = behind_words(typed, 0, Noted::default());
+    let typed_chars: Vec<char> = typed.chars().collect();
+    let words: String = (new.cells.iter())
+        .map(|c| match c.kind {
+            Kind::Link => c.c.to_string(),
+            _ => raw(&typed_chars, c.from, c.to),
+        })
+        .collect();
+    let linked = new.cells.iter().any(|c| c.kind == Kind::Link);
+    let now = insert(text, x, if linked { &words } else { typed }, look, at);
+    let was = line.wrap_at(x).map(|w| &line.wraps[w]);
+    let after = Line::read(&now.line, at);
+    let now_chars: Vec<char> = now.line.chars().collect();
+    let still = after.wrap_at(now.x).map(|w| &after.wraps[w]);
+    match (was, still) {
+        (Some(was), Some(still))
+            if raw(&chars, was.close, was.to) == raw(&now_chars, still.close, still.to)
+                && raw(&chars, was.from, was.open) == raw(&now_chars, still.from, still.open) =>
+        {
+            now
+        }
+        // It can't stand in there, so it comes after the link.
+        (Some(was), _) => insert_pasted(text, was.to, typed, PLAIN, at),
+        (None, _) => now,
+    }
+}
+
 /// [`insert`] for something pasted, which can have italics or bold of its own.
 /// Its marks and those around it must not pair up.
 pub(crate) fn insert_pasted(text: &str, x: usize, typed: &str, look: Look, at: At) -> Changed {
-    let simply = insert(text, x, typed, look, at);
-    let mut new = behind_words(typed, 0);
     let line = Line::read(text, at);
+    let chars: Vec<char> = text.chars().collect();
+    let inside = line.wrap_at(x).is_some() || note_at(&line, &chars, x).is_some();
+    if x >= line.front && inside {
+        return paste_inside(&line, text, x, typed, look, at);
+    }
+    let simply = insert(text, x, typed, look, at);
+    let mut new = behind_words(typed, 0, Noted::default());
     if new.cells.is_empty()
         || new.cells.iter().all(|c| c.look == PLAIN)
             && !pairs_up(&line, &new, &simply.line, look, at)
         || new.goes_on
         || x < line.front
-        || line.wrap_at(x).is_some()
     {
         return simply;
     }
@@ -1250,10 +1568,15 @@ fn pairs_up(line: &Line, new: &Line, made: &str, look: Look, at: At) -> bool {
 }
 
 /// `a` with `b` right behind it, each with its own marks, and the place where
-/// they meet.
+/// they meet. They meet in no note that goes on in another line.
 pub(crate) fn beside(a: &str, b: &str, at: At) -> (String, usize) {
     let simple = (format!("{a}{b}"), a.chars().count());
-    let (one, two) = (before_words(a, at), behind_words(b, 0));
+    let noted = Noted {
+        from: false,
+        ..at.noted
+    };
+    let one = before_words(a, at.noted(at.noted.from, false));
+    let two = behind_words(b, 0, noted);
     let want = [&one.cells[..], &two.cells[..]].concat();
     if one.goes_on
         || one.cells.is_empty()
@@ -1324,7 +1647,7 @@ pub(crate) fn join(a: &str, b: &str, at_a: At, at_b: At) -> Changed {
 pub(crate) fn join_words(a: &str, b: &str, at: At) -> Changed {
     join_read(
         (a, Line::read(a, at)),
-        (b, second_side(b)),
+        (b, second_side(b, Noted::default())),
         at,
         At::for_words(),
     )
@@ -1350,19 +1673,33 @@ pub(crate) fn join_left(
     } else {
         left(a, was_a, at_a)
     };
+    let form = |block| At::for_block(block).noted(at_b.noted.from, at_b.noted.on);
     let (two, at_b) = match Line::read(was_b, at_b).block {
-        Block::Text => (second_side(b), At::for_words()),
+        Block::Text => (
+            second_side(b, at_b.noted),
+            At::for_words().noted(at_b.noted.from, at_b.noted.on),
+        ),
         // Nothing stands before it, so it's read as the line it is now.
         block if one.cells.is_empty() => {
-            let at = At::for_block(block);
+            let at = form(block);
             (Line::read(b, at), at)
         }
-        block => (left(b, was_b, at_b), At::for_block(block)),
+        block => (left(b, was_b, at_b), form(block)),
     };
     join_read((a, one), (b, two), at_a, at_b)
 }
 
 fn join_read((a, one): (&str, Line), (b, two): (&str, Line), at_a: At, at_b: At) -> Changed {
+    // A note that nothing closed ended with its line. It does still.
+    let open = one
+        .open_note()
+        .filter(|_| !at_b.noted.from && !two.cells.is_empty());
+    if let Some(open) = open {
+        let words: String = a.chars().take(one.end()).collect();
+        let a = shut_note(&words, open + 2);
+        let one = Line::read(&a, at_a);
+        return join_read((&a, one), (b, two), at_a, at_b);
+    }
     // Whichever has words says what the paragraph is.
     if two.cells.is_empty() && !takes_second(&one, &two) {
         let x = one.end();
@@ -1382,7 +1719,7 @@ fn join_read((a, one): (&str, Line), (b, two): (&str, Line), at_a: At, at_b: At)
     let simple = head.clone() + &raw(&right, two.front, right.len());
     let want = [&one.cells[..], &two.cells[..]].concat();
     let look = one.cells[k - 1].look;
-    let kept = At::for_block(one.block);
+    let kept = At::for_block(one.block).noted(at_a.noted.from, at_b.noted.on);
     if !mended && same(&Line::read(&simple, kept).cells, &want) {
         return Changed::at(simple, head.chars().count(), look, kept);
     }
@@ -1457,8 +1794,12 @@ pub(crate) fn style(
     if line.goes_on {
         made.push('\\');
     }
-    protect(&line, &mut made, At::for_block(line.block));
-    let read = Line::read(&made, At::for_block(line.block));
+    let kept = At {
+        noted: at.noted,
+        ..At::for_block(line.block)
+    };
+    protect(&line, &mut made, kept);
+    let read = Line::read(&made, kept);
     if !same(&read.cells, &want) {
         return as_it_was;
     }

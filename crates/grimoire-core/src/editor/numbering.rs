@@ -2,7 +2,7 @@
 //! paragraph leaves the context of all its neighbours alone.
 
 use super::Editor;
-use crate::clean::{self, At, Block, Scan, Side};
+use crate::clean::{self, At, Block, Noted, Scan, Side};
 use std::ops::Range;
 
 /// How this edit arrived at a line: newly typed syntax, or a paragraph whose
@@ -51,12 +51,19 @@ impl Editor {
             .find(|&y| known[y].kind(&self.lines[y]).0 == Block::Number(1));
         let mut restart = removed_start;
         let fence_changed = self.lines[old.clone()].iter().any(|l| clean::fence(l) != 0);
+        // What is in a note is read from the whole scene again when a sign that
+        // can change it comes or goes, and when one goes on over lines.
+        let signs = |l: &str| l.contains("%%") || l.contains('`');
+        let mut notes = old.len() != size
+            || self.lines[old.clone()].iter().any(|l| signs(l))
+            || known.iter().any(|at| at.noted != Noted::default());
         let mut has_fence = false;
         let mut forms = Vec::new();
         self.lines.splice(
             old.clone(),
             new.map(|(text, form)| {
                 has_fence |= clean::fence(&text) != 0;
+                notes |= signs(&text);
                 forms.push(form);
                 text
             }),
@@ -161,8 +168,14 @@ impl Editor {
             *at = At {
                 scan,
                 source: source_here,
+                noted: at.noted,
             };
             scan = at.after(text);
+        }
+        if notes && let Some(known) = self.paragraphs.get_mut() {
+            for (at, noted) in known.iter_mut().zip(clean::noted(&self.lines)) {
+                at.noted = noted;
+            }
         }
         left
     }

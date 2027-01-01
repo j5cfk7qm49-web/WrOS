@@ -4,7 +4,7 @@
 
 use super::numbering::{Form, carry_list};
 use super::{Edit, Editor, Lost, VisRow};
-use crate::clean::{self, At, Block, Line, Look, Scan, Side};
+use crate::clean::{self, At, Block, Line, Look, Noted, Scan, Side};
 use crate::letters;
 use crate::measure::Origin;
 use std::time::Instant;
@@ -617,16 +617,47 @@ impl Editor {
         self.look = now.look;
     }
 
+    /// The place where the page is parted at `(y, x)`, and whether that's in a
+    /// note that goes on in another line.
+    fn noted_at(&self, (y, x): (usize, usize)) -> (usize, bool) {
+        let at = self.at(y);
+        if at.source {
+            return (x, at.noted.from && at.noted.on);
+        }
+        let (x, note) = self.dressed(y).in_noted(x);
+        (x, note.is_some())
+    }
+
     /// The text without what is selected; undo and the count are the caller's.
     pub(super) fn cut_clean(&mut self, from: (usize, usize), to: (usize, usize)) -> bool {
         if !self.clean && !(self.scene_lists && from.0 < to.0 && from.1 == 0 && to.1 == 0) {
             return false;
         }
-        let (a, b) = (self.at(from.0), self.at(to.0));
+        let (mut a, mut b) = (self.at(from.0), self.at(to.0));
         if a.source && b.source {
             return false;
         }
-        let (first, last) = (&self.lines[from.0], &self.lines[to.0]);
+        let noted = [a, b].iter().any(|at| at.noted != Noted::default());
+        let (mut from, mut to) = (from, to);
+        let (mut first, mut last) = (self.lines[from.0].clone(), self.lines[to.0].clone());
+        if from.0 < to.0 && noted {
+            // What is left on either side stays in its note, or out of one,
+            // without the fences that went.
+            let (starts, ends) = (self.noted_at(from), self.noted_at(to));
+            let signs = self.dressed(to.0).signs();
+            first = clean::split(&first, starts.0, a).0;
+            last = clean::split(&last, ends.0, b).1;
+            if starts.1 && !ends.1 {
+                first = clean::shut_note(&first, 0);
+            } else if ends.1 && !starts.1 {
+                last.insert_str(0, "%%");
+            }
+            last.insert_str(0, &signs);
+            (from.1, to.1) = (first.chars().count(), signs.len());
+            a.noted.on = starts.1 && ends.1;
+            b.noted.from = a.noted.on;
+        }
+        let (first, last) = (&first, &last);
         let sides = (self.clean && !a.source && !b.source).then(|| {
             let (left, ..) = clean::split(first, from.1, a);
             let (_, right, _) = clean::split(last, to.1, b);
@@ -667,8 +698,9 @@ impl Editor {
             };
             let last_form = Line::read(last, b);
             let mut now = clean::join_left((&left, first), (&end.line, last), a, b);
+            let joined = a.noted(a.noted.from, b.noted.on);
             if last_form.goes_on
-                && !Line::read(&now.line, a).goes_on
+                && !Line::read(&now.line, joined).goes_on
                 && clean::can_carry_break(&now.line, a.scan)
             {
                 now.line.push('\\');
@@ -678,6 +710,7 @@ impl Editor {
             now.look = kept.look.or(now.look).filter(|look| *look != same);
             (now, self.keep(y))
         };
+        a.noted.on = b.noted.on;
         // Words that were in the middle of a line begin it now, and stay words.
         let line = Line::read(first, a);
         let whole = from.0 < to.0 && line.slot(from.1) == 0;
@@ -705,7 +738,7 @@ impl Editor {
         };
         self.lost = Lost { number, breaks };
         self.look = now.look;
-        self.sides = sides.map(|(left, right)| {
+        self.sides = sides.filter(|_| !noted).map(|(left, right)| {
             // The form of the first paragraph went with it.
             let form = whole.then(|| self.face(from.0).signs());
             (form.unwrap_or(left), right)
@@ -755,6 +788,18 @@ impl Editor {
                 self.sides.as_ref(),
             );
             self.take(now, Form::Read);
+            self.hist.last = Some((Edit::Whole, Instant::now()));
+            return true;
+        }
+        let (text, at) = (&self.lines[self.cy], self.at(self.cy));
+        if self.clean
+            && let Some((lines, x)) = clean::paste_into_note(text, self.cx, parts, at)
+        {
+            let (y, keep) = (self.cy, self.keep(self.cy));
+            (self.cy, self.cx) = (y + lines.len() - 1, x);
+            let forms = std::iter::once(keep).chain(std::iter::repeat(Form::Read));
+            self.write_rows(y..y + 1, lines.into_iter().zip(forms).collect::<Vec<_>>());
+            self.edited();
             self.hist.last = Some((Edit::Whole, Instant::now()));
             return true;
         }
@@ -821,7 +866,8 @@ impl Editor {
                 lines[last].pop();
             }
         } else {
-            lines[0] = clean::beside(&one, &lines[0], self.at(y)).0;
+            let at = self.at(y);
+            lines[0] = clean::beside(&one, &lines[0], at.noted(at.noted.from, false)).0;
             if !one.is_empty() {
                 clean::protect(&self.face(y), &mut lines[0], self.at(y));
             }
@@ -832,7 +878,8 @@ impl Editor {
                 && (self.dressed(y).goes_on || self.went_on())
                 && (alone || crate::prose::is_scene_break(&lines[last]));
             if !stray {
-                (lines[last], x) = clean::beside(&lines[last], &two, At::default());
+                let at = At::default().noted(false, self.at(y).noted.on);
+                (lines[last], x) = clean::beside(&lines[last], &two, at);
             }
         }
         if self.clean && origin == Origin::Paste {
@@ -890,14 +937,22 @@ impl Editor {
         }
         let mut out: Vec<String> = Vec::new();
         let mut scan = Scan::default();
+        // What's copied out of a note is one where it's pasted.
+        let (starts, ends) = (self.noted_at(from).1, self.noted_at(to).1);
         for y in from.0..=to.0 {
             let mut line = self.lines[y].clone();
-            let at = self.at(y);
+            let mut at = self.at(y);
             if at.source {
                 // Source is copied to the letter: it has no marks to keep whole.
                 let first = if y == from.0 { from.1 } else { 0 };
                 let last = if y == to.0 { to.1 } else { usize::MAX };
                 line = line.chars().take(last).skip(first).collect();
+                if y == from.0 && starts {
+                    line.insert_str(0, "%%");
+                }
+                if y == to.0 && ends {
+                    line.push_str("%%");
+                }
                 scan.end_line();
             } else {
                 let face = self.face(y);
@@ -908,8 +963,12 @@ impl Editor {
                     && (face.slot(from.1) > 0
                         || self.clean && from.0 == to.0 && !whole_rows && !full_cut);
                 let mut first = from.1;
-                if y == to.0 && to.1 < self.line_len(y) {
-                    line = clean::split(&line, to.1, at).0;
+                if y == to.0 && (ends || to.1 < self.line_len(y)) {
+                    line = clean::split(&line, to.1.min(face.end()), at).0;
+                    at.noted.on = false;
+                    if ends {
+                        line = clean::shut_note(&line, face.front);
+                    }
                     if inside && Line::read(&line, at).front < face.front {
                         // Too few words are left for the paragraph's own sign
                         // to be one, and it isn't copied.
@@ -920,13 +979,24 @@ impl Editor {
                     }
                 }
                 let form = if inside {
+                    let open = Line::read(&line, at).noted_at(first);
                     line = clean::split(&line, first, at).1;
+                    if open {
+                        line.insert_str(0, "%%");
+                    }
                     Form::Keep(Block::Text, y)
                 } else {
+                    if y == from.0 && starts {
+                        let front = face.signs().len();
+                        line.insert_str(front, "%%");
+                    }
                     self.keep(y)
                 };
                 if y == to.0 && (to.1 == 0 || at_next_start) {
                     line.clear();
+                    if let Some(above) = out.last_mut().filter(|_| self.at(y).noted.from) {
+                        above.push_str("%%");
+                    }
                 } else if matches!(form, Form::Keep(Block::Text, _)) {
                     clean::protect_number(&mut line);
                 } else {
@@ -984,6 +1054,7 @@ impl Editor {
             while !cells.is_empty() && space(cells.end - 1) {
                 cells.end -= 1;
             }
+            let cells = line.not_noted(cells);
             if !cells.is_empty() {
                 let has = clean::all_look(&line, cells.clone(), which);
                 found.push((y, cells, has));

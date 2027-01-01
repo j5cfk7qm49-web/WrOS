@@ -404,6 +404,23 @@ fn free(found: &[Atom], start: usize, end: usize) -> bool {
     found.get(i).is_none_or(|a| end <= a.start)
 }
 
+/// The same for a line that is in a note as far as `above`.
+pub(crate) fn atoms_after(line: &str, above: usize) -> Vec<Atom> {
+    let note = Atom {
+        start: 0,
+        end: above,
+        typst: String::new(),
+        what: What::Note,
+    };
+    let mut out: Vec<Atom> = (above > 0).then_some(note).into_iter().collect();
+    out.extend(atoms(&line[above..]).into_iter().map(|atom| Atom {
+        start: atom.start + above,
+        end: atom.end + above,
+        ..atom
+    }));
+    out
+}
+
 /// Notes, links, footnotes, citations and pictures, by their place in `line`.
 pub(crate) fn atoms(line: &str) -> Vec<Atom> {
     let mut out: Vec<Atom> = Vec::new();
