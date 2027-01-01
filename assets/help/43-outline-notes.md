@@ -35,8 +35,8 @@ shows the fix.
   them with "Finish or cancel placing first."
 - `i` opens a note's details beside the list: its fields and tags, what it
   links to, what links to it, and where else it sits. They follow you from
-  note to note. A number stands before each thing you can open: press it, or
-  click the row. `Page Down` and `Page Up` move a long one, and `i` or `Esc`
+  note to note. A number stands before the first nine things you can open on
+  the page: press it, or click any row. `Page Down` and `Page Up` move a long one, and `i` or `Esc`
   closes it. The list stays where it is, and all its keys work as before.
 - On a small window, and beside Write, `i` shows the details in place of the
   list. **Edit › Item locations** does that on any window. There you see

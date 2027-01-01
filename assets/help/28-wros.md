@@ -147,8 +147,8 @@ nothing looks broken) lead to **Repair now from retained verified packages**.
 On NixOS, this re-activates the current generation. **Preview cached package plan** is left
 from WrOS on Debian and has nothing to show on NixOS.
 
-If you can't get to sign-in, press Esc in the first two seconds after you turn the laptop
-on and choose **WrOS recovery**. If it won't start from its disk, start it from the WrOS
+If you can't get to sign-in, turn the laptop on and press Esc as soon as the WrOS picture
+shows. You have two seconds. Then choose **WrOS recovery**. If it won't start from its disk, start it from the WrOS
 USB stick and choose **WrOS rescue**.
 
 If a new device needs firmware, plug it in. Open **Settings › Updates and recovery
@@ -212,7 +212,7 @@ a system task is running. WrOS gives the task a moment to finish first.
 *lock and sleep*, *lock, stay awake*, or *do nothing*. `Enter` goes from one to the next.
 WrOS saves before it locks or sleeps.
 
-On battery, WrOS warns you at 20% and at 10%. At 8%, or sooner if the battery reports a critical level, WrOS gives you time to plug in before it saves, locks and sleeps. If sleep is unavailable, WrOS saves and asks you to plug in.
+On battery, WrOS warns you at 20% and at 10%. At 8%, or sooner if the battery reports a critical level, WrOS saves right away and gives you time to plug in before it locks and sleeps. If sleep is unavailable, WrOS saves and asks you to plug in.
 
 If the lid is set to lock and sleep, closing it on a locked laptop puts it to
 sleep too. If something else wakes it while the lid is closed, it goes back to

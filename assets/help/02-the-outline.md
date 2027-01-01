@@ -55,7 +55,7 @@ If the drive can't move a folder without replacing one that's already there, WrO
 - If another window is rearranging the same project, let that move finish and try again.
 - You can also **drag** a row with the mouse.
 - On a section heading (Characters, Places…), the same keys change the order of the sections. WrOS leaves unrelated settings untouched and refuses to rewrite an unreadable or unusual `sections` layout.
-- `[[links]]` in your notes follow a scene when it moves. So do its conflict copies, if it has any. If a move would put two items at the same name, WrOS refuses it before changing anything on disk. If a manuscript folder can't be read, exports wait until it can so no chapter is silently left out. A linked folder is never opened, and a linked file that points outside your project is left out.
+- `[[links]]` in your notes follow a scene when it moves. So do its conflict copies, if it has any. If another file already has the name a copy would get, that copy keeps its old name. If a move would put two items at the same name, WrOS refuses it before changing anything on disk. If a manuscript folder can't be read, exports wait until it can so no chapter is silently left out. A linked folder is never opened, and a linked file that points outside your project is left out.
 - Moving a scene between chapters skips empty parts. If a file gets in the way while a move is being undone, WrOS keeps both files and says where to find the one it was moving.
 
 ## Taking it back

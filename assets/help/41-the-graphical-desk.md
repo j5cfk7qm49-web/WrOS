@@ -65,8 +65,8 @@ more for **Show side by side**, which puts them back as they were.
 Click a name to see that view, or use Ctrl-Alt-Tab or Super+1 to Super+4.
 If you started typing an accent, Super and a number cancel it.
 Views behind a tab keep their place. **Close this view** closes only the one
-you're looking at. If the views no longer fit side by side, WrOS says so and
-keeps them as tabs.
+you're looking at. If there are too many views by then to stand side by side, WrOS
+says so and keeps them as tabs.
 
 ## Four desks
 

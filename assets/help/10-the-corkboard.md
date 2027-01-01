@@ -31,7 +31,7 @@ On a card:
 - `s` steps how far along it is: idea, outline, draft, revised, done.
 - `i` opens *Scene details*, with all of that and the word target in one box.
 
-Type, then `Enter` to keep it or `Esc` to leave it as it was. Finish typing before you use the board arrows. On a short card the point of view stays inside the card. While you type, `←` `→` `Home` and `End` move through the words. Each change rewrites only that one line at the top of the scene's file. The prose isn't touched.
+Type, then `Enter` to keep it or `Esc` to leave it as it was. Finish typing before you use the board arrows. On a short card the point of view stays inside the card. While you type, `←` `→` `Home` and `End` move through the words. Each change rewrites only its own line at the top of the scene's file, and *Scene details* only the lines you changed. The prose isn't touched.
 
 ## Adding, removing and moving cards
 
