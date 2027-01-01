@@ -1979,32 +1979,27 @@ mod tests {
         });
     }
 
-    /// Ada wrote a note to herself over two lines, between two sentences. She
-    /// goes back into its first line and presses Enter there.
+    /// Ada wrote a note to herself over two lines, in the middle of her text.
+    /// She goes back into its first line and presses Enter there.
     #[test]
     fn enter_in_a_note_over_two_lines_changes_nothing_in_the_book() {
-        use crate::notes::strip_notes;
+        let text = "She left. %% ask Bo\nabout the year %% Then it rained.\n\n\
+                    It rained all week.\n\n%% check %% Then it stopped.";
+        let book = |e: &Editor| {
+            let text = crate::notes::strip_notes(&e.text()).replace('\\', "");
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let want = "She left. Then it rained. It rained all week. Then it stopped.";
+        assert_eq!(book(&page(text)), want);
         for shift in [false, true] {
-            let mut e = page("She left. %% ask Bo\nabout the year %% And then it rained.");
-            let words = |e: &Editor| {
-                strip_notes(&e.text())
-                    .split_whitespace()
-                    .collect::<Vec<_>>()
-                    .join(" ")
-            };
-            assert_eq!(words(&e), "She left. And then it rained.");
+            let mut e = page(text);
             e.place(0, "She left. %% ask ".len());
             if shift {
                 e.line_break()
             } else {
                 e.newline()
             }
-            assert_eq!(
-                words(&e).replace('\\', "").trim(),
-                "She left. And then it rained.",
-                "the page is now {:?}",
-                e.text()
-            );
+            assert_eq!(book(&e), want, "the page is now {:?}", e.text());
         }
     }
 
