@@ -429,8 +429,11 @@ struct Player<'a> {
     /// The project that's put away.
     other: Book,
     /// The open scene's text since a word was replaced everywhere, or that was
-    /// undone. Until it changes, Ctrl-Z on the page is about all of that.
+    /// undone. Until it changes, Ctrl-Z on the page is about all of that, or
+    /// Ctrl-Y if it was undone.
     replaced: Option<BTreeMap<usize, String>>,
+    /// It was undone.
+    taken_back: bool,
     /// What was written in Brain.
     notes: Vec<String>,
 }
@@ -782,12 +785,21 @@ impl Player<'_> {
                 let fresh = (self.replaced.as_ref()).is_some_and(|all| {
                     all.get(&id).map(|raw| words_of(raw)) == Some(words_of(raw))
                 });
-                match act {
-                    Act::Undo | Act::Redo | Act::UndoAll if fresh => {
-                        self.tree_undo(!matches!(act, Act::Redo), false)
-                    }
-                    _ => self.page(id, |page| page.act(act, dice)),
+                let is_ours = match act {
+                    Act::Undo | Act::UndoAll => !self.taken_back,
+                    Act::Redo => self.taken_back,
+                    _ => false,
+                };
+                if fresh && is_ours {
+                    return self.tree_undo(!matches!(act, Act::Redo), false);
                 }
+                let was = raw.to_string();
+                self.page(id, |page| page.act(act, dice))?;
+                // An empty line at the end is something written, too.
+                if self.book.leaves[&id].scene.raw() != was {
+                    self.replaced = None;
+                }
+                Ok(())
             }
             Step::Go => {
                 let Some(i) = self.any_row(dice, |r| r.scene) else {
@@ -1259,7 +1271,7 @@ impl Player<'_> {
                 }
                 let shape = self.book.shape.clone();
                 self.settle_tree(shape)?;
-                self.fresh();
+                self.fresh(back);
             }
         }
         if back {
@@ -1270,7 +1282,8 @@ impl Player<'_> {
         Ok(())
     }
 
-    fn fresh(&mut self) {
+    fn fresh(&mut self, taken_back: bool) {
+        self.taken_back = taken_back;
         let raw = |(id, leaf): (&usize, &Leaf)| (*id, leaf.scene.raw().to_string());
         self.replaced = Some(self.book.leaves.iter().map(raw).collect());
     }
@@ -1592,7 +1605,7 @@ impl Player<'_> {
         }
         self.book.undo.push(Change::Words(scenes));
         self.book.redo.clear();
-        self.fresh();
+        self.fresh(false);
         Ok(())
     }
 
@@ -1829,6 +1842,7 @@ fn play(thread: usize, steps: &[(Step, u64)], round: &mut Round) {
         with_book,
         other: first_look(&other),
         replaced: None,
+        taken_back: false,
         notes: Vec::new(),
     };
     player.start_book();
