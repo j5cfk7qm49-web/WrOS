@@ -2574,6 +2574,48 @@ mod tests {
         let (_, end) = stream_data_end(data.as_bytes(), None).unwrap();
         assert_eq!(&data[end..], "\nendobj");
         assert!(END_MARKER_SCAN.get() <= data.len() * 2);
+
+        // The blank lines after the comment too.
+        let data = format!(
+            "{}\n{}ordinary text\nendstream\nendobj",
+            "endstream % ".repeat(1000),
+            " ".repeat(10_000)
+        );
+        END_MARKER_SCAN.set(0);
+        let (_, end) = stream_data_end(data.as_bytes(), None).unwrap();
+        assert_eq!(&data[end..], "\nendobj");
+        assert!(END_MARKER_SCAN.get() <= data.len() * 2);
+    }
+
+    /// Nothing says which of the two is right.
+    #[test]
+    fn two_packets_that_differ_in_one_object_are_not_trusted() {
+        let two = RDF.replace("one", "two");
+        let stream = |body: &str| {
+            format!(
+                "%PDF-1.5\n2 0 obj\n<< /Type /Metadata /Length {} >>\nstream\n{body}\nendstream\nendobj\n",
+                body.len()
+            )
+        };
+        let plain = |body: &str| format!("%PDF-1.5\n2 0 obj\n{body}\nendobj\n");
+        for both in [
+            format!("{RDF}\n{two}"),
+            format!("{RDF}\n{two}\n{two}"),
+            format!("{RDF}\n{two}\n{RDF}"),
+        ] {
+            assert_eq!(read_raw_doi(stream(&both).as_bytes()), None, "{both}");
+            assert_eq!(read_raw_doi(plain(&both).as_bytes()), None, "{both}");
+            // A later version of the object settles it.
+            let later = stream(&both) + &plain(&two);
+            assert_eq!(
+                read_raw_doi(later.as_bytes()).as_deref(),
+                Some("10.1000/two")
+            );
+        }
+        let same = format!("{RDF}\n{RDF}");
+        for pdf in [stream(&same), plain(&same)] {
+            assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+        }
     }
 
     #[test]

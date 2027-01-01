@@ -1095,6 +1095,29 @@ mod tests {
             ["J. Smith arrived.", "It was I.", "Then we left."]
         );
         assert_eq!(said(&["\"J. Smith arrived.\""]), ["\"J. Smith arrived.\""]);
+        assert_eq!(said(&["I. Smith left."]), ["I. Smith left."]);
+    }
+
+    /// A sentence is split by the words that are said, not by the signs in the text.
+    #[test]
+    fn a_linked_or_marked_title_stays_with_the_name() {
+        let named = |_: &str| "Dr".to_owned();
+        for raw in [
+            "[[titles/doctor|Dr]]. Finch arrived.",
+            "[[titles/doctor]]. Finch arrived.",
+            "So **[[titles/doctor|the good Dr]]**. Finch arrived.",
+            "*Dr*. Finch arrived.",
+            "[[people/j|J]]. R. Finch arrived.",
+            "The [[rooms/no|No]]. 7 is free.",
+        ] {
+            let found = sentences(&[raw.to_owned()], named);
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!((found[0].start, found[0].end), (0, raw.chars().count()));
+        }
+        assert_eq!(
+            said(&["It was [[people/wren|Wren]]. Finch arrived."]),
+            ["It was Wren.", "Finch arrived."]
+        );
     }
 
     #[test]
