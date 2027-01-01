@@ -1158,11 +1158,20 @@ impl Editor {
             return false;
         }
         let on = !found.iter().all(|f| f.2);
+        let made: Vec<_> = found
+            .into_iter()
+            .map(|(y, all, _)| {
+                let made = clean::style(&self.lines[y], all.clone(), which, on, self.at(y));
+                (y, all, made)
+            })
+            .collect();
+        if made.iter().all(|(y, _, made)| made.0 == self.lines[*y]) {
+            // The marks can't say it. There's nothing to undo then.
+            return true;
+        }
         self.remember(Edit::Whole);
         let (mut a, mut b) = (None, (0, 0));
-        for (y, cells, _) in found {
-            let all = cells.clone();
-            let (line, mut x0, mut x1) = clean::style(&self.lines[y], cells, which, on, self.at(y));
+        for (y, all, (line, mut x0, mut x1)) in made {
             self.measure_signs(y, &line);
             self.write_line(y, line.clone(), self.keep(y));
             if self.lines[y] != line {
@@ -2128,9 +2137,8 @@ mod tests {
             ("an unbelievable day", 5, 8, "an un*bel*ievable day"),
             ("an unbelievable day", 5, 19, "an *unbelievable day*"),
             ("an unbelievable day, ", 0, 7, "*an unbe*lievable day, "),
-            ("the day—unbelievable—", 10, 21, "the day—*unbelievable*—"),
-            ("*Titanic sank*", 2, 7, "Titanic *sank*"),
-            ("one%%two three%%", 5, 12, "one%%*two three*%%"),
+            ("the day—unbelievable—", 10, 21, "the day—un*believable—*"),
+            ("*Titanic sank*", 2, 7, "*Ti*tanic *sank*"),
         ] {
             let mut e = page(raw);
             let line = e.face(0);

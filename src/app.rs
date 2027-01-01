@@ -2846,8 +2846,11 @@ impl App {
             self.msg = "open a scene and select some words first".into();
             return;
         }
+        let was = (self.editor.text(), self.editor.look());
         if self.editor.toggle_wrap(mark) {
-            if self.editor.selection().is_none() {
+            if was == (self.editor.text(), self.editor.look()) {
+                self.msg = "that would start or stop in half a word; select whole words".into();
+            } else if self.editor.selection().is_none() {
                 // Nothing on the page shows it yet.
                 let (look, name) = match mark {
                     "*" => (self.editor.look()[0], "italic"),
@@ -2858,6 +2861,8 @@ impl App {
                 } else {
                     format!("what you type next isn't {name}")
                 };
+            } else {
+                self.msg.clear();
             }
             self.flush();
         } else {

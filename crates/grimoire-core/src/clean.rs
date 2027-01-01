@@ -1875,15 +1875,34 @@ pub(crate) fn style(
     };
     // Marks can't always stand beside a dash or a note. The words can do
     // without the ones at their ends.
-    let words = || {
-        let word = |k: &usize| {
-            let c = &line.cells[*k];
-            c.kind != Kind::Note && (c.kind.whole() || c.c.is_alphanumeric())
-        };
-        let (first, last) = (cells.clone().find(word)?, cells.clone().rev().find(word)?);
-        styled(first..last + 1)
+    let word = |k: &usize| {
+        let c = &line.cells[*k];
+        c.kind != Kind::Note && (c.kind.whole() || c.c.is_alphanumeric())
     };
-    let Some((made, read)) = styled(cells.clone()).or_else(words) else {
+    let words = || Some(cells.clone().find(word)?..cells.clone().rev().find(word)? + 1);
+    // Nor can they stand in a word and then go on to the next one. There the
+    // word gets it as a whole.
+    let whole = |some: Range<usize>| {
+        let shown = line.letters();
+        let goes_on = |a: usize, b: usize| {
+            let same = line.cells[a].kind == line.cells[b].kind;
+            same && !line.cells[a].kind.whole()
+                && [a, b].iter().all(|k| letters::in_word(&shown, *k))
+        };
+        let (mut a, mut b) = (some.start, some.end);
+        while a > 0 && goes_on(a - 1, a) {
+            a -= 1;
+        }
+        while b < shown.len() && goes_on(b - 1, b) {
+            b += 1;
+        }
+        a..b
+    };
+    let Some((made, read)) = styled(cells.clone())
+        .or_else(|| styled(words()?))
+        .or_else(|| styled(whole(cells.clone())))
+        .or_else(|| styled(whole(words()?)))
+    else {
         return as_it_was;
     };
     if text.contains("%%wros-locator v1 ") {

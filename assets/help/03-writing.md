@@ -26,7 +26,7 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 
 ## Italics and bold
 
-- `Ctrl-I` puts **italics** on the selected words, or on the word the cursor is in. `Ctrl-I` again takes them off.
+- `Ctrl-I` puts **italics** on the selected words, or on the word the cursor is in. `Ctrl-I` again takes them off. If you select from the middle of a word into the next one, the whole word gets them. Where only half a word has them already, WrOS may ask you to select whole words.
 - `Ctrl-B` does the same with **bold**.
 - In a note or a link, the look changes for the selected words. A link still opens the same place.
 - Both are on the *Edit* menu too, and in `Ctrl-K` (*Italic*, *Bold*). Some terminals send `Ctrl-I` as `Tab`; the menu always works.
