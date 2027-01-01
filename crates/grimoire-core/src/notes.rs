@@ -504,7 +504,7 @@ pub fn line_spans(lines: &[String]) -> Vec<Vec<(usize, usize, MarkKind)>> {
         starts.push(at);
         at += l.len() + 1;
     }
-    let mut first = 0;
+    let (mut first, mut counted) = (0, (0, (0, 0)));
     for (a, b, kind) in ranges(&text) {
         while starts[first] + lines[first].len() < a {
             first += 1;
@@ -521,18 +521,22 @@ pub fn line_spans(lines: &[String]) -> Vec<Vec<(usize, usize, MarkKind)>> {
             }
             let (from, to) = (a.max(ls) - ls, b.min(le) - ls);
             if to > from || (kind == MarkKind::Note && a <= ls && b > le) {
-                out[i].push((char_at(l, from), char_at(l, to), kind));
+                // Counted on from the one before it on this line.
+                let (byte, char) = if counted.0 == i { counted.1 } else { (0, 0) };
+                let start = char + letters(&l[byte..from]);
+                let end = start + letters(&l[from..to]);
+                out[i].push((start, end, kind));
+                counted = (i, (to, end));
             }
         }
     }
     out
 }
 
-/// Byte offset → char index within one line.
-fn char_at(line: &str, byte: usize) -> usize {
+fn letters(part: &str) -> usize {
     #[cfg(test)]
-    LETTERS.set(LETTERS.get() + byte);
-    line[..byte.min(line.len())].chars().count()
+    LETTERS.set(LETTERS.get() + part.len());
+    part.chars().count()
 }
 
 /// One note or TK found in a scene.
