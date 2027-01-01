@@ -40,6 +40,8 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
     let mut analysis = FootnoteAnalysis::default();
     let mut visible: Vec<Range<usize>> = Vec::new();
     let mut code = false;
+    // The line of the last definition, and where that was.
+    let (mut line, mut counted) = (1, 0);
     // Preserve source offsets when removing private notes, so a definition
     // inside a non-exported comment cannot satisfy a public reference.
     let mut masked = markdown.as_bytes().to_vec();
@@ -72,15 +74,14 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
                     .trim()
                     .to_string();
                 #[cfg(test)]
-                COUNTED.set(COUNTED.get() + range.start);
+                COUNTED.set(COUNTED.get() + range.start - counted);
+                let above = &markdown.as_bytes()[counted..range.start];
+                line += above.iter().filter(|b| **b == b'\n').count();
+                counted = range.start;
                 let definition = FootnoteDef {
                     label: label.to_string(),
                     content,
-                    line_number: markdown[..range.start]
-                        .bytes()
-                        .filter(|b| *b == b'\n')
-                        .count()
-                        + 1,
+                    line_number: line,
                 };
                 match analysis.definitions.entry(key) {
                     std::collections::hash_map::Entry::Occupied(entry) => {

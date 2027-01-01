@@ -32,6 +32,10 @@ pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
     note_ranges_with(text, false)
 }
 
+/// The most that is read again to tell code from notes. A book doesn't come near.
+/// Past it, backticks are only words: what may be private stays private.
+const MOST_READ_AGAIN: usize = 8 << 20;
+
 /// How much of the code that was found is out of date because of a note.
 enum Old {
     No,
@@ -53,6 +57,7 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
     let mut from = 0;
     let mut endless = Vec::new();
     let mut old = Old::No;
+    let mut left = Some(MOST_READ_AGAIN);
     while let Some(a) = text[from..].find("%%").map(|i| from + i) {
         if !voice_v1 && let Some(end) = source_end(text, from, a, &mut endless) {
             from = end;
@@ -60,14 +65,20 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
         }
         // Code around it can only begin in between. If there's none, nothing
         // has to be read again yet.
-        let between = text[from..a].contains('`');
+        let between = left.is_some() && text[from..a].contains('`');
         let again = match old {
             _ if !between => None,
             Old::No => None,
             Old::Paragraph(at) => Some(paragraph_around(text, at)),
             Old::All(at) => Some((paragraph_around(text, at).0, text.len())),
         };
-        if let Some((start, end)) = again.filter(|&(_, end)| from < end) {
+        let again = again.filter(|&(_, end)| from < end);
+        if let Some((start, end)) = again {
+            left = left.and_then(|left| left.checked_sub(end - start));
+        }
+        if left.is_none() {
+            code.clear();
+        } else if let Some((start, end)) = again {
             while code.front().is_some_and(|range| range.start < end) {
                 code.pop_front();
             }
@@ -491,12 +502,19 @@ pub fn line_spans(lines: &[String]) -> Vec<Vec<(usize, usize, MarkKind)>> {
         starts.push(at);
         at += l.len() + 1;
     }
+    let mut first = 0;
     for (a, b, kind) in ranges(&text) {
-        for (i, l) in lines.iter().enumerate() {
+        while starts[first] + lines[first].len() < a {
+            first += 1;
+        }
+        for (i, l) in lines.iter().enumerate().skip(first) {
             #[cfg(test)]
             READ.set(READ.get() + 1);
             let (ls, le) = (starts[i], starts[i] + l.len());
-            if b <= ls || a > le || (a == le && b > le) {
+            if b <= ls {
+                break;
+            }
+            if a == le && b > le {
                 continue;
             }
             let (from, to) = (a.max(ls) - ls, b.min(le) - ls);
