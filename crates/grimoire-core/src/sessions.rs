@@ -740,33 +740,56 @@ struct PathChange<'a> {
     status: u8,
 }
 
-// Each commit changes the names simultaneously. Small files swapped in
-// place can be two modifications even with -B. Follow a unique exchange
-// of the old blobs there too, without mistaking a new copy for a move.
-fn exchanged<'a>(batch: &[PathChange<'a>], first: &PathChange<'a>) -> Option<&'a str> {
-    let mut olds = HashMap::new();
-    let mut news = HashMap::new();
+// Each commit changes the names simultaneously. Small files that change names
+// can be modifications even with -B: a swap, or a row where each takes the
+// name the one before it gave up, from a deleted name to a new one. Follow the
+// old blobs there too, without mistaking a new copy for a move.
+fn passed_on<'a>(batch: &[PathChange<'a>], first: &PathChange<'a>) -> Option<&'a str> {
+    type Only<'b, 'a> = HashMap<&'a str, Option<&'b PathChange<'a>>>;
+    fn only<'b, 'a>(map: &Only<'b, 'a>, blob: &str) -> Option<&'b PathChange<'a>> {
+        map.get(blob).copied().flatten()
+    }
+    let (mut olds, mut news) = (Only::new(), Only::new());
     for change in batch {
-        olds.entry(change.old).and_modify(|n| *n += 1).or_insert(1);
-        news.entry(change.new)
-            .and_modify(|c| *c = None)
-            .or_insert(Some(change));
+        for (map, blob) in [(&mut olds, change.old), (&mut news, change.new)] {
+            map.entry(blob)
+                .and_modify(|c| *c = None)
+                .or_insert(Some(change));
+        }
+    }
+    // Where the words of `at` went.
+    let next = |at: &PathChange<'a>| {
+        only(&olds, at.old)?;
+        only(&news, at.old).filter(|to| matches!(to.status, b'M' | b'A') && to.old != to.new)
+    };
+    let dest = next(first)?;
+    let mut at = dest;
+    for _ in batch {
+        if at.from == first.from {
+            return Some(dest.to);
+        }
+        if at.status == b'A' {
+            break;
+        }
+        at = next(at)?;
+    }
+    if at.status != b'A' {
+        return None;
+    }
+    // The row ends at a new name. It has to begin at a deleted one. Git knows
+    // itself when one file went from the one to the other.
+    if first.status == b'D' {
+        return (dest.status == b'M').then_some(dest.to);
     }
     let mut at = first;
-    let mut dest = None;
-    for _ in 0..batch.len() {
-        if olds[at.old] != 1 {
-            return None;
+    for _ in batch {
+        only(&news, at.new)?;
+        at = only(&olds, at.new)?;
+        match at.status {
+            b'D' => return Some(dest.to),
+            b'M' => {}
+            _ => return None,
         }
-        let to = news.get(at.old).copied().flatten()?;
-        if to.status != b'M' || to.old == to.new {
-            return None;
-        }
-        dest.get_or_insert(to.to);
-        if to.from == first.from {
-            return dest;
-        }
-        at = to;
     }
     None
 }
@@ -782,9 +805,9 @@ fn follow_changes(raw: &[u8], was: &str) -> Result<Option<String>> {
 
 fn path_after<'a>(batch: &[PathChange<'a>], at: &'a str) -> Option<&'a str> {
     match batch.iter().find(|e| e.from == at) {
-        Some(e) if e.status == b'D' => None,
+        Some(e) if e.status == b'D' => passed_on(batch, e),
         Some(e) if e.status == b'R' => Some(e.to),
-        Some(e) if e.status == b'M' && e.old != e.new => Some(exchanged(batch, e).unwrap_or(at)),
+        Some(e) if e.status == b'M' && e.old != e.new => Some(passed_on(batch, e).unwrap_or(at)),
         _ => Some(at),
     }
 }

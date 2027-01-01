@@ -222,14 +222,15 @@ impl App {
         };
         match last {
             Said::Step(step) => {
-                if let Overlay::NewFormat(NewFormat::Moving(words)) = &mut self.overlay {
+                if let Overlay::NewFormat(NewFormat::Moving(words)) = self.box_behind_help() {
                     *words = words_for(step);
                 }
             }
             Said::Done(done) => {
                 self.moving = None;
-                if matches!(self.overlay, Overlay::NewFormat(NewFormat::Moving(_))) {
-                    self.overlay = Overlay::None;
+                let shown = self.box_behind_help();
+                if matches!(shown, Overlay::NewFormat(NewFormat::Moving(_))) {
+                    *shown = Overlay::None;
                 }
                 self.moved(done);
             }

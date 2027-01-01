@@ -433,12 +433,6 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
     let has = |signs: &[char]| found.iter().any(|c| signs.contains(c));
     let (curly, dots, dash) = (has(&['‘', '’', '“', '”']), has(&['…']), has(&['—']));
     let modifier = has(&['ʼ']);
-    // Quotes around a name are no part of it, unless they were.
-    let quoted = modifier
-        && found.first() != Some(&'ʼ')
-        && with.len() > 2
-        && with.starts_with('\'')
-        && with.ends_with('\'');
     let spaces: Vec<char> = found.iter().copied().filter(|c| is_space(*c)).collect();
     let paired = spaces.len() == with.chars().filter(|c| *c == ' ').count();
     let mut spaces = spaces.into_iter();
@@ -452,6 +446,17 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
     };
     let after = after.iter().take(ahead);
     let text: Vec<char> = with.chars().chain(after.copied()).collect();
+    // Quotes around a name are no part of it, unless they were.
+    let quotes = if modifier {
+        let mut all = quotes_in(&text[..len]);
+        if found.first() == Some(&'ʼ') {
+            all.retain(|(open, _)| *open != 0);
+        }
+        all
+    } else {
+        Vec::new()
+    };
+    let quote = |i| quotes.iter().any(|(open, shut)| i == *open || i == *shut);
     let mut i = 0;
     while i < len {
         let c = text[i];
@@ -461,7 +466,7 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
             1
         };
         let (sign, took) = match c {
-            '\'' if modifier && !(quoted && (i == 0 || i + 1 == len)) => ('ʼ', 1),
+            '\'' if modifier && !quote(i) => ('ʼ', 1),
             '"' | '\'' if curly => (typeset::curly(c, out, &text[i + 1..]), 1),
             '.' if dots && text[i..len].starts_with(&['.'; 3]) => ('…', 3),
             '-' if dash && (run == 2 || run == 3) => ('—', run),
@@ -477,6 +482,27 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
         out.push(sign);
         i += took;
     }
+}
+
+/// The single quotes that stand around words, two by two: one right before a
+/// word and the next right behind one. Any other is an apostrophe.
+fn quotes_in(text: &[char]) -> Vec<(usize, usize)> {
+    let letter = |i: usize| text.get(i).is_some_and(|c| c.is_alphanumeric());
+    let mut all = Vec::new();
+    let mut open = None;
+    for i in (0..text.len()).filter(|i| text[*i] == '\'') {
+        let before = i.checked_sub(1);
+        if letter(i + 1) {
+            if !before.is_some_and(letter) {
+                open = Some(i);
+            }
+        } else if before.is_some_and(|k| !is_space(text[k]))
+            && let Some(from) = open.take()
+        {
+            all.push((from, i));
+        }
+    }
+    all
 }
 
 fn is_space(c: char) -> bool {

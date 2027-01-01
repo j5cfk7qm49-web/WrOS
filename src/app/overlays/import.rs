@@ -990,6 +990,11 @@ impl App {
                             }
                         }
                     }
+                    // The writer may have said stop while the book file was made.
+                    anyhow::ensure!(
+                        !cancel.load(std::sync::atomic::Ordering::Relaxed),
+                        "Import stopped."
+                    );
                     // Drive's history is brought in only for a book that is new on this laptop:
                     // merging into a book already here keeps that book's own timeline.
                     let fresh = !matches!(how, How::Merge(_));

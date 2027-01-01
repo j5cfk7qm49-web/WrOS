@@ -176,12 +176,13 @@ pub fn clash(dir: &Path, name: &str, except: Option<&Path>) -> Option<PathBuf> {
 
 /// Whether two paths are the one file: the same inode on Unix, the same
 /// canonical path elsewhere. How a case-insensitive disk answers
-/// "`Wren.md` exists" when asked about `wren.md`.
+/// "`Wren.md` exists" when asked about `wren.md`. A link isn't the file it
+/// shows: one renamed to the other would take its place.
 pub fn same_file(a: &Path, b: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let (Ok(x), Ok(y)) = (fs::metadata(a), fs::metadata(b)) {
+        if let (Ok(x), Ok(y)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
             return x.dev() == y.dev() && x.ino() == y.ino();
         }
         false

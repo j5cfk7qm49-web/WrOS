@@ -234,6 +234,17 @@ impl App {
         true
     }
 
+    /// The box that's up, or the one the help will lead back to. For what
+    /// happens in a box while the writer reads.
+    pub(super) fn box_behind_help(&mut self) -> &mut Overlay {
+        match &mut self.overlay {
+            Overlay::Help {
+                back: Some(back), ..
+            } => back,
+            up => up,
+        }
+    }
+
     fn close_help(&mut self) {
         let back = match std::mem::replace(&mut self.overlay, Overlay::None) {
             Overlay::Help { back, .. } => back,

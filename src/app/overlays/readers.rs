@@ -625,7 +625,7 @@ impl App {
         }
         if let Overlay::Export {
             done: Some(lines), ..
-        } = &mut self.overlay
+        } = self.box_behind_help()
         {
             for (waiting, new) in said {
                 // Only one export can run. Its waiting row belongs to that

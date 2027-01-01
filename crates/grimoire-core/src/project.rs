@@ -1487,9 +1487,9 @@ impl Project {
         let had_words = n.seen.is_some_and(|s| s.len > 0) || !n.body.trim().is_empty();
         if hollow(&bytes) && had_words {
             let change = self.mark_unavailable(i, Unavailable::empty());
-            if change != DiskChange::Same {
-                self.keep_replaced(i, 0);
-            }
+            // At every look: the disk may have been full at the first one.
+            // What the history has already isn't kept twice.
+            self.keep_replaced(i, 0);
             return Ok(change);
         }
         // Changed elsewhere. Wait for it to settle unless asked not to.
@@ -1565,9 +1565,7 @@ impl Project {
             let known = old.disk.unavailable == Some(Unavailable::empty());
             let emptied = known || new.disk.unavailable.is_none() && !old.body.trim().is_empty();
             if emptied && new.front.is_none() && hollow(new.body.trim_matches('\n').as_bytes()) {
-                if !known {
-                    self.keep_replaced(i, 0);
-                }
+                self.keep_replaced(i, 0);
                 stay(new, Unavailable::empty());
                 continue;
             }
@@ -4141,6 +4139,8 @@ pub fn settle_compared(
         // The scene is gone: the copy takes its place, and its name.
         Settle::TakeCopy if seen.is_none() => {
             let _turn = crate::recovery::take_turn(root)?;
+            // Waiting for the turn took time.
+            check_both()?;
             let renames = [(copy.to_path_buf(), original.clone())];
             let moved = crate::history::while_moving(&renames, || {
                 Ok(crate::atomic::publish_new(copy, &original)?)
