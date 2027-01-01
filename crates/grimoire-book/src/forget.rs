@@ -602,6 +602,34 @@ mod tests {
         assert_eq!((store.book.state(), store.notice.clone()), (state, None));
     }
 
+    /// An editing note keeps the passage it was about before it was changed.
+    #[test]
+    fn a_word_that_was_deleted_is_in_no_editing_note_any_more() {
+        use grimoire_core::review_notes::{Anchor, ReviewNotes};
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        let page = fs::read_to_string(root.join(WREN)).unwrap();
+        let mut notes = ReviewNotes::load(&root).unwrap();
+        let said = format!("{page}\nThe {RARE} came in. It was late.\n");
+        let passage = |text: &str, words: &str| {
+            let start = text.find(words).unwrap();
+            Anchor::capture(text, start, start + words.len()).unwrap()
+        };
+        let old = passage(&said, RARE);
+        let about = notes.update(|all| all.add(WREN, old, "Which one?".into()));
+        put(&root, WREN, &said);
+        store.take_in(true).unwrap();
+        let says = format!("{page}\nIt was late.\n");
+        let new = passage(&says, "It was late.");
+        let moved = notes.update(|all| all.revise(about.unwrap(), |note| note.anchor = new));
+        moved.unwrap();
+        put(&root, WREN, &says);
+        store.take_in(true).unwrap();
+        store.forget(false).unwrap();
+        assert_eq!(rare(&root), Vec::<String>::new());
+    }
+
     /// The book has them too, once it took in the folder.
     #[test]
     fn saved_variants_leave_the_book_too() {
