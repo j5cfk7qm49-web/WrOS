@@ -1,0 +1,59 @@
+//! What the long runs of the random writer (`play_writer.rs`, rounds 150,000
+//! and up) found on the page, each in its fewest steps. Every test here fails
+//! until its fault is fixed.
+#![cfg(test)]
+
+use grimoire_core::clean::Block;
+use grimoire_core::editor::Editor;
+
+/// A page as it's set when WrOS is new: the signs are out of sight.
+fn page(text: &str) -> Editor {
+    let mut e = Editor::from_scene(text);
+    e.clean = true;
+    e
+}
+
+fn write(e: &mut Editor, words: &str) {
+    for c in words.chars() {
+        e.delete_selection();
+        e.insert(c);
+    }
+}
+
+fn go(e: &mut Editor, y: usize, k: usize) {
+    let x = e.face(y).place(k);
+    e.place(y, x);
+}
+
+/// Each line as the page shows it: what it is, and its words.
+fn shown(e: &Editor) -> Vec<(Block, String)> {
+    let line = |y| {
+        let face = e.face(y);
+        (face.block, face.letters().into_iter().collect())
+    };
+    (0..e.lines.len()).map(line).collect()
+}
+
+/// The words of a line that are in italics (0) or in bold (1).
+fn in_look(e: &Editor, y: usize, which: usize) -> String {
+    let cells = e.face(y).cells;
+    let some = cells.iter().filter(|cell| cell.look[which]);
+    some.map(|cell| cell.c).collect()
+}
+
+/// The cursor goes in front of a few words in italics, and a word is typed
+/// there. On the way the italics begin in the middle of a word, so their stars
+/// show. With the space they could go, but they're words by then.
+#[test]
+fn a_word_typed_before_italics_leaves_them_italics() {
+    for (text, which, words) in [
+        ("She went aboard the *Mary Rose* again.", 0, "Mary Rose"),
+        ("She went aboard the **Mary Rose** again.", 1, "Mary Rose"),
+    ] {
+        let mut e = page(text);
+        go(&mut e, 0, 20);
+        write(&mut e, "old ");
+        assert_eq!(shown(&e)[0].1, "She went aboard the old Mary Rose again.");
+        assert_eq!(in_look(&e, 0, which), words);
+    }
+}
