@@ -28,7 +28,7 @@ Both replace the scene details too. The words you have now aren't lost. They go 
 
 If writing or moving a scene was interrupted, WrOS tries to finish the copy when you open the project again. Check the scene's history if it still needs to be brought back.
 
-It doesn't matter if you've renamed or moved the scene since then: WrOS finds it. A deleted scene or note comes back in its old folder or the nearest folder that still exists above it. If the whole notebook section is gone, WrOS makes it again for the note.
+If you've renamed or moved the scene since then, WrOS still finds it. If you moved it and rewrote most of it in the same session, WrOS may not. Then the earlier version comes back in its old place, and the moved scene stays as it is. A deleted scene or note comes back in its old folder or the nearest folder that still exists above it. If the whole notebook section is gone, WrOS makes it again for the note.
 
 ## Where it's kept
 

@@ -120,8 +120,9 @@ as your files take here. The page says how much that is before you say yes.
 - WrOS looks for changes every ten minutes, and sends only what is new. The project you have open
   goes first, then Commonplace, then your other projects.
 - It finds the projects in your Documents folder, up to three folders deep, the last few you opened
-  and every one it has copied before. If you keep a project deeper or somewhere else, open it once
-  and it's copied from then on.
+  and every one it has copied before. It stops looking after 500 projects or 5,000 folders. If you
+  keep a project deeper or somewhere else, or have that many, open it once and it's copied from
+  then on.
 - When you quit or shut down, WrOS tries for up to three minutes to send your last changes.
   Anything left waits for the next run.
 - It waits while the battery is at 20% or less.

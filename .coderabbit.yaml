@@ -35,8 +35,8 @@ reviews:
         - "Forget history" clears everything WrOS controls and lists what it can't reach.
         - The copy on Google Drive isn't encrypted, and the help has to say so plainly.
         - WrOS may close while a project's folder is away: its words are kept on the computer.
-        - Importing the same thing again makes a second copy, with no question first.
-        - Chapters and parts keep their name exactly as typed. Only the folder's name on disk is tidied.
+        - Importing the same draft or project again makes a second copy, with no question first.
+        - Chapters and parts keep the name typed in WrOS exactly. Importing may tidy a heading. Only the folder's name on disk is tidied.
         - A numbered list begins only with "1. ". A higher number is an item only if the last item
           above it, past ordinary paragraphs but not past a heading or scene break, has the number
           before it. "1984. That was the year" is plain text.
