@@ -233,3 +233,19 @@ fn a_drive_that_cant_keep_history_isnt_filled_with_hidden_copies() {
         history::versions(d.path(), &scene).len()
     );
 }
+
+/// Every other change to the project's settings file looks once more before it
+/// saves. Moving a section in the outline is one too.
+#[test]
+fn moving_a_section_keeps_settings_that_came_just_now() {
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    crate::sync::BEFORE_PUBLISH.with(|cb| {
+        cb.set(Some(|p| {
+            fs::write(p, "title = \"The Lamp\"\nauthor = \"Ada Reed\"\n").unwrap()
+        }))
+    });
+    let said = project::save_section_order(d.path(), &[project::Area::Notes]);
+    crate::sync::BEFORE_PUBLISH.take();
+    let now = fs::read_to_string(d.path().join("project.toml")).unwrap();
+    assert!(now.contains("Ada Reed"), "it said {said:?}, and has {now}");
+}
