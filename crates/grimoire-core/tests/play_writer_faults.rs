@@ -400,6 +400,20 @@ fn a_sign_that_is_words_stays_words_when_something_is_pasted_before_it() {
     }
 }
 
+/// A line of nothing but signs shows all of them, so what keeps them words
+/// would show too.
+#[test]
+fn signs_pasted_behind_signs_bring_no_backslash() {
+    for put in ["* * *", "* * *\n", "\ntwo"] {
+        let mut e = page("## \\• ");
+        let before = shown(&e).swap_remove(0).1;
+        go(&mut e, 0, before.chars().count());
+        e.insert_str(put);
+        let after = shown(&e).swap_remove(0).1;
+        assert!(after.starts_with(&before), "{put:?}: {before:?} {after:?}");
+    }
+}
+
 /// Two lines become one, and the second goes on with what looks like a sign.
 #[test]
 fn no_sign_is_lost_from_the_middle_of_a_line_when_two_are_joined() {

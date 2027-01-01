@@ -301,3 +301,36 @@ fn one_line_pasted_on_a_blank_paragraph_keeps_its_kind_after_saving() {
         assert_eq!(face.letters().into_iter().collect::<String>(), words);
     }
 }
+
+/// The cursor is above what was in view, and below it is nothing. The words
+/// above it fill the page, or it would look empty.
+#[test]
+fn the_words_above_show_when_the_end_of_a_scene_is_cut() {
+    let lines: Vec<_> = (0..90).map(|n| format!("Line {n}.")).collect();
+    let mut d = small("cut-end", &[("Lamp", &lines.join("\n"))]);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    let view = d.app.edit_height;
+    assert!(view > 10);
+    // From above the page, and from its first line.
+    for above in [10, 0] {
+        let end = d.app.editor.lines.len() - 1;
+        d.app.editor.place(end, 0);
+        d.draw();
+        let first = d.app.editor.scroll - above;
+        d.app.editor.select((first, 0), (end, 0));
+        d.key(KeyCode::Backspace);
+        let last = format!("Line {}.", first - 1);
+        let high = format!("Line {}.", first - view / 2);
+        assert!(d.shows(&last) && d.shows(&high), "{}", d.screen());
+        assert!(d.app.editor.undo());
+    }
+    // Looking past the end and clicking there moves nothing.
+    let end = d.app.editor.lines.len() - 1;
+    d.app.editor.place(end, 0);
+    d.draw();
+    d.app.editor.scroll = end - 4;
+    d.app.editor.place(end - 2, 0);
+    d.draw();
+    assert_eq!(d.app.editor.scroll, end - 4);
+}
