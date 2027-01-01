@@ -5,12 +5,11 @@ use super::state::{
 use crate::app::{App, HistoryTimeline, Overlay, outline::OutlineReferenceTarget};
 use anyhow::Result;
 use grimoire_brain::{library::EditionKey, model::NodeId};
-use grimoire_core::{citations, project::Area, sources, sync::Fingerprint, timeline::Entry};
+use grimoire_core::{citations, project::Area, sources, sync::Fingerprint};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
-use std::time::Instant;
 
 impl App {
     fn sources_dialog(&mut self, page: Page) {
@@ -382,10 +381,7 @@ impl App {
     }
 
     pub(super) fn sources_saved(&mut self) {
-        self.deck.shell.backup.sync.saved(Instant::now());
-        if let Some(timeline) = &self.timeline {
-            timeline.record(Entry::Save);
-        }
+        self.record_project_file_save();
         self.msg = "Project sources saved.".into();
     }
 }

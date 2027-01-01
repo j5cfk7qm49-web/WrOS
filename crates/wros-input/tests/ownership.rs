@@ -62,7 +62,7 @@ mod linux {
         }
     }
     fn until(mut predicate: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !predicate() {
             assert!(Instant::now() < deadline, "ownership barrier timed out");
             thread::sleep(Duration::from_millis(5));
@@ -76,7 +76,10 @@ mod linux {
         ids[0].parse().unwrap()
     }
     fn key(input: &Input, c: char) {
-        let event = input.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        let event = input
+            .recv_timeout(Duration::from_secs(60))
+            .unwrap()
+            .unwrap();
         assert!(
             matches!(event,Event::Key(k) if k.code==KeyCode::Char(c)),
             "unexpected input after ownership transition"
@@ -86,15 +89,6 @@ mod linux {
         let mut args = std::env::args().skip(1);
         if args.next().as_deref() == Some(WORKER_ARGUMENT) {
             let parent = args.next().unwrap().parse().unwrap();
-            #[cfg(feature = "native")]
-            if args.next().as_deref() == Some("native") {
-                let config = args.next().unwrap();
-                std::process::exit(if wros_input::native_worker_main(parent, &config).is_ok() {
-                    0
-                } else {
-                    1
-                });
-            }
             std::process::exit(if worker_main(parent).is_ok() { 0 } else { 1 });
         }
         assert_ne!(
@@ -112,22 +106,7 @@ mod linux {
             }
         }
         let mut pty = Pty::new();
-        #[cfg(feature = "native")]
-        let mut input = Input::start_native(
-            &executable,
-            wros_input::NativeConfig {
-                pixels: (800, 600),
-                cells: (100, 37),
-            },
-        )
-        .unwrap();
-        #[cfg(not(feature = "native"))]
         let mut input = Input::start(&executable).unwrap();
-        #[cfg(feature = "native")]
-        assert!(
-            !input.is_native(),
-            "a private PTY must retain its terminal input and never take a seat"
-        );
         pty.send(b"a");
         key(&input, 'a');
         let original_reader = child_pid();

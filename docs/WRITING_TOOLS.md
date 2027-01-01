@@ -38,7 +38,7 @@ On WrOS, every project keeps a local Git timeline of small saves, writing sessio
 
 ## Footnotes, publishing and read-through
 
-Baseline exports native DOCX, EPUB and Markdown, and PDF through optional LibreOffice. Public Markdown footnotes have bounded validation and native Word, EPUB and paperback rendering. PDF conversion requires LibreOffice. Package and rendered-placement tests exist; their existence does not establish a current passing run or universal pagination. Never silently substitute endnotes. Keep annotations/scratchpad/private material out of publication.
+Baseline exports native DOCX, EPUB and Markdown, and PDF through the Typst that WrOS brings. Public Markdown footnotes have bounded validation and native Word, EPUB and paperback rendering. Package and rendered-placement tests exist; their existence does not establish a current passing run or universal pagination. Never silently substitute endnotes. Keep annotations/scratchpad/private material out of publication.
 
 Read the current scene, chapter or remaining manuscript aloud. Space pauses, n/p move between queued scenes, and m marks the current sentence for revision. Reading voice selects an available local engine. Queue progress remains in memory.
 
