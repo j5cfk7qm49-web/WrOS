@@ -1439,6 +1439,23 @@ mod tests {
     }
 
     #[test]
+    fn r8_a_project_kept_elsewhere_is_still_copied_when_it_was_opened_long_ago() {
+        let mut red = Laptop::new();
+        let elsewhere = red.dir.path().canonicalize().unwrap().join("Elsewhere");
+        let far = red.project(&elsewhere.join("The Far One").display().to_string());
+        let mut others = red.others();
+        others.known.push(far.clone());
+        red.begin(Vec::new(), Some(others));
+        red.wait();
+        assert_eq!(red.thing(&far).number, 1);
+        // Eight others were opened since, and its words came from elsewhere.
+        let scene = far.join("manuscript/01-The-Harbour/01-Lamp.md");
+        fs::write(scene, "It went out.\n").unwrap();
+        red.run();
+        assert_eq!(red.thing(&far).number, 2);
+    }
+
+    #[test]
     fn a_project_that_moved_is_passed_over() {
         let mut red = Laptop::new();
         let old = red.project("The Old One");
