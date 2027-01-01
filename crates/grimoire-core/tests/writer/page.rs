@@ -945,7 +945,11 @@ impl<H: Hands> Page<'_, H> {
         self.round.did(what, format!("{what} at {}", self.at(at)));
         self.hands.press(key);
         self.settle(want)?;
-        if next && dice.often(70) {
+        let (y, _) = self.here();
+        // A break that was pasted into an empty line is a backslash, until
+        // something stands before it.
+        let slash = self.scene.now[y].words() == "\\";
+        if next && !slash && dice.often(70) {
             // What's typed next looks like it.
             let words = self.words.next(dice);
             self.round.log.push(format!("types {words:?} there"));

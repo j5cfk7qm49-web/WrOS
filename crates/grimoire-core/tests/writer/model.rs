@@ -264,7 +264,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
     };
     let list = |b: Block| matches!(b, Block::Number(_));
     let mut last = 0;
-    let mut continued = false;
+    let (mut continued, mut drawn) = (false, false);
     for i in 0..page.len().max(want.len()) {
         let (Some(p), Some(w)) = (page.get(i), want.get(i)) else {
             return fault("a paragraph more or less", both(i));
@@ -293,7 +293,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
                 .first()
                 .is_some_and(|l| l.look != Some([false; 2]));
             let bold = bold || touch[i] == Touch::Either;
-            if !(bold && p.words() == words) {
+            if !(bold && starless(p) == words.replace(['*', '\\'], "")) {
                 w.block = block;
                 w.letters.drain(..sign);
             }
@@ -308,13 +308,26 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             w.block = Block::Bullet;
             w.letters.drain(..2);
         }
-        // Inside a paragraph there are no items.
-        if continued
+        // Inside a paragraph there are no items, and a list that was pasted
+        // there doesn't begin with its second.
+        let inside = continued || touch[i] != Touch::No && drawn;
+        drawn = false;
+        if inside
             && p.block == Block::Text
             && matches!(w.block, Block::Number(_))
             && let Some((n, rest)) = p.words().split_once(". ")
             && n.chars().all(|c| c.is_ascii_digit())
             && rest == w.words()
+        {
+            w.letters = p.letters.clone();
+            w.block = Block::Text;
+            drawn = true;
+        }
+        if continued
+            && p.block == Block::Text
+            && w.block == Block::Bullet
+            && let Some(rest) = p.words().strip_prefix(['-', '•'])
+            && rest.strip_prefix(' ') == Some(&w.words())
         {
             w.letters = p.letters.clone();
             w.block = Block::Text;
@@ -411,10 +424,10 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             || list(p.block)
             || p.block == Block::Text && all_signs(&p.words())
     };
-    let quiet = !page
-        .iter()
-        .zip(touch)
-        .any(|(p, t)| *t != Touch::No && parts(p));
+    // Words typed before a break that was left alone: the line goes on again,
+    // and what's below is a part of it.
+    let goes_on = |i: usize| before.get(i).is_some_and(|b| b.goes_on != page[i].goes_on);
+    let quiet = !(0..page.len()).any(|i| touch[i] != Touch::No && (parts(&page[i]) || goes_on(i)));
     let gone = |i: usize| {
         // How many above it were there before, and aren't any more.
         let shift = want.len() as isize - before.len() as isize;
