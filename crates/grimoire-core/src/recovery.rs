@@ -1834,6 +1834,44 @@ mod tests {
         assert!(!legacy.exists());
     }
 
+    /// On a drive that can't swap two files, a save moves its new words aside
+    /// once more before it gives them the scene's name. The power goes there:
+    /// the old version comes back, and the new one has a hidden name of a
+    /// hidden name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn new_words_that_were_moved_aside_twice_go_into_the_history_too() {
+        let d = tempfile::tempdir().unwrap();
+        let folder = d.path().join("manuscript");
+        fs::create_dir(&folder).unwrap();
+        let scene = folder.join("01-Lamp.md");
+        fs::write(&scene, "Wren lit the lamp.\n").unwrap();
+        // No process has this number: Linux stops at 4,194,304.
+        let dead = |path: &Path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            let own = format!(".{}.", std::process::id());
+            path.with_file_name(name.replace(&own, ".4999999."))
+        };
+        for times in [1, 2] {
+            let mut left = scene.clone();
+            for _ in 0..times {
+                left = dead(&crate::atomic::temp_path(&left));
+            }
+            let words = format!("The words of an evening, aside {times} times.\n");
+            fs::write(&left, &words).unwrap();
+
+            let p = Project::load(d.path()).unwrap();
+            adopt_interrupted_saves(&p);
+            assert!(
+                crate::history::versions(d.path(), &scene)
+                    .iter()
+                    .any(|v| v.text == words),
+                "the new words are only in {}, where nobody looks",
+                left.display()
+            );
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn what_a_crash_leaves_of_a_save_goes_into_the_history() {
