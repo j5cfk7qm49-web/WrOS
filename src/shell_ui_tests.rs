@@ -2633,6 +2633,35 @@ fn switch_away_while_syncing(
     (desk, dir, hold)
 }
 
+/// A project goes while its last sync runs, and another one gets its folder's
+/// name. What the sync said isn't about that one.
+#[test]
+fn a_deleted_projects_sync_says_nothing_about_the_next_one_there() {
+    let (mut desk, dir, hold) = switch_away_while_syncing(
+        "delete-shelved",
+        r#"{"ok":true,"data":{"status":"offline","message":"Drive could not be reached"}}"#,
+        false,
+    );
+    let old = desk.root.clone();
+    let refused = desk.app.delete_book(&old);
+    assert!(refused.is_err_and(|why| why.contains("still syncing")));
+    assert!(first_scene(&old).is_file());
+    std::fs::remove_file(hold).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while desk.app.deck.shell.backup.shelved_sync_running().is_some() {
+        assert!(std::time::Instant::now() < end, "it never finished");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    desk.app.delete_book(&old).unwrap();
+    assert!(!old.exists());
+    assert_eq!(book("delete-shelved", true), old);
+    assert!(desk.app.open_book(&old), "{}", desk.app.msg);
+    assert_eq!(desk.app.deck.shell.backup.sync.line(), "Not synced yet");
+    desk.app.tick_deck();
+    assert_eq!(desk.app.deck.shell.backup.sync.line(), "Not synced yet");
+    assert!(dir.is_dir());
+}
+
 #[test]
 fn restart_after_switching_projects_waits_for_the_previous_projects_sync() {
     use std::sync::{Arc, Mutex};

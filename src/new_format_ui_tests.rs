@@ -2,6 +2,7 @@
 //! changed outside.
 use super::*;
 use crate::book_file::BookFile;
+use grimoire_book::convert;
 use grimoire_book::store::is_there;
 use std::time::Instant;
 
@@ -129,13 +130,18 @@ fn what_isnt_settled_is_named_and_nothing_moves() {
 fn a_move_can_be_stopped() {
     let mut d = Desk::open(book("format-stop", true), 120, 40);
     let root = d.app.project.root.clone();
+    let place = convert::place_for(&root).unwrap();
     d.app.open_new_format();
     d.key(KeyCode::Enter);
     assert!(d.app.moving.is_some());
     d.key(KeyCode::Esc);
     until(&mut d, "the answer", |app| app.moving.is_none());
     assert_eq!(d.app.overlay, Overlay::None);
-    assert!(d.app.project.root == root || d.app.msg.contains("moved to"));
+    // It may have been done already.
+    let done = d.app.project.root != root;
+    assert_eq!(done, d.app.msg.contains("moved to"), "{}", d.app.msg);
+    assert_eq!(place.exists(), done);
+    assert_eq!(convert::moved_to(&root), done.then_some(place));
 }
 
 /// Help is open over the move when it ends. Closing it must not lead back to a

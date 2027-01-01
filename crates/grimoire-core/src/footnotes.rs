@@ -256,6 +256,45 @@ pub fn insert_footnote(markdown: &str, offset: usize) -> anyhow::Result<NewFootn
 mod tests {
     use super::*;
 
+    /// A private note is as good as not there, also where a line starts with it.
+    #[test]
+    fn a_line_that_starts_with_a_private_note_has_footnotes() {
+        for start in [
+            "%%check%%",
+            "%%check%% ",
+            "- %%check%%",
+            "> %%check%% ",
+            "%%a%%%%bc%%",
+        ] {
+            let line = format!("{start}The lamp");
+            let made = insert_footnote(&line, line.len()).unwrap();
+            assert_eq!(made.markdown, format!("{line}[^fn-1]\n\n[^fn-1]: "));
+            let caret = start.len();
+            let made = insert_footnote(&line, caret).unwrap();
+            let found = analyze_footnotes(&made.markdown).references;
+            assert_eq!((found[0].offset, found[0].end_offset), (caret, caret + 7));
+        }
+        // Code stays code.
+        assert!(insert_footnote("    The lamp", 12).is_err());
+        assert!(insert_footnote("%%a%%    The lamp", 17).is_err());
+    }
+
+    #[test]
+    fn places_around_private_notes_are_those_in_the_scene() {
+        let text = "%%long note%%One[^a]%%n%% two.\n\n%%over\ntwo lines%%[^a]: First. %%why%%\n%%next%%\n\n[^b]: Last.%%end%%";
+        let found = analyze_footnotes(text);
+        let at = text.find("[^a]").unwrap();
+        assert_eq!(found.references.len(), 1);
+        let one = &found.references[0];
+        assert_eq!((one.offset, one.end_offset), (at, at + 4));
+        let (first, last) = (&found.definitions["a"], &found.definitions["b"]);
+        assert_eq!((first.line_number, first.content.as_str()), (4, "First."));
+        assert_eq!((last.line_number, last.content.as_str()), (7, "Last."));
+        let of = |n: usize| text[found.definition_ranges[n].1.clone()].trim_end();
+        assert_eq!(of(0), "[^a]: First. %%why%%");
+        assert_eq!(of(1), "[^b]: Last.%%end%%");
+    }
+
     #[test]
     fn maintained_markdown_context_excludes_code_escapes_links_and_private_definitions() {
         let text = "`[^inline]` \\[^escaped] [link](https://example.invalid/[^url])\n\n```\n[^fenced]\n[^not-a-definition]: code\n```\n\nActual[^actual]. %% [^actual]: private %%\n";

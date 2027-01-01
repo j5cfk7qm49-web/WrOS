@@ -303,7 +303,7 @@ impl App {
 
     /// Remove a book that isn't open, folder and all. It is first renamed to a
     /// hidden name beside itself, so a half-finished delete never looks like a book.
-    fn delete_book(&mut self, root: &Path) -> Result<(), String> {
+    pub(crate) fn delete_book(&mut self, root: &Path) -> Result<(), String> {
         let shown = books::pretty(root);
         if self.deck.shell.backup.job.is_some() {
             return Err("a backup is running · delete the project when it finishes".into());

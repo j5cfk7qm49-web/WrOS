@@ -341,6 +341,28 @@ fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
 
 #[cfg(test)]
 #[test]
+fn a_line_that_starts_with_a_private_note_is_checked_too() {
+    for start in ["", "%%check%%", "%%check%% ", "- %%check%%"] {
+        let scene = format!("One.\n\n{start}See [the map]() and [[Nobody]], TK.");
+        let links = inspect_markdown_links_and_assets(&scene, None, None, &mut Default::default());
+        let links = links.unwrap();
+        assert_eq!(links.len(), 1, "{scene}");
+        assert_eq!(links[0].2, 3);
+        let wiki = unresolved_wiki_links(&scene, &BTreeSet::new()).unwrap();
+        assert_eq!(wiki, [(3, "Nobody".to_string())], "{scene}");
+        assert_eq!(editorial_lines(&scene), BTreeSet::from([3]), "{scene}");
+    }
+    let code = "One.\n\n    See [the map]() and [[Nobody]], TK.";
+    assert!(
+        unresolved_wiki_links(code, &BTreeSet::new())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(editorial_lines(code).is_empty());
+}
+
+#[cfg(test)]
+#[test]
 fn r5_inline_code_does_not_consume_a_private_note_opener() {
     let line = "Rate: `100%%`.\n\nProse %% intended private note\nprivate paragraph";
     assert_eq!(unclosed_comment_delimiter_line(line), Some(3));

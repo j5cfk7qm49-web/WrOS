@@ -1025,7 +1025,8 @@ impl Player<'_> {
         self.pick(from.id)?;
         self.desk.key(KeyCode::Char(key));
         let asks = matches!(self.desk.app.overlay, Overlay::Create { .. });
-        if !asks && self.desk.app.msg.contains("has no chapters yet") {
+        let bare = key == 'n' && before.book.get(i + 1).is_none_or(|r| r.depth <= from.depth);
+        if !asks && bare && self.desk.app.msg.contains("has no chapters yet") {
             return Ok(None);
         }
         if !matches!(self.desk.app.overlay, Overlay::Create { .. }) {
@@ -1522,8 +1523,25 @@ impl Player<'_> {
             return Ok(());
         }
         self.desk.run(Action::InsertFootnote);
-        if self.desk.app.msg.starts_with("Footnote not inserted") {
-            return Ok(());
+        let said = &self.desk.app.msg;
+        if said.starts_with("Footnote not inserted") {
+            // There's no place for one in a note or a link.
+            let beside = [k.checked_sub(1), Some(k)].into_iter().flatten();
+            let mut beside = beside.filter_map(|k| was[y].letters.get(k));
+            use grimoire_core::clean::Kind;
+            if said.contains("inside markup")
+                && beside.any(|l| matches!(l.kind, Kind::Note | Kind::Link))
+            {
+                return Ok(());
+            }
+            let text = self.desk.app.editor.text();
+            return fault(
+                "a footnote is refused",
+                format!(
+                    "{said}\nline {y}, after {k} letters:\n{}{text}\n",
+                    say(&was)
+                ),
+            );
         }
         let words = self.words.next(dice).trim().to_string();
         let said = format!("adds a footnote at line {y}, after {k} letters: {words:?}");
