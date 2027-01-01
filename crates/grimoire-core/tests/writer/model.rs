@@ -376,7 +376,11 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
                     .iter()
                     .all(|l| l.look.is_none_or(|l| l == [false; 2]))
             };
-            starless(p) == starless(&w) && !(plain(p) && stars(p) < stars(&w))
+            // And only come from there.
+            let sure = |p: &Para| p.letters.iter().all(|l| l.look == Some([false; 2]));
+            starless(p) == starless(&w)
+                && !(plain(p) && stars(p) < stars(&w))
+                && !(sure(&w) && stars(p) > stars(&w))
         } else {
             p.words() == w.words()
         };
@@ -436,6 +440,16 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             let above = (0..i).any(|j| touch[j] != Touch::No && list(page[j].block));
             if untouched && w.block == Block::Number(1) && n != 1 && !above {
                 return fault("the first item of a list isn't first any more", both(i));
+            }
+            // Words went into an item, and no list changed above it.
+            let was = |j: usize| before.get(j).map(|b| b.block);
+            let parted = |j: usize| touch[j] != Touch::No && was(j).is_some_and(list);
+            let same = page.len() == before.len()
+                && was(i) == Some(w.block)
+                && !above
+                && !(0..i).any(parted);
+            if same && n == 1 && w.block == Block::Number(last.saturating_add(1)) && last > 0 {
+                return fault("an item begins its list again", both(i));
             }
             last = n;
         } else if !continued

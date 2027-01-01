@@ -112,6 +112,24 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
         gap.retain(|c| !skipped.contains(c));
         gap.chars().any(|c| c.is_alphabetic()).then_some(gap)
     };
+    // The short ones before `i` have to be somewhere in `gap`.
+    let lost = |gap: &str, i: usize| {
+        let first = want[..i]
+            .iter()
+            .rposition(|w| !short(w))
+            .map_or(0, |k| k + 1);
+        let mut rest = gap;
+        for words in &want[first..i] {
+            let Some(k) = rest.find(words.as_str()) else {
+                return fault(
+                    &format!("a short paragraph is missing in {at}"),
+                    format!("{words}\nshould be in\n{gap}\n"),
+                );
+            };
+            rest = &rest[k + words.len()..];
+        }
+        Ok(())
+    };
     for (i, words) in want.iter().enumerate() {
         // Too short to know it from a piece of a title.
         if short(words) {
@@ -131,10 +149,12 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
                 format!("{gap}\nstands before\n{words}\n"),
             );
         }
+        lost(&there[from..from + k], i)?;
         from += k + words.len();
     }
     // A project that goes out says where it ends.
     let rest = there[from..].trim_end();
+    lost(rest, want.len())?;
     let rest = rest.strip_suffix("END").unwrap_or(rest);
     if let Some(gap) = stray(rest, want.len()).filter(|_| !want.is_empty()) {
         return fault(
