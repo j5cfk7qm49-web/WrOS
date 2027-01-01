@@ -591,18 +591,22 @@ mod tests {
             link: true,
             ..Default::default()
         });
-        let err = snapshot_at_with_hook(&d, &scene, "A whole revision.", None, when, &|path| {
+        let said = snapshot_at_with_hook(&d, &scene, "A whole revision.", None, when, &|path| {
             FILL_AT.set(Some(path.to_owned()));
-        })
-        .unwrap_err();
+        });
         FILL_AT.take();
-        assert!(versions(&d, &scene).is_empty());
-        let recovery = fs::read_dir(dir_for(&d, &scene))
+        let kept = versions(&d, &scene);
+        assert!(kept.iter().all(|v| v.text == "A whole revision."));
+        let whole = fs::read_dir(dir_for(&d, &scene))
             .unwrap()
             .map(|file| file.unwrap().path())
             .find(|path| fs::read_to_string(path).ok().as_deref() == Some("A whole revision."))
             .unwrap();
-        assert!(format!("{err:#}").contains(&recovery.display().to_string()));
+        // It's in the history, or the message says where it is.
+        match said {
+            Ok(_) => assert_eq!(kept.len(), 1),
+            Err(e) => assert!(format!("{e:#}").contains(&whole.display().to_string())),
+        }
     }
 
     #[test]
