@@ -229,6 +229,29 @@ impl State {
             .find(|p| p.id == id)
             .context("pin no longer exists")
     }
+    /// Scenes or folders of the project in `root` moved: what is pinned in them
+    /// has other places now. False if nothing is.
+    pub fn follow(&mut self, root: &Path, renames: &[(PathBuf, PathBuf)]) -> bool {
+        let to = |path: &Path| {
+            let path = root.join(path);
+            let moved = renames
+                .iter()
+                .find_map(|(from, to)| path.strip_prefix(from).ok().map(|rest| to.join(rest)))?;
+            let moved = moved.strip_prefix(root).ok()?;
+            let own = moved.components().any(|c| c.as_os_str() == ".grimoire");
+            (!own).then(|| moved.to_path_buf())
+        };
+        let mut any = false;
+        for pin in &mut self.pins {
+            if let Some(source) = to(&pin.source) {
+                (pin.source, any) = (source, true);
+            }
+            if let Some(context) = pin.context.as_deref().and_then(to) {
+                (pin.context, any) = (Some(context), true);
+            }
+        }
+        any
+    }
     /// Recoverable card lifecycle only. Never moves/deletes the source file.
     pub fn set_life(&mut self, id: u64, life: Life) -> Result<()> {
         self.pin_mut(id)?.life = life;

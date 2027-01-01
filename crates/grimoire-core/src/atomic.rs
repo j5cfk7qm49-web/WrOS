@@ -47,7 +47,8 @@ const BACKOFF_MS: [u64; 6] = [25, 50, 100, 200, 400, 800];
 /// encrypted home on Linux). The scene's own name may use up all it can.
 const NAME_KEPT: usize = 100;
 
-/// The hidden sibling a write goes through: `.~lock.<name>.<pid>.<n>.tmp`.
+/// The hidden sibling a write goes through: `.~lock.<name>.<pid>.<n>.tmp`. One
+/// that steps aside itself stays the sibling of the same file.
 pub fn temp_path(path: &Path) -> PathBuf {
     let name = path
         .file_name()
@@ -56,6 +57,18 @@ pub fn temp_path(path: &Path) -> PathBuf {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
+    let number = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if let Some(rest) = name
+        .strip_prefix(".~lock.")
+        .and_then(|n| n.strip_suffix(".tmp"))
+        && let Some((rest, count)) = rest.rsplit_once('.')
+        && let Some((of, was)) = rest.rsplit_once('.')
+        && let (count, tag) = count.split_at(count.find('~').unwrap_or(count.len()))
+        && number(count)
+        && number(was)
+    {
+        return path.with_file_name(format!(".~lock.{of}.{pid}.{n}{tag}.tmp"));
+    }
     // In old names the cut could fall three bytes short, inside a letter.
     // Use a tag for that whole range and keep even the longest name at 143 bytes.
     if name.len() >= NAME_KEPT - 3 {
@@ -1214,14 +1227,16 @@ pub(crate) fn resume_pour(log: &Path, root: &Path) -> Option<PathBuf> {
     {
         use std::os::unix::{ffi::OsStrExt, fs::OpenOptionsExt};
         let saved: PendingPour = read_receipt(log, POUR)?;
-        let from = Path::new(std::ffi::OsStr::from_bytes(&saved.from));
+        let was = Path::new(std::ffi::OsStr::from_bytes(&saved.from));
+        let root = &root.canonicalize().ok()?;
+        let from = &in_project(was, root);
         let to = receipt_sibling(log, &saved.to)?;
         // The copy never began, or it was over and only the receipt was left.
         if is_absent(from) || is_absent(&to) {
             finish_displacement(Some(log.to_owned()));
             return None;
         }
-        if !from.starts_with(root.canonicalize().ok()?) || from.canonicalize().ok()? != from {
+        if !from.starts_with(root) || from.canonicalize().ok()? != *from {
             return None;
         }
         let open = |path: &Path, append| {
@@ -1235,13 +1250,14 @@ pub(crate) fn resume_pour(log: &Path, root: &Path) -> Option<PathBuf> {
         };
         let mut source = open(from, false)?;
         let mut target = open(&to, true)?;
-        if file_identity(&source).ok()? != saved.source {
-            return None;
-        }
+        // Some drives number their files anew each time they're plugged in. The
+        // words themselves say then which file is which: one that only has a
+        // beginning of them can get the rest.
+        let numbered = file_identity(&source).ok()? == saved.source;
         let size = source.metadata().ok()?.len();
         let written = target.metadata().ok()?.len();
         match saved.target {
-            Some(id) if file_identity(&target).ok()? != id => return None,
+            Some(id) if numbered && file_identity(&target).ok()? != id => return None,
             // No word was written before the file was known by more than its name.
             None if written != 0 => {
                 finish_displacement(Some(log.to_owned()));
@@ -1279,6 +1295,22 @@ pub(crate) fn resume_pour(log: &Path, root: &Path) -> Option<PathBuf> {
         let _ = (log, root);
         None
     }
+}
+
+/// Where something in a project is now, when the project was somewhere else as
+/// its whole path was written down.
+#[cfg(target_os = "linux")]
+fn in_project(was: &Path, root: &Path) -> PathBuf {
+    let mut rest = was.components();
+    if !was.starts_with(root) {
+        while rest.next().is_some() {
+            let now = root.join(rest.as_path());
+            if !rest.as_path().as_os_str().is_empty() && !is_absent(&now) {
+                return now;
+            }
+        }
+    }
+    was.to_owned()
 }
 
 /// Nothing has this name, as opposed to it can't be told.
@@ -1497,8 +1529,9 @@ fn record_displacement_to(
             kept: kept.as_bytes().to_vec(),
             device: info.dev(),
             inode: info.ino(),
+            own: None,
         };
-        write_receipt(folder, DISP, &saved).map(Some)
+        write_receipt_with(folder, DISP, |own| Displacement { own, ..saved }).map(Some)
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -1509,7 +1542,16 @@ fn record_displacement_to(
 
 #[cfg(target_os = "linux")]
 fn write_receipt(folder: &Path, prefix: &str, info: &impl serde::Serialize) -> io::Result<PathBuf> {
-    let bytes = serde_json::to_vec(info).map_err(io::Error::other)?;
+    write_receipt_with(folder, prefix, |_| info)
+}
+
+/// The same for what has to know which file the receipt itself is.
+#[cfg(target_os = "linux")]
+fn write_receipt_with<T: serde::Serialize>(
+    folder: &Path,
+    prefix: &str,
+    info: impl FnOnce(Option<(u64, u64)>) -> T,
+) -> io::Result<PathBuf> {
     let mut file = tempfile::Builder::new()
         .prefix(&format!("{prefix}{}-", std::process::id()))
         .tempfile_in(if folder.as_os_str().is_empty() {
@@ -1517,6 +1559,8 @@ fn write_receipt(folder: &Path, prefix: &str, info: &impl serde::Serialize) -> i
         } else {
             folder
         })?;
+    let info = info(file_identity(file.as_file()).ok());
+    let bytes = serde_json::to_vec(&info).map_err(io::Error::other)?;
     file.write_all(&bytes)?;
     flush(file.as_file())?;
     let (_, log) = file.keep()?;
@@ -1574,6 +1618,10 @@ struct Displacement {
     kept: Vec<u8>,
     device: u64,
     inode: u64,
+    /// The same of this receipt. It has another one now if the drive numbers
+    /// its files anew each time it's plugged in.
+    #[serde(default)]
+    own: Option<(u64, u64)>,
 }
 
 #[cfg(target_os = "linux")]
@@ -1600,7 +1648,9 @@ pub(crate) fn is_displacement(path: &Path) -> bool {
     }
 }
 
-pub(crate) fn restore_displacement(log: &Path, project: bool) -> Option<PathBuf> {
+/// `root` is the project that a scene is in. None: what stepped aside is a
+/// whole project.
+pub(crate) fn restore_displacement(log: &Path, root: Option<&Path>) -> Option<PathBuf> {
     #[cfg(target_os = "linux")]
     {
         use std::os::unix::fs::MetadataExt;
@@ -1614,9 +1664,10 @@ pub(crate) fn restore_displacement(log: &Path, project: bool) -> Option<PathBuf>
             return None;
         }
         let info = kept.symlink_metadata().ok()?;
-        if info.dev() != saved.device
-            || info.ino() != saved.inode
-            || !(if project {
+        let now = fs::File::open(log).and_then(|f| file_identity(&f)).ok()?;
+        let numbered = saved.own.is_none_or(|own| own == now);
+        if numbered && (info.dev(), info.ino()) != (saved.device, saved.inode)
+            || !(if root.is_none() {
                 info.is_dir() && crate::projects_shelf::is_book(&kept)
             } else {
                 info.is_file() && is_staged_file(&kept)
@@ -1626,9 +1677,10 @@ pub(crate) fn restore_displacement(log: &Path, project: bool) -> Option<PathBuf>
         }
         // A move that stopped at its last step: the scene has its new name, and
         // this is a second name of the same file.
-        if !project && let Some(destination) = saved.destination {
+        if let (Some(root), Some(destination)) = (root, saved.destination) {
             use std::os::unix::ffi::OsStrExt;
-            let target = Path::new(std::ffi::OsStr::from_bytes(&destination));
+            let was = Path::new(std::ffi::OsStr::from_bytes(&destination));
+            let target = in_project(was, &root.canonicalize().ok()?);
             if target
                 .symlink_metadata()
                 .is_ok_and(|m| m.dev() == info.dev() && m.ino() == info.ino())
@@ -1641,7 +1693,7 @@ pub(crate) fn restore_displacement(log: &Path, project: bool) -> Option<PathBuf>
         if !is_absent(&to) {
             return None;
         }
-        if project {
+        if root.is_none() {
             publish_complete(&kept, &to).ok()?;
         } else {
             publish_new(&kept, &to).ok()?;
@@ -1652,7 +1704,7 @@ pub(crate) fn restore_displacement(log: &Path, project: bool) -> Option<PathBuf>
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (log, project);
+        let _ = (log, root);
         None
     }
 }

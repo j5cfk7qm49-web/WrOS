@@ -5574,7 +5574,6 @@ impl App {
         self.review_notes.store = notes.store;
         self.review_notes.notice = notes.notice;
         self.pin_follow_many(renames);
-        history::follow_all(&root, renames);
         let moved = |p: &PathBuf| {
             renames.iter().find_map(|(from, to)| {
                 p.strip_prefix(from).ok().map(|rest| {

@@ -408,7 +408,7 @@ impl MoveGuard {
         use crate::recovery::which;
         let before: Vec<_> = renames.iter().map(|(from, _)| which(from)).collect();
         let guard = Self::prepare(renames)?;
-        if let Err(e) = move_files() {
+        if let Err(e) = crate::history::while_moving(renames, move_files) {
             if let Some(mut guard) = guard
                 && renames
                     .iter()

@@ -2521,14 +2521,14 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
                 fs::remove_dir(&target)
                     .with_context(|| format!("replacing {}", target.display()))?;
             }
-            fs::rename(&dir, &target).with_context(|| format!("moving {}", dir.display()))?;
+            move_up(&dir, &target).with_context(|| format!("moving {}", dir.display()))?;
             renames.push((dir.clone(), target));
         } else {
             // Merge what doesn't collide; anything that would is left where it is.
             for item in tree_entries(&dir) {
                 let to = target.join(item.file_name().unwrap_or_default());
                 if !to.exists() {
-                    fs::rename(&item, &to).with_context(|| format!("moving {}", item.display()))?;
+                    move_up(&item, &to).with_context(|| format!("moving {}", item.display()))?;
                     renames.push((item, to));
                 }
             }
@@ -2557,8 +2557,28 @@ pub fn upgrade(root: &Path) -> Result<Vec<String>> {
     }
     if !renames.is_empty() {
         rewrite_links(root, &renames);
+        if let Ok(mut pins) = crate::pins::Store::load(root) {
+            let _ = pins.update(|state| Ok(state.follow(root, &renames)));
+        }
     }
     Ok(done)
+}
+
+/// Move one thing out of the notebook, and all that's kept for it. Nothing is
+/// at `to`.
+fn move_up(from: &Path, to: &Path) -> Result<()> {
+    let renames = [(from.to_path_buf(), to.to_path_buf())];
+    crate::recovery::while_moving(&renames, || {
+        crate::review_notes::MoveGuard::moving(&renames, || {
+            match atomic::publish_new(from, to) {
+                // Some drives can't do that with a folder.
+                Err(e) if e.kind() == std::io::ErrorKind::Unsupported => fs::rename(from, to)?,
+                done => done?,
+            }
+            Ok(())
+        })
+    })
+    .map(|guard| _ = crate::review_notes::MoveGuard::warning(guard))
 }
 
 /// For a book with no `part_label` whose manuscript is divided into pages
@@ -4015,7 +4035,12 @@ pub fn settle_compared(
         }
         // The scene is gone: the copy takes its place, and its name.
         Settle::TakeCopy if seen.is_none() => {
-            crate::atomic::publish_new(copy, &original).with_context(|| {
+            let _turn = crate::recovery::take_turn(root)?;
+            let renames = [(copy.to_path_buf(), original.clone())];
+            let moved = crate::history::while_moving(&renames, || {
+                Ok(crate::atomic::publish_new(copy, &original)?)
+            });
+            moved.with_context(|| {
                 if original.symlink_metadata().is_ok() {
                     "The scene is back. Compare the two again.".to_string()
                 } else {
@@ -4396,7 +4421,9 @@ fn rename_files(renames: &[(PathBuf, PathBuf)]) -> Result<()> {
 /// been taken). Words that a save left hidden are
 /// [`crate::recovery::adopt_interrupted_saves`]'s. Returns where they went.
 pub fn restore_stranded(root: &Path) -> Vec<PathBuf> {
-    restore_stranded_at(root, std::time::SystemTime::now())
+    let back = restore_stranded_at(root, std::time::SystemTime::now());
+    crate::history::finish_moves(root);
+    back
 }
 
 pub(crate) fn restore_stranded_at(root: &Path, now: std::time::SystemTime) -> Vec<PathBuf> {
@@ -4424,7 +4451,7 @@ pub(crate) fn restore_stranded_at(root: &Path, now: std::time::SystemTime) -> Ve
     let mut moves = Vec::new();
     for tmp in waiting {
         if atomic::is_displacement(&tmp) {
-            if let Some(path) = atomic::restore_displacement(&tmp, false) {
+            if let Some(path) = atomic::restore_displacement(&tmp, Some(root)) {
                 if is_moving(&path) {
                     moves.push(path);
                 } else {

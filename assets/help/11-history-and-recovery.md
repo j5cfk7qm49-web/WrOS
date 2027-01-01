@@ -21,7 +21,7 @@ On WrOS, every project keeps a timeline of small saves, writing sessions and cha
 
 Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A long history opens with the newest hundred copies or so, and a `+` after the count means there are more. Go down to the last one and WrOS reads the next lot. A copy from before the first change in a sitting is still kept there, and if the timeline is unavailable you can use the saved copies. Outside WrOS, scene history still keeps dated copies as you work, before the first change of a session and before a restore or a replace across the project.
 
-If your drive cannot publish a complete history file in one step, WrOS tells you where it kept the words.
+If a dated copy can't be put in its place, WrOS tells you where it kept the words.
 
 ## Forget history
 

@@ -19,6 +19,8 @@
 - Fixing a name keeps its possessive ending.
 - If a file gets in the way while an outline move is being undone, WrOS keeps both files and says
   where to find them.
+- A scene or note that moves keeps its history and its pins, however it moves and even if the power
+  goes halfway. Renaming a note leaves the history of a folder with the same name alone.
 - Two windows rearranging the same project each wait their turn. Each move keeps the right scene.
 - WrOS leaves a linked scene in place if a move would point it at different words.
 - Notebook links can use titles and aliases that end in `.md`. Alias lists keep their remarks and

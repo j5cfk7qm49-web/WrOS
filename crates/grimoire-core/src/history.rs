@@ -293,7 +293,22 @@ fn publish_no_clobber(
                 n += 1;
                 file = dir.join(format!("{stamp}-{n}.md"));
             }
+            // A drive that can do neither. The name is taken with an empty file
+            // then, and only that one is replaced.
             Err(e) => {
+                match fs::File::create_new(&file) {
+                    Ok(_) if fs::rename(&staged, &file).is_ok() => {
+                        crate::atomic::sync_parent(&file);
+                        return Ok(());
+                    }
+                    Ok(_) => _ = fs::remove_file(&file),
+                    Err(taken) if taken.kind() == io::ErrorKind::AlreadyExists => {
+                        n += 1;
+                        file = dir.join(format!("{stamp}-{n}.md"));
+                        continue;
+                    }
+                    Err(_) => {}
+                }
                 return Err(e).with_context(|| {
                     format!(
                         "WrOS couldn't publish the history version. The complete version is at {}.",
@@ -305,43 +320,218 @@ fn publish_no_clobber(
     }
 }
 
+/// What is under way while scenes or folders move. If it stops halfway, the
+/// next start goes on from here.
+const MOVING: &str = ".moving";
+
+#[derive(serde::Deserialize, serde::Serialize)]
+enum Moving {
+    /// The scenes have moved or not. From where, to where, and which file or
+    /// folder each is.
+    Scenes(Vec<(PathBuf, PathBuf, Option<crate::recovery::Which>)>),
+    /// They have, and now it's their histories' turn. `true`: those have all
+    /// left where they were, and there's room where they go.
+    Histories(Vec<Carried>, bool),
+}
+
+#[derive(Clone, serde::Deserialize, serde::Serialize)]
+struct Carried {
+    from: PathBuf,
+    /// Where it waits, so that two can trade places.
+    over: PathBuf,
+    to: PathBuf,
+    scene: bool,
+}
+
+fn is_scene(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "md")
+}
+
+/// A note `Ada.md` and a folder `Ada` beside it share `dir`. The dated copies
+/// in it are the note's, and the folders in it are the folder's. This is what
+/// one of the two has there, and whether that's all there is.
+fn own(dir: &Path, scene: bool) -> (Vec<PathBuf>, bool) {
+    let all = fs::read_dir(dir).into_iter().flatten().flatten();
+    let (own, others): (Vec<_>, Vec<_>) = all.map(|e| e.path()).partition(|p| p.is_dir() != scene);
+    (own, others.is_empty())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many more steps of a move there's power for.
+    static POWER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Has the power gone, in a test?
+fn no_power() -> bool {
+    #[cfg(test)]
+    if let Some(left) = POWER.get() {
+        POWER.set(Some(left.saturating_sub(1)));
+        return left == 0;
+    }
+    false
+}
+
+/// Give what one of the two has in `from` the folder `to`.
+fn carry(from: &Path, to: &Path, scene: bool) {
+    if no_power() {
+        return;
+    }
+    let (own, all) = own(from, scene);
+    if own.is_empty() {
+        return;
+    }
+    if let Some(parent) = to.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if all && !to.exists() && fs::rename(from, to).is_ok() {
+        return;
+    }
+    let _ = fs::create_dir_all(to);
+    for entry in own {
+        let _ = fs::rename(&entry, to.join(entry.file_name().unwrap_or_default()));
+    }
+    let _ = fs::remove_dir(from);
+}
+
+/// Move scenes or folders, with `files` doing the moving, and their histories.
+/// [`crate::recovery::take_turn`] is the caller's.
+pub(crate) fn while_moving<T>(
+    renames: &[(PathBuf, PathBuf)],
+    files: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let root = (renames.first()).and_then(|(from, _)| project::book_root(from.parent()?));
+    let Some(root) = root.filter(|root| root.join(".grimoire/history").is_dir()) else {
+        return files();
+    };
+    finish(&root);
+    let moves: Vec<_> = (renames.iter())
+        .map(|(from, to)| (from.clone(), to.clone(), crate::recovery::which(from)))
+        .collect();
+    if !carried(&root, renames).is_empty() {
+        let rel = |path: &Path| path.strip_prefix(&root).unwrap_or(path).to_path_buf();
+        let moves = moves.iter().map(|(from, to, is)| (rel(from), rel(to), *is));
+        note(&root, &Moving::Scenes(moves.collect()));
+    }
+    let done = files();
+    if done.is_ok() {
+        follow_all(&root, renames);
+    } else {
+        // Some can be where they were going all the same.
+        follow_all(&root, &have_moved(moves));
+    }
+    done
+}
+
+fn have_moved(
+    moves: Vec<(PathBuf, PathBuf, Option<crate::recovery::Which>)>,
+) -> Vec<(PathBuf, PathBuf)> {
+    let moved = |from: &Path, to: &Path, is| {
+        let now = crate::recovery::which(to);
+        from != to && now.is_some() && (now == is || from.symlink_metadata().is_err())
+    };
+    (moves.into_iter())
+        .filter(|(from, to, is)| moved(from, to, *is))
+        .map(|(from, to, _)| (from, to))
+        .collect()
+}
+
+/// Without this note the move is only less safe from a power cut.
+fn note(root: &Path, moving: &Moving) {
+    if no_power() {
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec(moving) {
+        let _ = crate::atomic::write(&root.join(".grimoire/history").join(MOVING), &bytes);
+    }
+}
+
+/// If the power went while scenes were moving, their histories follow now.
+pub(crate) fn finish_moves(root: &Path) {
+    let log = root.join(".grimoire/history").join(MOVING);
+    if log.symlink_metadata().is_ok()
+        && let Ok(_turn) = crate::recovery::take_turn(root)
+    {
+        finish(root);
+    }
+}
+
+fn finish(root: &Path) {
+    let log = root.join(".grimoire/history").join(MOVING);
+    let Ok(bytes) = crate::atomic::read_ordinary(&log) else {
+        return;
+    };
+    match serde_json::from_slice(&bytes) {
+        Ok(Moving::Scenes(moves)) => {
+            let moves = (moves.into_iter())
+                .map(|(from, to, is)| (root.join(from), root.join(to), is))
+                .collect();
+            follow_all(root, &have_moved(moves));
+        }
+        Ok(Moving::Histories(carried, waiting)) => carry_all(root, carried, waiting),
+        Err(_) => {
+            let _ = fs::remove_file(log);
+        }
+    }
+}
+
 /// Scenes or folders moved or were renamed: their history goes with them.
 /// Several at once (a swap) go through temporary names, so two histories
 /// trading places can't land on each other.
-pub fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
-    let staged: Vec<(PathBuf, PathBuf)> = renames
-        .iter()
-        .enumerate()
-        .filter_map(|(i, (from, to))| {
-            // Kept under the composed spelling, or under the one on disk if an
-            // older Grimoire wrote it before names were normalised.
-            let spelled = root
-                .join(".grimoire")
-                .join("history")
-                .join(raw_rel(root, from));
-            let old = [dir_for(root, from), spelled]
-                .into_iter()
-                .find(|d| d.exists())?;
-            let mut tmp = old.with_file_name(format!(".moving-{i}"));
-            // A crash can have left one there. It's another scene's.
-            let mut n = 2;
-            while tmp.symlink_metadata().is_ok() {
-                tmp = old.with_file_name(format!(".moving-{i}-{n}"));
-                n += 1;
-            }
-            fs::rename(&old, &tmp).ok()?;
-            Some((tmp, dir_for(root, to)))
-        })
-        .collect();
-    for (tmp, new) in staged {
-        if let Some(parent) = new.parent() {
-            let _ = fs::create_dir_all(parent);
+pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
+    carry_all(root, carried(root, renames), false);
+}
+
+fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
+    let history = root.join(".grimoire/history");
+    let mut renames: Vec<_> = renames.iter().filter(|(from, to)| from != to).collect();
+    // A scene before the folder it is in, or it would leave with the folder.
+    renames.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
+    let mut out = Vec::new();
+    for (i, (from, to)) in renames.into_iter().enumerate() {
+        let scene = is_scene(from);
+        let has = |dir: &PathBuf| !own(dir, scene).0.is_empty();
+        // Kept under the composed spelling, or under the one on disk if an
+        // older Grimoire wrote it before names were normalised.
+        let old = [dir_for(root, from), history.join(raw_rel(root, from))];
+        let (old, new) = (old.into_iter().find(has), dir_for(root, to));
+        if old.is_none() && !has(&new) {
+            continue;
+        }
+        // A crash can have left one there. It's another scene's.
+        let free = |n: &u32| !history.join(format!(".moving-{i}-{n}")).exists();
+        let n = (1..).find(free).unwrap_or_default();
+        let rel = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_path_buf();
+        out.push(Carried {
+            from: rel(&old.unwrap_or_else(|| dir_for(root, from))),
+            over: rel(&history.join(format!(".moving-{i}-{n}"))),
+            to: rel(&new),
+            scene,
+        });
+    }
+    out
+}
+
+fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
+    let at = |path: &Path| root.join(path);
+    if !waiting && !carried.is_empty() {
+        note(root, &Moving::Histories(carried.clone(), false));
+        for one in &carried {
+            carry(&at(&one.from), &at(&one.over), one.scene);
         }
         // History already waiting at the new path belongs to something that
         // was there once and isn't now: set it aside, so this scene's own
         // history isn't stranded under a temporary name or mixed with it.
-        set_aside_dir(&new);
-        let _ = fs::rename(&tmp, &new);
+        for one in &carried {
+            set_aside_dir(&at(&one.to), one.scene);
+        }
+        note(root, &Moving::Histories(carried.clone(), true));
+    }
+    for one in &carried {
+        carry(&at(&one.over), &at(&one.to), one.scene);
+    }
+    if !no_power() {
+        let _ = fs::remove_file(root.join(".grimoire/history").join(MOVING));
     }
 }
 
@@ -352,12 +542,12 @@ pub fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
 /// a new scene would be offered them.
 pub fn set_aside(root: &Path, scene: &Path) -> Result<()> {
     crate::recovery::release(root, scene)?;
-    set_aside_dir(&dir_for(root, scene));
+    set_aside_dir(&dir_for(root, scene), is_scene(scene));
     Ok(())
 }
 
-fn set_aside_dir(dir: &Path) {
-    if !dir.exists() {
+fn set_aside_dir(dir: &Path, scene: bool) {
+    if own(dir, scene).0.is_empty() || no_power() {
         return;
     }
     let name = dir
@@ -372,7 +562,7 @@ fn set_aside_dir(dir: &Path) {
         n += 1;
         to = dir.with_file_name(format!("{name}.orphaned-{n}"));
     }
-    let _ = fs::rename(dir, &to);
+    carry(dir, &to, scene);
 }
 
 /// One run of a word diff, for drawing.
@@ -949,6 +1139,45 @@ mod tests {
             1,
             "the letter's earlier versions went away with the note"
         );
+    }
+
+    /// The power goes after each step of a move in turn. Whatever the scenes
+    /// have for names then, each has its own history the next time.
+    #[test]
+    fn every_scene_has_its_own_history_wherever_a_move_stops() {
+        for steps in 1.. {
+            let d = root("stops");
+            let at = |name: &str| d.join("characters").join(name);
+            let all = ["Ada.md", "Ada/Letter.md", "Bo.md", "Cy.md"];
+            fs::create_dir_all(at("Ada")).unwrap();
+            for name in all {
+                fs::write(at(name), name).unwrap();
+                snapshot(&d, &at(name), &format!("{name} once"), None).unwrap();
+            }
+            // One that was deleted outside WrOS.
+            snapshot(&d, &at("Dee.md"), "Dee once", None).unwrap();
+            let renames = [
+                (at("Ada.md"), at("Bo.md")),
+                (at("Bo.md"), at("Ada.md")),
+                (at("Cy.md"), at("Dee.md")),
+                (at("Ada"), at("Di")),
+            ];
+            POWER.set(Some(steps));
+            project::apply_moves(&d, &renames, false).unwrap();
+            let over = POWER.take() != Some(0);
+            project::restore_stranded(&d);
+            for name in ["Ada.md", "Bo.md", "Dee.md", "Di/Letter.md"] {
+                let scene = fs::read_to_string(at(name)).unwrap();
+                let kept = versions(&d, &at(name));
+                let kept: Vec<_> = kept.iter().map(|v| &*v.text).collect();
+                assert_eq!(kept, [format!("{scene} once")], "{name}, {steps} steps");
+            }
+            assert!(!d.join(".grimoire/history").join(MOVING).exists());
+            if over {
+                assert!(steps > 10, "only {steps} steps");
+                break;
+            }
+        }
     }
 
     /// Replace across the book, restore and undo can all keep a version within

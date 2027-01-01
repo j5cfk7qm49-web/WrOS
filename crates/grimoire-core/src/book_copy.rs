@@ -284,7 +284,7 @@ pub fn recover_replacements(home: &Path) {
     for entry in fs::read_dir(home).into_iter().flatten().flatten() {
         let at = entry.path();
         if crate::atomic::is_displacement(&at) {
-            crate::atomic::restore_displacement(&at, true);
+            crate::atomic::restore_displacement(&at, None);
         }
     }
 }
