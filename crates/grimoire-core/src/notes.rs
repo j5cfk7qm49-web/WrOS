@@ -95,9 +95,17 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
     out
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How much was read to find code.
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where the code in `text` stands, backticks included.
 fn code_spans(text: &str) -> Vec<Range<usize>> {
     use pulldown_cmark::{Event, Options, Parser};
+    #[cfg(test)]
+    READ.set(READ.get() + text.len());
     Parser::new_ext(text, Options::ENABLE_FOOTNOTES)
         .into_offset_iter()
         .filter_map(|(event, range)| matches!(event, Event::Code(_)).then_some(range))
@@ -585,6 +593,26 @@ mod tests {
         ] {
             assert_eq!(strip(text), out, "{text:?}");
         }
+    }
+
+    /// What opens a block of source inside a note opens none outside of it.
+    #[test]
+    fn a_block_of_source_in_a_note_never_shows_the_next_one() {
+        for fence in ["```", "~~~", "<!--"] {
+            let t = format!("`%%` %% `\n{fence}\n%%\n\n`50 %% 7` and %% secret %% done.");
+            let out = strip_notes(&t).into_owned();
+            assert!(!out.contains("secret"), "{out}");
+            assert!(out.contains("`50 %% 7` and"), "{out}");
+        }
+    }
+
+    /// A paragraph isn't read again for every note in it.
+    #[test]
+    fn many_notes_with_a_backtick_in_one_paragraph_are_found_quickly() {
+        READ.set(0);
+        let t = "%% ` %% prose ".repeat(500);
+        assert_eq!(note_ranges(&t).len(), 500);
+        assert!(READ.get() < t.len() * 10, "{} for {}", READ.get(), t.len());
     }
 
     #[test]

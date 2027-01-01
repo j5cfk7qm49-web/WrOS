@@ -1494,7 +1494,7 @@ pub(crate) fn record_displacement(path: &Path, aside: &Path) -> io::Result<Optio
     record_displacement_to(path, aside, None)
 }
 
-fn record_displacement_to(
+pub(crate) fn record_displacement_to(
     path: &Path,
     aside: &Path,
     destination: Option<&Path>,
@@ -1931,6 +1931,46 @@ mod tests {
             assert_eq!(fs::read(&to).unwrap(), b"original");
             assert_eq!(fs::read(&from).unwrap(), b"new words");
         }
+    }
+
+    /// A folder can open all that is made in it to one more account. A copy of
+    /// a file from a drive without such lists gets none.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_copy_of_a_file_without_lists_has_none_of_its_folders() {
+        use std::os::fd::AsRawFd;
+        let source = fs::File::open("/proc/self/status").unwrap();
+        let name = c"system.posix_acl_access".as_ptr();
+        let long =
+            |f: &fs::File| unsafe { libc::fgetxattr(f.as_raw_fd(), name, std::ptr::null_mut(), 0) };
+        assert_eq!(long(&source), -1);
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::EOPNOTSUPP)
+        );
+        let d = scratch("lists");
+        let copy = fs::File::create(d.join("copy")).unwrap();
+        // Version 2: the owner, one more account, the group, the mask, the rest.
+        let mut acl = 2u32.to_le_bytes().to_vec();
+        for (tag, rights, who) in [
+            (1u16, 6u16, u32::MAX),
+            (2, 4, 12345),
+            (4, 4, u32::MAX),
+            (16, 4, u32::MAX),
+            (32, 0, u32::MAX),
+        ] {
+            acl.extend(tag.to_le_bytes());
+            acl.extend(rights.to_le_bytes());
+            acl.extend(who.to_le_bytes());
+        }
+        let set =
+            unsafe { libc::fsetxattr(copy.as_raw_fd(), name, acl.as_ptr().cast(), acl.len(), 0) };
+        if set != 0 {
+            return; // This drive has none either.
+        }
+        assert!(long(&copy) > 0);
+        copy_access_acl(source.as_raw_fd(), copy.as_raw_fd()).unwrap();
+        assert_eq!(long(&copy), -1);
     }
 
     #[cfg(unix)]

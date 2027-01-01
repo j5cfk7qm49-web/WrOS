@@ -100,6 +100,21 @@ mod tests {
     use crate::dice::{Dice, many};
 
     #[test]
+    fn headings_in_a_block_of_source_are_its_words() {
+        let block = |words: &str| format!("```\n{words}\n```\n");
+        assert!(!same_scene(
+            &block("## Where"),
+            &block("## What goes wrong")
+        ));
+        assert!(same_scene(&block("## Where"), &block("## Where")));
+        // Outside of one a template's headings still say nothing.
+        assert!(!same_scene(
+            "```\na\n```\n## What goes wrong\nThe cellar.",
+            "```\nb\n```\n## What goes wrong\nThe attic."
+        ));
+    }
+
+    #[test]
     fn r7_a_match_needs_an_occurrence_for_each_repeated_run() {
         let repeated = "a".repeat(100);
         let distinct = "a".repeat(16) + &"b".repeat(85);

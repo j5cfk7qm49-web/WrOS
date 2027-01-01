@@ -2338,6 +2338,18 @@ mod operation_tests {
 mod batch_tests {
     use super::*;
     #[test]
+    fn replacing_in_many_rows_reads_the_scene_a_few_times_not_once_for_each() {
+        let rows = 400;
+        let mut e = Editor::from_text(&"cat\n".repeat(rows));
+        crate::clean::PARAGRAPH_READS.set(0);
+        let n = e.replace_matches("cat", "dog", crate::search::Opts::default());
+        assert_eq!(n, rows);
+        assert_eq!(e.text(), "dog\n".repeat(rows));
+        let reads = crate::clean::PARAGRAPH_READS.get();
+        assert!(reads > 0 && reads < rows * 20, "{reads}");
+    }
+
+    #[test]
     fn find_ranges_do_not_replace_unchanged_scene_words() {
         let mut e = Editor::from_text("cat beside a cat\nunchanged words");
         e.measure_operations(true);

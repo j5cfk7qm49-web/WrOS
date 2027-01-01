@@ -563,6 +563,31 @@ mod tests {
         assert_eq!(fs::read_to_string(note).unwrap(), "Other words.");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_scene_that_cant_be_read_isnt_called_renamed() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        fs::create_dir(r.join("manuscript")).unwrap();
+        fs::write(r.join("project.toml"), "title = 'Tide'\n").unwrap();
+        let scene = r.join("manuscript/Lamp.md");
+        let words = "---\ntitle: Lamp\n---\n\nLight.";
+        fs::write(&scene, words).unwrap();
+        let rights = |mode| fs::set_permissions(&scene, fs::Permissions::from_mode(mode));
+        rights(0).unwrap();
+        if fs::read(&scene).is_ok() {
+            return; // root reads everything
+        }
+        assert!(rename_with_dictionary(&scene, "Tower", &|_| false).is_err());
+        rights(0o644).unwrap();
+        assert_eq!(fs::read_to_string(&scene).unwrap(), words);
+        // Words that aren't UTF-8 are no failure: they only keep their title.
+        fs::write(&scene, b"caf\xe9").unwrap();
+        rename_with_dictionary(&scene, "Tower", &|_| false).unwrap();
+        assert_eq!(fs::read(r.join("manuscript/Tower.md")).unwrap(), b"caf\xe9");
+    }
+
     #[test]
     fn r2_a_renamed_note_gets_a_unique_link() {
         let d = tempfile::tempdir().unwrap();

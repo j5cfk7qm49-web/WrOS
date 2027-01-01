@@ -94,6 +94,50 @@ fn a_scene_is_in_its_chapter_once_the_stick_is_plugged_in_again() {
     }
 }
 
+/// The power goes while a scene comes back out of a chapter in the Trash.
+#[test]
+fn a_scene_on_its_way_out_of_a_trashed_chapter_isnt_lost() {
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    let root = d.path().canonicalize().unwrap();
+    let chapter = project::trash(&root, &root.join("manuscript/01-One")).unwrap();
+    let moving = chapter.join(format!("{}0-{GONE}-01-Tide.md", project::MOVING));
+    fs::rename(chapter.join("01-Tide.md"), moving).unwrap();
+    assert_eq!(
+        project::restore_stranded(&root),
+        [chapter.join("01-Tide.md")]
+    );
+}
+
+/// The same for a scene that is a link, on a drive that can't check and rename
+/// in one step.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_linked_scene_comes_back_after_a_move_that_stopped() {
+    for published in [false, true] {
+        let d = book(&[("elsewhere/Tide.md", "The tide went out.\n")]);
+        let root = d.path().canonicalize().unwrap();
+        fs::create_dir(root.join("manuscript")).unwrap();
+        let scene = root.join("manuscript/01-Tide.md");
+        let to = root.join("manuscript/02-Tide.md");
+        let words = root.join("elsewhere/Tide.md");
+        std::os::unix::fs::symlink(&words, &scene).unwrap();
+        let waiting = scene.with_file_name(format!(".~lock.01-Tide.md.{GONE}.1.tmp"));
+        let log = atomic::record_displacement_to(&scene, &waiting, Some(&to));
+        left_behind(log.unwrap().unwrap());
+        fs::rename(&scene, &waiting).unwrap();
+        if published {
+            std::os::unix::fs::symlink(&words, &to).unwrap();
+        }
+        project::restore_stranded(&root);
+        let mut all: Vec<_> = (fs::read_dir(root.join("manuscript")).unwrap())
+            .map(|e| e.unwrap().path())
+            .collect();
+        all.sort();
+        assert_eq!(all, [if published { to } else { scene }]);
+        assert_eq!(fs::read_link(&all[0]).unwrap(), words);
+    }
+}
+
 /// A drive with neither links nor a careful rename: the words are written into
 /// the new name, and the power goes halfway.
 #[cfg(target_os = "linux")]

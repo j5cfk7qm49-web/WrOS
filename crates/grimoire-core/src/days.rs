@@ -375,6 +375,8 @@ mod tests {
         let read = |s: &str| read_date(s, today).map(|d| d.to_string());
         for (words, date) in [
             ("2027-03-01", "2027-03-01"),
+            ("by 2027-03-01", "2027-03-01"),
+            ("by the 2027-03-01.", "2027-03-01"),
             ("March 1", "2027-03-01"),
             ("1 march", "2027-03-01"),
             ("by the 1st of March", "2027-03-01"),

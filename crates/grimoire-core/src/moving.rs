@@ -821,6 +821,30 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn a_scene_with_the_longest_name_still_gets_a_number() {
+        for letter in ["a", "é"] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path();
+            let ms = root.join("manuscript");
+            fs::create_dir_all(&ms).unwrap();
+            let long = ms.join(format!("{}.md", letter.repeat(252 / letter.len())));
+            fs::write(&long, "The longest.\n").unwrap();
+            let last = if letter == "a" { "b.md" } else { "ê.md" };
+            fs::write(ms.join(last), "The other.\n").unwrap();
+            move_to(root, &long, &Spot::After(ms.join(last))).unwrap();
+            let mut all: Vec<_> = (fs::read_dir(&ms).unwrap())
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            all.sort();
+            assert_eq!(all.len(), 2, "{all:?}");
+            assert_eq!(all[0], format!("01-{last}"));
+            assert!(all[1].starts_with(&format!("02-{letter}")) && all[1].ends_with(".md"));
+            let words = fs::read_to_string(ms.join(&all[1])).unwrap();
+            assert!(words.ends_with("The longest.\n"), "{words}");
+        }
+    }
+
+    #[test]
     fn r8_links_follow_a_scene_out_of_a_chapter_that_gets_another_number() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();

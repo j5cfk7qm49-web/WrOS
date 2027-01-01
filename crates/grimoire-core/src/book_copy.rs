@@ -1228,6 +1228,31 @@ mod tests {
     }
 
     #[test]
+    fn a_merge_doesnt_count_on_a_copy_that_was_just_changed() {
+        let f = Fixture::new("merge-here-changed");
+        let source = f.book("Source");
+        let local = f.book("Book");
+        put(&source, "manuscript/Same.md", "At sea.");
+        put(&local, "manuscript/Same.md", "At sea.");
+        put(&source, "manuscript/Scene.md", "At the harbour.");
+        put(&local, "manuscript/Scene.md", "At the inn.");
+        let merge = || merge_into(&source, &local, "Laptop", when(), &AtomicBool::new(false));
+        let copy = merge().unwrap().conflicts.remove(0);
+        for at in [copy, "manuscript/Same.md".into()] {
+            let path = local.join(at);
+            let old = fs::read(&path).unwrap();
+            let change = path.clone();
+            BEFORE_CHECK.with(|cell| {
+                cell.set(Some(Box::new(move || fs::write(change, "Later.").unwrap())));
+            });
+            assert!(merge().is_err(), "{} isn't there any more", path.display());
+            assert_eq!(fs::read(&path).unwrap(), b"Later.");
+            fs::write(path, old).unwrap();
+        }
+        assert!(merge().unwrap().conflicts.is_empty());
+    }
+
+    #[test]
     fn a_cancelled_merge_changes_neither_book() {
         let f = Fixture::new("merge-cancel");
         let source = f.book("Source");

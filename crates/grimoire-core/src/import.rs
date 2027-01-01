@@ -3825,6 +3825,48 @@ After.";
         );
     }
 
+    /// Capitals are a style only where the number above has them too.
+    #[test]
+    fn a_name_under_a_chapters_number_keeps_its_capitals() {
+        for (txt, name) in [
+            ("Chapter One\nNASA\n\nIt was dark.\n", "Chapter One: NASA"),
+            (
+                "CHAPTER ONE\nTHE DOOR\n\nIt was dark.\n",
+                "Chapter One: The Door",
+            ),
+        ] {
+            let d = build(text_blocks(txt, false), None, "Lamp".into());
+            assert_eq!(chapters_of(&d), [(name, vec!["It was dark."])]);
+        }
+    }
+
+    #[test]
+    fn a_headings_own_colon_stays() {
+        let head = |runs: &str| {
+            format!("<w:p><w:pPr><w:pStyle w:val='Heading1'/></w:pPr><w:r>{runs}</w:r></w:p>")
+        };
+        let d = word(
+            "own-colon",
+            &[
+                head("<w:t>What She Said:</w:t>"),
+                wp("It was dark."),
+                head("<w:t>The Door</w:t><w:br/>"),
+                wp("She left."),
+                head("<w:t>The Lamp</w:t><w:br/><w:t>Is Out</w:t>"),
+                wp("She came back."),
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [
+                ("What She Said:", vec!["It was dark."]),
+                ("The Door", vec!["She left."]),
+                ("The Lamp: Is Out", vec!["She came back."]),
+            ]
+        );
+    }
+
     /// A sentence that only starts like a heading is a sentence.
     #[test]
     fn a_sentence_that_starts_with_chapter_or_part_stays_in_the_story() {

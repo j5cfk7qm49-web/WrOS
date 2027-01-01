@@ -715,11 +715,23 @@ fn bring_one(root: &Path, run: &Path, file: &Path, dest: &Path) -> Result<()> {
     came
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Be another program, once, when the words were found in their scene.
+    static IS_THERE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
+}
+
 fn take_in(root: &Path, rel: &Path, file: &Path) -> Result<()> {
     let text = words(&fs::read(file)?).context("it isn't text")?;
     let saved = root.join(rel);
     let here = (!rel.starts_with(NO_SCENE) && fs::read(&saved).is_ok_and(|b| b == text.as_bytes()))
         .then_some(saved);
+    #[cfg(test)]
+    if let Some(at) = &here
+        && let Some(other) = IS_THERE.take()
+    {
+        other(at);
+    }
     if let Some(at) = here.or_else(|| set_aside_with(root, rel, &text)) {
         // Whoever wrote them may not have waited for the disk.
         crate::atomic::flush(&fs::File::open(&at)?)
@@ -1217,6 +1229,45 @@ mod tests {
         let gone = root.with_extension("gone");
         let _ = fs::remove_dir_all(&gone);
         gone
+    }
+
+    /// Another window of WrOS gave the project a new ID, and this one doesn't know.
+    #[test]
+    fn words_kept_under_an_id_that_was_just_replaced_come_home() {
+        let root = project_at("id-replaced");
+        with_id(&root);
+        let gone = beside(&root);
+        let (p, i) = open_with(&root, "Typed on the train.\n");
+        bring_home(&p).unwrap();
+        let id = crate::project_files::path(&root, crate::project_files::FileKind::Id);
+        fs::write(id, "0123456789abcdef\n").unwrap();
+        fs::rename(&root, &gone).unwrap();
+        keep(&p, i).unwrap();
+        fs::rename(&gone, &root).unwrap();
+        let p = Project::load(&root).unwrap();
+        bring_home(&p).unwrap();
+        assert_eq!(pending(&p).len(), 1);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The words are in the scene, and another program saves there just then.
+    #[test]
+    fn words_that_leave_the_scene_while_they_come_home_are_kept() {
+        let root = project_at("left-again");
+        with_id(&root);
+        let gone = beside(&root);
+        fs::write(scene_in(&root), "Typed on the train.\n").unwrap();
+        let (p, i) = open_with(&root, "Typed on the train.\n");
+        bring_home(&p).unwrap();
+        fs::rename(&root, &gone).unwrap();
+        keep(&p, i).unwrap();
+        fs::rename(&gone, &root).unwrap();
+        IS_THERE.set(Some(|scene| fs::write(scene, "Theirs.\n").unwrap()));
+        let p = Project::load(&root).unwrap();
+        bring_home(&p).unwrap();
+        assert!(IS_THERE.take().is_none());
+        assert_eq!(pending(&p).len(), 1);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

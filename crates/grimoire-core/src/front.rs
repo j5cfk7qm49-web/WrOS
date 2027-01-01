@@ -638,6 +638,33 @@ fn r5_replacing_metadata_keeps_standalone_comments() {
 
 #[cfg(test)]
 #[test]
+fn words_are_written_as_yaml_strings_and_numbers_as_numbers() {
+    for (key, value, line) in [
+        ("synopsis", "null", "synopsis: \"null\"\n"),
+        ("title", "1984", "title: \"1984\"\n"),
+        ("pov", "No", "pov: \"No\"\n"),
+        ("status", "~", "status: \"~\"\n"),
+        ("pov", "Ada", "pov: Ada\n"),
+        ("compile", "false", "compile: false\n"),
+        ("target", "1200", "target: 1200\n"),
+    ] {
+        let front = set(None, key, value);
+        assert_eq!(front, line);
+        assert_eq!(get(&front, key).as_deref(), Some(value));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_text_under_a_block_sign_is_a_list_without_the_sign() {
+    for sign in [">-", ">", "|", "|-", "|2"] {
+        let front = format!("aliases: {sign}\n  Wren, Ada\npov: Ada\n");
+        assert_eq!(list(&front, "aliases"), ["Wren", "Ada"], "{sign}");
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn r5_aliases_are_written_as_yaml_strings() {
     let items = [
         "null", "True", "24", "0x12", "2.0", "1e3", ".inf", "~", "Fog",

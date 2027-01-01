@@ -950,6 +950,16 @@ mod tests {
     }
 
     #[test]
+    fn quotes_around_a_name_with_a_modifier_apostrophe_stay_quotes() {
+        let put = |line: &str, with| replaced(line, (0, line.chars().count()), line, with);
+        assert_eq!(put("“Dʼawn”", "'D'usk'"), "‘Dʼusk’");
+        assert_eq!(put("Dʼawn", "'D'usk'"), "'Dʼusk'");
+        // These two are the name's own.
+        assert_eq!(put("ʼAliʼ", "'Oli'"), "ʼOliʼ");
+        assert_eq!(put("Dʼawnʼ", "D'usk'"), "Dʼuskʼ");
+    }
+
+    #[test]
     fn r7c_keep_modifier_apostrophes() {
         assert_eq!(replace_word("Dʼawn", "Dʼawn", "D'usk"), ("Dʼusk".into(), 1));
         assert_eq!(replaced("Dʼawn", (0, 5), "Dʼawn", "D'usk"), "Dʼusk");

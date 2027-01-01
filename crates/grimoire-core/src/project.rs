@@ -5914,6 +5914,24 @@ mod tests {
         assert!(next.nodes[i].body.contains("Words still here."));
     }
 
+    #[test]
+    fn words_taken_out_just_before_a_reload_are_in_the_history() {
+        crate::sessions::tests::own_data();
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let file = root.join("manuscript/01.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "One two three four.\n").unwrap();
+        let old = Project::load(&root).unwrap();
+        fs::write(&file, "One two four.\n").unwrap();
+        let mut next = Project::load(&root).unwrap();
+        old.hand_over(&mut next);
+        let kept: Vec<_> = (history::versions(&root, &file).into_iter())
+            .map(|v| v.text)
+            .collect();
+        assert_eq!(kept, ["One two three four.\n"]);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn r4_a_full_disk_leaves_no_partial_move_and_keeps_the_original() {

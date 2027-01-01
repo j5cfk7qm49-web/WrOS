@@ -850,6 +850,16 @@ mod tests {
     }
 
     #[test]
+    fn a_long_panorama_is_a_whole_picture() {
+        let d = tempfile::tempdir().unwrap();
+        for (width, height) in [(20_000, 1_000), (1_000, 20_000)] {
+            let path = d.path().join(format!("{width}.jpg"));
+            fs::write(&path, samples::jpeg(width, height, 1)).unwrap();
+            bring(d.path(), &path).unwrap();
+        }
+    }
+
+    #[test]
     fn r4_jpeg_scans_must_contain_the_declared_image() {
         let d = tempfile::tempdir().unwrap();
         let path = d.path().join("lake.jpg");
