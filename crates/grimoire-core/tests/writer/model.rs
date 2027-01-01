@@ -233,7 +233,20 @@ pub fn half(p: &Para) -> bool {
 /// italics as a whole or not at all, so the page can show it.
 pub fn unclear(p: &Para) -> bool {
     let word = |l: &Letter| !l.c.is_whitespace() && !l.kind.whole();
+    // What came in takes the look of one side, and half a word on the other
+    // side has to go with it.
+    let between = || {
+        let mut last = None;
+        p.letters.windows(2).any(|two| {
+            last = two[0].look.or(last);
+            word(&two[0])
+                && word(&two[1])
+                && two[0].look.is_none()
+                && matches!((last, two[1].look), (Some(a), Some(b)) if a != b)
+        })
+    };
     p.letters.iter().any(|l| "*\\".contains(l.c))
+        || between()
         || p.letters.windows(2).any(|two| {
             word(&two[0]) && word(&two[1]) && {
                 let looks = (two[0].look, two[1].look);
