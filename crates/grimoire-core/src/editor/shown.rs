@@ -2383,6 +2383,48 @@ mod tests {
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }
 
+    /// What is typed after a cut stands where the words were, on the right side
+    /// of a star that stayed. Every short line with stars in it, and every cut.
+    #[test]
+    fn a_cut_leaves_the_cursor_where_the_words_were() {
+        let said = |cells: &[clean::Cell]| cells.iter().map(|c| c.c).collect::<String>();
+        let mut wrong = Vec::new();
+        let (mut tried, mut lines) = (0, vec![String::new()]);
+        for _ in 0..8 {
+            lines = (lines.iter())
+                .flat_map(|l| ["a", "*", " "].map(|c| format!("{l}{c}")))
+                .collect();
+            for text in lines.iter().filter(|l| l.contains("**a")) {
+                let line = page(text).face(0);
+                let n = line.cells.len();
+                for (from, to) in (0..n).flat_map(|a| (a + 1..=n).map(move |b| (a, b))) {
+                    let mut e = page(text);
+                    e.select((0, line.place(from)), (0, line.place(to)));
+                    e.delete_selection();
+                    let now = e.face(0);
+                    // Stars that are marks again aren't shown.
+                    if now.cells.len() != n - (to - from) {
+                        continue;
+                    }
+                    tried += 1;
+                    let before = now.slot(e.cx);
+                    if before != from {
+                        let all = said(&now.cells);
+                        wrong.push(format!("{text:?} {from}..{to}: {all:?} at {before}"));
+                    }
+                }
+            }
+        }
+        assert!(tried > 10_000, "{tried}");
+        wrong.sort_by_key(String::len);
+        assert!(
+            wrong.is_empty(),
+            "{}: {:#?}",
+            wrong.len(),
+            &wrong[..wrong.len().min(12)]
+        );
+    }
+
     /// The page after `words` were cut and pasted in front of `before`.
     fn cut_and_pasted(text: &str, words: &str, before: &str) -> Editor {
         let mut e = page(text);
