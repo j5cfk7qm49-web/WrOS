@@ -154,7 +154,7 @@ class Slot:
     def look(self, **more):
         code, out = self.run("look", **more)
         for line in out.splitlines():
-            if "LOOK {" in line:
+            if "LOOK {" in line and code == 0:
                 return {**json.loads(line[line.index("LOOK {") + 5:]), "exports": exports(self.base)}
         return {"failed": f"exit {code}: {out[-1500:]}"}
 
@@ -194,7 +194,13 @@ class Slot:
         subprocess.run(["umount", str(self.base)], check=True)
 
     def copy_image(self, a, b):
-        subprocess.run(["cp", "--sparse=always", str(self.top / a), str(self.top / b)], check=True)
+        """The disk at one moment. Linux can still write to it meanwhile, so the
+        copy counts only when nothing has changed by the end of it."""
+        for _ in range(20):
+            subprocess.run(["cp", "--sparse=always", str(self.top / a), str(self.top / b)], check=True)
+            if subprocess.run(["cmp", "-s", str(self.top / a), str(self.top / b)]).returncode == 0:
+                return
+        raise RuntimeError(f"{a} doesn't stand still")
 
 
 def calls(log, base):
@@ -402,15 +408,22 @@ def judge(look, before, after, said, work, again=False):
             due.update(some)
     if again:
         due = new
-    for w in sorted(set(was) | set(will)):
-        if w in now:
-            continue
-        if w in new and w not in due:
-            continue
-        if w in was and w not in will:
-            continue
+
+    def gone(now, was, will):
+        """The words that should be there and aren't."""
+        return [w for w in sorted(set(was) | set(will)) if w not in now
+                and (w in was or w in due) and (w in will or w not in was)]
+
+    def here(state):
+        return {w for w, there in state.items() if any(not p[0].startswith("Drive: ") for p in there)}
+
+    lost = gone(now, was, will)
+    for w in lost:
         where = "only offered as recovered words" if w in offered else "LOST"
         out.append(f"{where}: {w}{' (WrOS had said it was saved)' if w in new else ''}")
+    for w in gone(here(now), here(was), here(will)):
+        if w not in lost:
+            out.append(f"only on Drive: {w}")
     for w, there in now.items():
         # Doing it again types some words again, and a note that is brought back
         # twice is there twice.
