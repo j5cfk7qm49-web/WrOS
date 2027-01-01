@@ -412,3 +412,24 @@ fn the_menu_brings_back_the_open_scene_that_was_deleted() {
     d.menu(&["Edit", "Redo"]);
     assert!(!lamp.exists(), "{}", d.app.msg);
 }
+
+/// Stars can't say every half of a word. The key says so then, and leaves
+/// nothing to undo.
+#[test]
+fn a_look_that_cant_be_says_so() {
+    let mut d = small("half-look", &[("Lamp", "three**won,** four")]);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    d.app.focus = Focus::Editor;
+    d.key(KeyCode::Home);
+    for _ in 0.."threewon, four".len() {
+        d.press(KeyEvent::new(KeyCode::Right, KeyModifiers::SHIFT));
+    }
+    d.ctrl('i');
+    assert_eq!(d.app.editor.text().trim(), "three**won,** four");
+    assert!(d.app.msg.contains("half a word"), "{}", d.app.msg);
+    assert!(!d.app.editor.undo(), "nothing was done");
+    d.ctrl('b');
+    assert_eq!(d.app.editor.text().trim(), "**threewon, four**");
+    assert!(!d.app.msg.contains("half a word"), "{}", d.app.msg);
+}

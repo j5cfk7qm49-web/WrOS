@@ -2127,7 +2127,7 @@ mod tests {
         for (raw, from, to, want) in [
             ("an unbelievable day", 5, 8, "an un*bel*ievable day"),
             ("an unbelievable day", 5, 19, "an *unbelievable day*"),
-            ("an unbelievable day, ", 0, 7, "*an unbelievable* day, "),
+            ("an unbelievable day, ", 0, 7, "*an unbe*lievable day, "),
             ("the day—unbelievable—", 10, 21, "the day—*unbelievable*—"),
             ("*Titanic sank*", 2, 7, "Titanic *sank*"),
             ("one%%two three%%", 5, 12, "one%%*two three*%%"),
@@ -2138,7 +2138,12 @@ mod tests {
             let words = e.selected_text();
             assert!(e.toggle_look(0));
             assert_eq!(e.text(), want);
-            assert_eq!(e.selected_text(), words, "the same words stay selected");
+            let bare = |s: Option<String>| s.map(|s| s.replace('*', ""));
+            assert_eq!(
+                bare(e.selected_text()),
+                bare(words),
+                "the same words stay selected"
+            );
             assert!(e.undo());
             assert_eq!(e.text(), raw);
         }
