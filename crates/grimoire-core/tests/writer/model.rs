@@ -527,7 +527,9 @@ impl Edit {
     pub fn newline(&mut self) {
         if self.draw_out() {
             let y = self.caret.0;
-            self.put(y..y, vec![(Para::default(), Touch::Kept)]);
+            // The empty line above it is set to the same side, as with any Enter.
+            let above = self.text[y].empty_beside();
+            self.put(y..y, vec![(above, Touch::Kept)]);
             self.caret = (y + 1, 0);
             return;
         }
