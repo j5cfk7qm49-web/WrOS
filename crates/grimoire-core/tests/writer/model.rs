@@ -745,8 +745,8 @@ impl Edit {
         let (y, k) = self.caret;
         let mut old = self.text[y].clone();
         let whole = k == 0 && lines[end].0 == Para::default();
-        // Alone on its line, with only a break behind it.
-        let alone = k == old.letters.len() && !old.goes_on;
+        // Nothing but a line break is behind it.
+        let alone = k == old.letters.len();
         old.goes_on |= std::mem::take(&mut self.broke) && !whole;
         // The desk receives plain text from either clipboard. A dash starts
         // an item only when the pasted line stands on its own.
