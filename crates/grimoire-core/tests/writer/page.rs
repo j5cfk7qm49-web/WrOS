@@ -42,6 +42,13 @@ pub fn detour() -> bool {
     *SAID.get_or_init(|| std::env::var_os("WROS_PLAY_STRAIGHT").is_none())
 }
 
+/// Look for signs that nobody typed as well: a star or a backslash that stays
+/// on the page. Most rounds of a long run would end with those that are known.
+fn stray_signs() -> bool {
+    static SAID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SAID.get_or_init(|| std::env::var_os("WROS_PLAY_STRAY").is_some())
+}
+
 /// Whoever types: a page alone, or the whole desk.
 pub trait Hands {
     fn editor(&self) -> &Editor;
@@ -407,10 +414,29 @@ impl<H: Hands> Page<'_, H> {
 
     pub fn act(&mut self, act: Act, dice: &mut Dice) -> Done {
         let name = format!("{act:?}");
-        self.one(act, dice).map_err(|f| Fault {
+        let before = slashes(&self.scene.now);
+        let done = self.one(act, dice).and_then(|()| {
+            if !stray_signs() {
+                return Ok(());
+            }
+            // A line break can be pasted where it's only its sign.
+            let pastes = matches!(act, Act::Paste | Act::Outside | Act::Undo | Act::Redo);
+            if slashes(&self.scene.now) > before && !pastes {
+                return fault("a backslash that nobody typed", self.says());
+            }
+            if self.scene.raw().lines().any(stars_could_go) {
+                return fault("stars that could go stay on the page", self.says());
+            }
+            Ok(())
+        });
+        done.map_err(|f| Fault {
             kind: format!("{} · {name}", f.kind),
             ..f
         })
+    }
+
+    fn says(&self) -> String {
+        format!("{}The text:\n{}\n", say(&self.scene.now), self.scene.raw())
     }
 
     fn one(&mut self, act: Act, dice: &mut Dice) -> Done {
@@ -983,6 +1009,27 @@ impl<H: Hands> Page<'_, H> {
         }
         Ok(())
     }
+}
+
+fn slashes(text: &Text) -> usize {
+    let letters = text.iter().flat_map(|p| &p.letters);
+    letters.filter(|l| l.c == '\\').count()
+}
+
+/// The stars of a word half in bold stay as signs until the word is whole
+/// again. Then they say something, and it's no use that they stand there.
+fn stars_could_go(line: &str) -> bool {
+    // Three are a scene break, or what's left of one.
+    let signs = line.matches('*').count() % 2 == 1 || line.contains("***");
+    if !line.contains("\\*") || signs || line.contains("\\*\\*\\*") || line.contains("* ") {
+        return false;
+    }
+    let shown = |line: &str| {
+        let words = read_afresh(line)[0].words();
+        (words.matches('*').count(), words.replace('*', ""))
+    };
+    let (is, could) = (shown(line), shown(&line.replace("\\*", "*")));
+    could.0 < is.0 && could.1 == is.1
 }
 
 impl Act {
