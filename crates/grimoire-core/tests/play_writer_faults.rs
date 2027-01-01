@@ -250,6 +250,37 @@ fn no_words_become_a_sign_when_those_before_them_go() {
     }
 }
 
+/// Nor when the last letter before them goes, or a whole line comes between.
+#[test]
+fn no_words_become_a_sign_behind_a_letter_or_a_pasted_line() {
+    for left in ["• two", "• **two**", "# two", "> two", "1. two"] {
+        let words = text(&left.replace('*', ""));
+        for back in [false, true] {
+            let mut e = page(&format!("x{left}"));
+            go(&mut e, 0, usize::from(back));
+            if back {
+                e.backspace()
+            } else {
+                e.delete()
+            };
+            assert_eq!(shown(&e), [words.clone()], "{left} {back}: {:?}", e.text());
+            e.insert('y');
+            assert_eq!(shown(&e)[0].1, format!("y{}", words.1), "{:?}", e.text());
+        }
+        let mut e = page(&format!("x{left}"));
+        go(&mut e, 0, 1);
+        e.insert_str("one\n");
+        assert_eq!(
+            shown(&e),
+            [text("xone"), words.clone()],
+            "{left}: {:?}",
+            e.text()
+        );
+        e.insert('y');
+        assert_eq!(shown(&e)[1].1, format!("y{}", words.1), "{:?}", e.text());
+    }
+}
+
 /// Nor when they get a line of their own.
 #[test]
 fn no_words_become_a_sign_when_a_line_begins_before_them() {
