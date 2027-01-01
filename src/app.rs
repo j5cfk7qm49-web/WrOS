@@ -3179,6 +3179,7 @@ impl App {
             return None;
         }
         match action {
+            Action::Undo if self.has_outline_undo() => None,
             Action::Undo | Action::Redo if !self.has_active_desk_editor() => {
                 Some("Open a note or text field first.")
             }
@@ -4261,8 +4262,7 @@ impl App {
         id: u64,
         back: bool,
         metrics: &HashMap<PathBuf, grimoire_core::measure::Counts>,
-    ) -> usize {
-        let mut skipped = 0;
+    ) {
         for (path, before, after) in scenes {
             let (from, to) = if back {
                 (after, before)
@@ -4270,11 +4270,9 @@ impl App {
                 (before, after)
             };
             let Some(i) = self.project.nodes.iter().position(|n| &n.path == path) else {
-                skipped += 1;
                 continue;
             };
             if &self.project.nodes[i].body != from {
-                skipped += 1;
                 continue;
             }
             let counts = metrics
@@ -4297,13 +4295,11 @@ impl App {
                 },
                 counts,
             ) {
-                skipped += 1;
                 continue;
             }
             self.project.nodes[i].body = to.clone();
             self.mark_changed(i);
         }
-        skipped
     }
 
     pub fn check_names(&mut self) {
@@ -5880,6 +5876,9 @@ impl App {
             return Ok(false);
         }
         anyhow::ensure!(saved, "it couldn't be saved");
+        // Somebody else's version came first, and the save has said so.
+        let theirs = &self.project.nodes[i].front != to || path.symlink_metadata().is_err();
+        anyhow::ensure!(!theirs, "{}", self.msg);
         Ok(true)
     }
 
@@ -6038,12 +6037,19 @@ impl App {
                 scenes,
                 metrics,
             } => {
-                let skipped = self.swap_replaced(&scenes, id, back, &metrics);
+                self.swap_replaced(&scenes, id, back, &metrics);
                 let result = if self.commit_saves() {
                     Ok(())
                 } else {
                     Err(anyhow::anyhow!("a scene couldn't be saved"))
                 };
+                // Also those that were changed elsewhere, as the save found.
+                let there = |(path, before, after): &&(PathBuf, String, String)| {
+                    let to = if back { before } else { after };
+                    let nodes = &self.project.nodes;
+                    nodes.iter().any(|n| &n.path == path && &n.body == to)
+                };
+                let skipped = scenes.len() - scenes.iter().filter(there).count();
                 let label = if skipped > 0 {
                     format!(
                         "{what} ({skipped} scene{} changed since, left as {})",

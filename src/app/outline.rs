@@ -1368,6 +1368,31 @@ impl App {
         }
     }
 
+    /// Nothing is typed in the list or in Connections, but Ctrl-Z takes back
+    /// the last change there.
+    pub(super) fn has_outline_undo(&self) -> bool {
+        use export_markdown::MarkdownExportState::ConfirmReplace;
+        if !self.outline_actions_available()
+            || self.has_active_desk_editor()
+            || matches!(
+                self.commonplace.markdown_export,
+                Some(ConfirmReplace { .. })
+            )
+        {
+            return false;
+        }
+        let Some(outline) = &self.commonplace.outline else {
+            return false;
+        };
+        match &outline.panel {
+            Some(panel) => {
+                matches!(panel.view, connections::View::Connections { .. })
+                    && outline.last_connection.is_some()
+            }
+            None => outline.last_change.is_some(),
+        }
+    }
+
     pub(super) fn has_active_desk_editor(&self) -> bool {
         if self
             .commonplace
