@@ -5,7 +5,9 @@
     tests/stop-anywhere/stop.py --bin target/release/deps/grimoire-... --work save
 
 Linux on x86-64, with a C compiler. `disk` and `cut` need root, for small disks
-of their own (tmpfs, and ext4 in a file). No part of WrOS is changed: the work is an ignored test,
+of their own (tmpfs, and ext4 in a file). When starting as root, supply the
+ordinary user's SUDO_UID and SUDO_GID. The user must be able to run --bin
+and traverse --dir. No part of WrOS is changed: the work is an ignored test,
 `src/ui_tests/stop_anywhere.rs`, that drives the real app with keys, and
 `watch.c` counts its calls from outside.
 
@@ -84,10 +86,19 @@ class Slot:
         (self.base / "tmp").mkdir(parents=True, exist_ok=True)
         shutil.rmtree(self.gate, ignore_errors=True)
         self.gate.mkdir()
+        identity = {}
+        if os.geteuid() == 0:
+            uid, gid = (int(os.environ.get(key) or 0) for key in ("SUDO_UID", "SUDO_GID"))
+            if uid <= 0 or gid <= 0:
+                raise ValueError("Set SUDO_UID and SUDO_GID to the ordinary user's IDs.")
+            # cp -a carries the setup ownership onto each mounted disk.
+            for path in (self.base, self.base / "tmp", self.gate):
+                os.chown(path, uid, gid, follow_symlinks=False)
+            identity = dict(user=uid, group=gid, extra_groups=[])
         cmd = [str(self.args.bin), "--exact", TEST, "--ignored", "--nocapture", "--test-threads=1"]
         p = subprocess.Popen(cmd, env=self.env(part, WROS_STOP_GATE=str(self.gate), **more),
                              stdin=subprocess.DEVNULL, cwd="/", stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, start_new_session=True)
+                             stderr=subprocess.STDOUT, start_new_session=True, **identity)
         end = time.monotonic() + self.args.timeout
         watch, trouble = self.watch(p, how, at, end) if part == "work" else (None, None)
         try:
@@ -132,7 +143,7 @@ class Slot:
             if not there or watch.stdout.readline() != b"ready\n":
                 watch.kill()
                 return watch, "it never said that it's ready"
-        (self.gate / "go").touch()
+        (self.gate / "go").touch(exist_ok=False)
         return watch, None
 
     def clear(self):
@@ -212,7 +223,7 @@ def lines(log):
             if tid in last:
                 out[last[tid]][2] = "denied"
             continue
-        if call != "mark":
+        if call not in ("mark", "flushed"):
             last[tid] = len(out)
         out.append([call, room, did, paths])
     return out
@@ -225,14 +236,16 @@ def calls(log, base):
         if call == "mark":
             said.append((len(out), paths[0]))
             continue
+        if call == "flushed":
+            continue
         out.append({"n": len(out) + 1, "call": call, "room": room == "1", "did": did,
                     "key": f"{call} {' -> '.join(plain(p, base) for p in paths if p)}"})
     return out, said
 
 
 WRITES = {"write", "writev", "pwrite64", "pwritev", "copy_file_range", "sendfile", "fallocate",
-          "ftruncate", "truncate"}
-NAMES = {"openat", "mkdir", "mkdirat", "link", "linkat", "rename", "renameat", "renameat2", "swap",
+          "ftruncate", "truncate", "openat_trunc"}
+NAMES = {"openat", "openat_trunc", "mkdir", "mkdirat", "link", "linkat", "rename", "renameat", "renameat2", "swap",
          "unlink", "unlinkat", "rmdir"}
 
 
@@ -249,6 +262,10 @@ def unflushed(log):
         if call == "mark":
             spoken.append((len(before), a, sorted(dirty), sorted(p for some in names.values() for p in some)))
             continue
+        if call == "flushed":
+            dirty.discard(a)
+            names.pop(a, None)
+            continue
         before.append(sorted(dirty))
         if did == "denied":
             continue
@@ -256,9 +273,6 @@ def unflushed(log):
             break
         if call in WRITES:
             dirty.add(a)
-        elif call in ("fsync", "fdatasync"):
-            dirty.discard(a)
-            names.pop(a, None)
         elif call == "swap":
             dirty = {moved(p, a, b) if moved(p, a, b) != p else moved(p, b, a) for p in dirty}
         elif call.startswith("rename"):
@@ -453,6 +467,12 @@ def judge(look, before, after, said, work, again=None):
 
         if most(now) > max(most(was), most(will), 1) + again_too:
             out.append(f"doubled: {w} in {sorted(map(str, there))}")
+        # These retries ask for a specific destination. A relative move
+        # can instead move the same item one more step.
+        if again and work in ("rename", "trash", "trash-back", "home"):
+            if there != will.get(w):
+                out.append(f"elsewhere: {w} in {list(there)}")
+            continue
         fine = set(was.get(w, ())) | set(will.get(w, ()))
         # Halfway between the two, a scene can have its new name in a chapter
         # that still has its old one.
@@ -487,7 +507,10 @@ def judge(look, before, after, said, work, again=None):
             # One that was kept under another name says what one of them says.
             some = whole[1:] if whole[1] is not None else [
                 t for e in (before, after) for t in e["exports"].values()]
-            fine = set(text.split()) in [set(t.split()) for t in some]
+            actual = collections.Counter(text.split())
+            repeated = collections.Counter(w for group in NEW.get(work, []) for w in group)
+            fine = any(expected <= actual <= expected + (expected & repeated)
+                       for expected in map(collections.Counter, (t.split() for t in some)))
         if text.startswith("can't be read") or not fine:
             out.append(f"the export {name} isn't the old one and not the new one: {text[:200]!r}")
     for name in before["exports"]:
@@ -583,8 +606,9 @@ class Tool:
         start = {f.stat().st_ino: slot.kept / f.relative_to(slot.base)
                  for f in slot.base.rglob("*") if how == "power" and f.is_file()}
         code, out = slot.work(how, target["n"])
-        if how == "power":
-            for f in map(Path, unflushed(slot.log)[0][-1]):
+        if how == "power" and code == -signal.SIGKILL:
+            history = unflushed(slot.log)[0]
+            for f in map(Path, history[-1] if history else []):
                 if f.is_file():
                     inode = f.stat().st_ino
                     some = [slot.flushed / str(inode), start.get(inode)]
