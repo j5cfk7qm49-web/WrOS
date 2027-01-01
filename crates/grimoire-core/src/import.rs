@@ -2278,6 +2278,49 @@ mod tests {
         );
     }
 
+    /// Every chapter of the draft counts its notes from 1.
+    #[test]
+    fn a_note_used_again_in_a_later_scene_is_its_own_chapters() {
+        let d = md_file(
+            "notes-again-later",
+            "# One\n\nThe tide[^1] went out.\n\n[^1]: A low one.\n\n***\n\nIt[^1] came in.\n\n\
+             # Two\n\nBo[^1] slept.\n\n[^1]: The cat.\n",
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [
+                (
+                    "One",
+                    vec![
+                        "The tide[^1] went out.\n\n[^1]: A low one.",
+                        "It[^1] came in.\n\n[^1]: A low one."
+                    ]
+                ),
+                ("Two", vec!["Bo[^1] slept.\n\n[^1]: The cat."]),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_note_nobody_asked_for_keeps_the_notes_it_mentions() {
+        let d = md_file(
+            "notes-kept",
+            "# One\n\nThe tide[^b] went out.\n\n# Two\n\nIt came in.\n\n\
+             [^a]: Background.[^b]\n\n[^b]: In June.[^c]\n\n[^c]: The last one.\n",
+        );
+        let notes = "[^b]: In June.[^c]\n\n[^c]: The last one.";
+        assert_eq!(
+            chapters_of(&d),
+            [
+                ("One", vec![&*format!("The tide[^b] went out.\n\n{notes}")]),
+                (
+                    "Two",
+                    vec![&*format!("It came in.\n\n[^a]: Background.[^b]\n\n{notes}")]
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn a_note_on_a_markdown_heading_stands_under_it() {
         let d = md_file(

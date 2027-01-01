@@ -1435,6 +1435,31 @@ mod tests {
         no_staging(&f.0);
     }
 
+    /// A file is on the disk once it's flushed. Its name is there once its
+    /// folder is.
+    #[test]
+    fn a_copy_has_its_folders_on_the_disk_before_it_counts() {
+        let root = Fixture::new("flushed");
+        let source = root.book("Book");
+        put(&source, "research/maps/old/coast.png", "coast");
+        fs::create_dir_all(source.join("manuscript/01-Empty")).unwrap();
+        let dest = root.0.join("Copy");
+        crate::atomic::drive::FLUSHED.take();
+        copy_book_without_sync_identity(&source, &dest, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        let flushed = crate::atomic::drive::FLUSHED.take();
+        // They were flushed under the name the copy had until it was whole.
+        for folder in ["research/maps/old", "research/maps", "manuscript/01-Empty"] {
+            assert!(
+                flushed
+                    .iter()
+                    .any(|at| at.ends_with(folder) && !at.starts_with(&dest)),
+                "{folder}: {flushed:?}"
+            );
+        }
+        assert_eq!(flushed.last().map(PathBuf::as_path), dest.parent());
+    }
+
     #[test]
     fn rc36_maj_c_003_excludes_sync_identity_before_publish() {
         let root = Fixture::new("maj-c-003");

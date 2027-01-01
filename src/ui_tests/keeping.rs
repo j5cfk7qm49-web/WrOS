@@ -584,6 +584,41 @@ fn a_rename_taken_back_leaves_every_file_as_it_was() {
     }
 }
 
+/// "couldn't rename it: renaming /home/..." doesn't tell a writer why.
+#[cfg(unix)]
+#[test]
+fn a_chapter_that_cant_change_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = book("says-why", true);
+    let scene = first_scene(&root);
+    let chapter = scene.parent().unwrap().to_path_buf();
+    let above = chapter.parent().unwrap().to_path_buf();
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.app.focus = Focus::Tree;
+    let i = d.app.project.nodes.iter().position(|n| n.path == chapter);
+    d.app.sel = d.app.visible.iter().position(|&v| Some(v) == i).unwrap();
+    let set = |mode| fs::set_permissions(&above, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o555);
+    if fs::write(above.join("probe"), "").is_ok() {
+        // Running as root: nothing is read-only.
+        set(0o755);
+        return;
+    }
+    let mut said = Vec::new();
+    d.key(KeyCode::Char('r'));
+    d.typed(" of Glass");
+    d.key(KeyCode::Enter);
+    said.push(d.app.msg.clone());
+    d.app.start_delete();
+    d.key(KeyCode::Char('y'));
+    said.push(d.app.msg.clone());
+    set(0o755);
+    for msg in said {
+        assert!(msg.ends_with(": Permission denied"), "{msg}");
+    }
+    assert!(scene.is_file());
+}
+
 /// "Letter 2" is not a copy of "Letter" when it says something else: a delete
 /// of the one leaves the other where it is, and the box says so before.
 #[test]

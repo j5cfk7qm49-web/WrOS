@@ -2563,6 +2563,34 @@ class Copies(unittest.TestCase):
                     self.service.copy_put(path, name, size, sha, others=1)
             self.assertEqual((self.there / name).read_bytes(), b'Wren lit the lamp.')
 
+    def test_duplicates_of_the_right_size_go_only_if_drive_says_they_are_wrong(self):
+        name = 'projects/a/red/book-1.wros'
+        path, size, sha = self.source()
+        md5 = hashlib.md5(Path(path).read_bytes()).hexdigest()
+        rclone = self.service.rclone
+        row = lambda **sums: {'Path': 'book-1.wros', 'Size': size, 'Hashes': sums}
+        wrong, right, unsaid = row(sha256='0' * 64), row(sha256=sha), {'Path': 'book-1.wros', 'Size': size}
+        for rows, goes in [([wrong, wrong], True), ([row(md5='0' * 32), wrong], True),
+                           ([wrong, right], False), ([row(md5=md5), wrong], False), ([wrong, unsaid], False)]:
+            self.put(name)
+            erased = []
+
+            def answer(*args, **kwargs):
+                if args[0] == 'lsjson' and '--stat' not in args:
+                    return mock.Mock(returncode=0, stdout=json.dumps(rows).encode())
+                if args[0] == 'deletefile':
+                    erased.append(args[1])
+                return rclone(*args, **kwargs)
+
+            with self.subTest(rows=rows), mock.patch.object(self.service, 'rclone', side_effect=answer):
+                if goes:
+                    self.service.copy_put(path, name, size, sha, others=1)
+                    self.assertEqual((self.there / name).read_bytes(), Path(path).read_bytes())
+                else:
+                    with self.assertRaises(module.CopyTrouble):
+                        self.service.copy_put(path, name, size, sha, others=1)
+                self.assertEqual(any(at.endswith(name) for at in erased), goes)
+
     def test_there_and_back(self):
         self.assertEqual(self.service.copy_list('projects'), {'files': []})
         self.put()

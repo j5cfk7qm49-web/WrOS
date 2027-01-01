@@ -236,3 +236,118 @@ fn an_empty_item_goes_on_again_when_the_words_above_it_do() {
     write(&mut e, "Oils");
     assert_eq!(e.lines.join("\n"), text.replace("Lamps", "Oils"));
 }
+
+/// A note of the writer's own stands between a footnote and the words. Bold is
+/// for the words, and the key takes it off them again.
+#[test]
+fn words_chosen_with_a_note_before_them_can_be_made_bold_and_plain_again() {
+    let text = "He ran.[^1]%%sure?%%no one saw\n\n[^1]: Ada";
+    let mut e = page(text);
+    choose(&mut e, (0, 8), (0, 16));
+    e.toggle_wrap("**");
+    assert!(in_look(&e, 0, 1).ends_with("no"), "{:?}", e.text());
+    e.toggle_wrap("**");
+    assert_eq!(in_look(&e, 0, 1), "", "{:?}", e.text());
+}
+
+/// The stars of `*w2w1*` show when words come right behind them. What's copied
+/// from between them is what's chosen.
+#[test]
+fn words_copied_between_stars_that_show_are_those_chosen() {
+    let mut e = page("*w2w1*34 5");
+    e.place(0, 7);
+    write(&mut e, " ");
+    e.place(0, 7);
+    let all: String = shown(&e).remove(0).1;
+    for from in 0..all.chars().count() {
+        for to in from + 1..=all.chars().count() {
+            choose(&mut e, (0, from), (0, to));
+            let copied = e.selected_text().unwrap();
+            let words = shown(&page(&copied)).remove(0).1;
+            let want: String = all.chars().skip(from).take(to - from).collect();
+            let letters = |s: &str| s.replace('*', "");
+            assert_eq!(letters(&words), letters(&want), "{from}..{to} {copied:?}");
+        }
+    }
+}
+
+/// A backslash is a word like any other, and Shift-Enter breaks the line after
+/// it.
+/// The stars of italics that were cut don't join those that show.
+#[test]
+fn stars_that_show_stay_when_the_italics_before_them_go() {
+    let mut e = page("*She* ran ❤\u{fe0f}**3**5.");
+    choose(&mut e, (0, 0), (0, 8));
+    e.delete_selection();
+    assert_eq!(shown(&e)[0].1, "❤\u{fe0f}**3**5.", "{:?}", e.text());
+}
+
+/// A word of a list that is a dot itself is copied, too.
+#[test]
+fn a_dot_that_is_a_word_is_copied_from_an_item() {
+    for (k, want) in [(3, "• •"), (2, "• "), (4, "• •x")] {
+        let mut e = page("• • \\•x y");
+        choose(&mut e, (0, 0), (0, k));
+        let copied = e.selected_text().unwrap();
+        let mut other = page("");
+        other.insert_str(&copied);
+        let words: String = shown(&other).into_iter().map(|l| l.1).collect();
+        assert_eq!(words, want, "{copied:?}");
+    }
+}
+
+/// A number that is words keeps the line break behind it.
+#[test]
+fn a_number_in_a_paragraph_goes_on_when_it_gets_one_of_its_own() {
+    let mut e = page("The year was\\\n1. \\\n");
+    go(&mut e, 1, 0);
+    e.newline();
+    assert_eq!(e.text(), "The year was\\\n\n1\\. \\\n");
+}
+
+/// Ada copies two lines of a comment, parted with Shift-Enter, into another one.
+#[test]
+fn lines_copied_from_a_comment_go_into_another_as_they_were() {
+    for (copied, was, x, want) in [
+        (
+            "%%She slept.%%\\\n%%He ran.%%",
+            "%%Ask Bo.%%",
+            2,
+            "%%She slept.%%\\\n%%He ran.Ask Bo.%%",
+        ),
+        // Whole lines come before the one they're put in front of.
+        (
+            "%%She slept.%%\\\n",
+            "> %%Ask Bo.%%",
+            4,
+            "%%She slept.%%\\\n> %%Ask Bo.%%",
+        ),
+    ] {
+        let mut e = page(was);
+        e.place(0, x);
+        e.insert_str(copied);
+        assert_eq!(e.text(), want, "{copied:?} into {was:?}");
+    }
+}
+
+#[test]
+fn a_line_breaks_after_a_backslash_of_its_own() {
+    let mut e = page("");
+    e.insert('\\');
+    e.line_break();
+    write(&mut e, "oil");
+    let words: Vec<String> = shown(&e).into_iter().map(|line| line.1).collect();
+    assert_eq!(words, ["\\", "oil"]);
+    assert!(e.face(0).goes_on);
+}
+
+/// A cut from the empty line above takes all the words of an item that goes on.
+#[test]
+fn a_cut_that_empties_an_item_from_above_shows_no_backslash() {
+    for sign in ["• ", "1. ", "# ", "> ", "{.center} "] {
+        let mut e = page(&format!("\n{sign}oil\\\nand wicks"));
+        choose(&mut e, (0, 0), (1, 3));
+        e.delete_selection();
+        assert_eq!(shown(&e)[0].1, "", "{sign}");
+    }
+}

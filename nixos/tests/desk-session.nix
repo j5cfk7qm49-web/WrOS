@@ -521,6 +521,21 @@ pkgs.testers.runNixOSTest {
         find_action("Open Outline beside")
         wait_pair("splith", 0.50, 0)
 
+    with subtest("A keyboard layout on trial is on the desk, and goes again"):
+        def colemak():
+            inputs = json.loads(sway("-t get_inputs"))
+            names = [i["xkb_active_layout_name"] for i in inputs if i["type"] == "keyboard"]
+            assert names, inputs
+            return ["colemak" in name.lower() for name in names]
+
+        assert not any(colemak())
+        desk.succeed("/run/current-system/sw/libexec/wros-keyboard preview colemak")
+        for wanted in (True, False):
+            deadline = time.monotonic() + 30
+            while not all(now == wanted for now in colemak()):
+                assert time.monotonic() < deadline, f"Colemak is wanted: {wanted}"
+                time.sleep(0.5)
+
     with subtest("Tabs, focus mode, desks and boxes over the desk"):
         # Tabs: one window, the names of both views at its top. Again twice: side by side.
         desk.send_key("ctrl-alt-t")

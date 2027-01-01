@@ -282,6 +282,83 @@ fn box_pdf_reply_belongs_to_the_waiting_export() {
     assert!(!lines.iter().any(|l| l.contains("earlier.pdf")));
 }
 
+/// Somebody writes on the last PDF while the new one is being laid out. Theirs is
+/// kept, and the box says where.
+#[cfg(target_os = "linux")]
+#[test]
+fn box_pdf_names_the_one_it_kept_while_it_was_made() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if std::env::var_os("WRITTEN_ON").is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let bin = home.path().join("typst-fixture");
+        fs::write(home.path().join("LiberationSerif-Regular.ttf"), []).unwrap();
+        let script = r#"#!/bin/sh
+for last do :; done
+for word in "$WRITTEN_ON"/exports/*.docx; do echo written on > "${word%.docx}.pdf"; done
+printf '%%PDF-new' > "$last"
+"#;
+        fs::write(&bin, script).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let name = "ui_tests::boxes::box_pdf_names_the_one_it_kept_while_it_was_made";
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name])
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("XDG_DATA_HOME", home.path().join(".local/share"))
+            .env("WRITTEN_ON", home.path().join("Draft"))
+            .env("WROS_TYPST", bin)
+            .env("WROS_MLA_FONT_DIR", home.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+        return;
+    }
+    for mla in [false, true] {
+        let _ = fs::remove_dir_all(grimoire_core::paths::home().join("Draft"));
+        let mut d = box_desk();
+        d.typed("The sea.");
+        d.app.project.meta.export_profile = if mla { "mla-9" } else { "" }.into();
+        d.app.project.meta.mla = grimoire_core::project::MlaDetails {
+            name: "Casey Lane".into(),
+            surname: "Lane".into(),
+            instructor: "Professor Gray".into(),
+            course: "Writing 201".into(),
+            date: "22 November 2026".into(),
+        };
+        d.app.open_export();
+        go_to(&mut d, 1);
+        let ticked = |d: &Desk| d.screen().lines().any(|l| l.contains("[x] PDF"));
+        if !ticked(&d) {
+            d.key(KeyCode::Char(' '));
+        }
+        let rows = export_rows(&d);
+        go_to(&mut d, rows.button);
+        d.key(KeyCode::Enter);
+        for _ in 0..200 {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            d.app.tick_pdf();
+            if d.app.msg.contains("the PDF is ready") {
+                break;
+            }
+        }
+        let Overlay::Export {
+            done: Some(lines), ..
+        } = &d.app.overlay
+        else {
+            panic!("{}", d.screen())
+        };
+        let exports = d.root.join("exports");
+        assert!(exports.is_dir(), "{mla} {lines:#?}");
+        let exports = fs::read_dir(exports).unwrap().flatten();
+        let mut theirs = exports.filter(|f| fs::read(f.path()).unwrap() == b"written on\n");
+        let theirs = theirs.next().expect("theirs is kept").file_name();
+        let theirs = theirs.to_str().unwrap();
+        assert!(lines.iter().any(|l| l.contains(theirs)), "{mla} {lines:#?}");
+        assert!(d.app.msg.contains(theirs), "{mla} {}", d.app.msg);
+    }
+}
+
 #[test]
 fn box_goal_after_cuts_uses_the_morning_total() {
     if !shelf_home("boxes::box_goal_after_cuts_uses_the_morning_total") {

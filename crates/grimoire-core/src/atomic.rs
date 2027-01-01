@@ -1704,6 +1704,8 @@ pub(crate) fn restore_displacement(log: &Path, root: Option<&Path>) -> Option<Pa
 /// Make the rename itself durable, where the platform allows: a crash just
 /// after saving then can't bring the old version back.
 pub fn sync_parent(path: &Path) {
+    #[cfg(test)]
+    drive::FLUSHED.with_borrow_mut(|all| all.extend(path.parent().map(Path::to_path_buf)));
     #[cfg(unix)]
     if let Some(dir) = path.parent()
         && let Ok(d) = fs::File::open(if dir.as_os_str().is_empty() {
@@ -1802,6 +1804,9 @@ pub(crate) mod drive {
         pub(crate) static STAGING: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
         /// The drive knows how to get a file onto the disk, and fails at it.
         pub(crate) static FLUSH_FAILS: Cell<bool> = const { Cell::new(false) };
+        /// The folders that were told to reach the disk.
+        pub(crate) static FLUSHED: std::cell::RefCell<Vec<std::path::PathBuf>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
 
     /// Be another program, once, in the instant when a new name is held by an

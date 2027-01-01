@@ -596,6 +596,7 @@ fn a_merge_saved_before_it_is_written_out_stays() {
     drop(red);
     let mut red = Store::open(&root).unwrap();
     red.take_in(true).unwrap();
+    assert!(says(&red, "It smoked."), "the laptop that took it lost it");
     sync(&mut blue, &red);
     assert!(
         says(&blue, "It smoked."),
@@ -640,8 +641,16 @@ fn a_scene_carried_on_both_laptops_stands_there_once() {
     sync(&mut red, &blue);
     sync(&mut blue, &red);
     for store in [&red, &blue] {
-        assert!(says(store, tide));
         assert!(says(store, "A storm came first."));
+        let all: String = all_files(&read(store.root())).into_values().collect();
+        assert_eq!(all.matches(tide).count(), 1);
+        let texts = store.book.state().texts;
+        let scenes = texts
+            .values()
+            .filter(|t| !t.gone)
+            .flat_map(|t| t.scenes().1);
+        let carried: Vec<_> = scenes.filter(|(_, words)| words.contains(tide)).collect();
+        assert_eq!(carried.len(), 1, "{carried:?}");
     }
 }
 

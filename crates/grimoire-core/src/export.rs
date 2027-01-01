@@ -5395,7 +5395,38 @@ mod tests {
     fn r2_text_quoted_code_stays_literal() {
         let s = "> ```text\n> # literal\n> ```";
         assert_eq!(md_paragraphs(s, &Pictures::default()), s);
+        for fence in ["```", "~~~"] {
+            let s = format!("> {fence}\n> # literal\n> C:\\mill\\\n> ## two\n> {fence}\n> # Said");
+            let all = blocks(&s);
+            let [Block::Quote(lines)] = &all[..] else {
+                panic!("{all:?}")
+            };
+            let said = [fence, "# literal", "C:\\mill\\", "## two", fence, "Said"];
+            assert_eq!(lines[..], said);
+        }
     }
+
+    /// "1." in italics is a word, and the page shows it as one.
+    #[test]
+    fn a_dot_in_italics_or_a_link_is_no_item_beside_a_footnote() {
+        for words in [
+            "*• First*",
+            "**• First**",
+            "[• First](https://example.invalid/a)",
+        ] {
+            let text = format!("{words}\n\n• Second\n\nNoted[^a].\n\n[^a]: A note.\n");
+            let d = flat_book("dot-in-italics", &[("Chapter-One", &text)]);
+            let p = Project::load(&d).unwrap();
+            let out = export(&p, &all_options()).unwrap();
+            let docx = out.files.iter().find(|f| f.extension().unwrap() == "docx");
+            let files = unzip_bytes(&fs::read(docx.unwrap()).unwrap());
+            let xml = text_of(&files, "word/document.xml");
+            fs::remove_dir_all(&d).unwrap();
+            assert_eq!(xml.matches("\"ListItem\"").count(), 1, "{words}: {xml}");
+            assert!(xml.contains("• First"), "{words}: {xml}");
+        }
+    }
+
     #[test]
     fn choosing_parts_keeps_the_books_own_chapter_numbers() {
         let d = book_dir("parts");

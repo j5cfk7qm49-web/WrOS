@@ -911,6 +911,72 @@ mod tests {
         }
     }
 
+    /// Casey writes on the last PDF while the new one is being laid out.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pdf_written_on_while_the_next_is_made_is_kept_and_named() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let name = "a_pdf_written_on_while_the_next_is_made_is_kept_and_named";
+        if let Some(root) = std::env::var_os("WRITTEN_ON") {
+            let project = Project::load(Path::new(&root)).unwrap();
+            let opts = ExportOptions {
+                docx: true,
+                pdf: true,
+                epub: false,
+                markdown: false,
+                ..ExportOptions::default()
+            };
+            let out = super::super::export(&project, &opts).unwrap();
+            assert!(out.pdf_error.is_none(), "{:?}", out.pdf_error);
+            let [kept] = &out.kept[..] else {
+                panic!("{:?}", out.kept)
+            };
+            assert_eq!(fs::read(kept).unwrap(), b"written on\n");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("essay");
+        fs::create_dir(&root).unwrap();
+        Template::Essay.scaffold(&root, Some("Tides")).unwrap();
+        let details = MlaDetails {
+            name: "Casey Lane".into(),
+            surname: "Lane".into(),
+            instructor: "Professor Gray".into(),
+            course: "Writing 201".into(),
+            date: "22 November 2026".into(),
+        };
+        let settings = crate::sync::Fingerprint::read(&root.join("project.toml"));
+        crate::submission::save_mla(&root, &details, true, settings).unwrap();
+        fs::write(root.join("manuscript/01-Introduction.md"), "The sea.\n").unwrap();
+        let bin = dir.path().join("typst-fixture");
+        fs::write(dir.path().join("LiberationSerif-Regular.ttf"), []).unwrap();
+        let script = r#"#!/bin/sh
+for last do :; done
+for word in "$WRITTEN_ON"/exports/*.docx; do echo written on > "${word%.docx}.pdf"; done
+printf '%%PDF-new' > "$last"
+"#;
+        fs::write(&bin, script).unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let run = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("export::mla::tests::{name}")])
+            .env("WRITTEN_ON", &root)
+            .env("WROS_TYPST", bin)
+            .env("WROS_MLA_FONT_DIR", dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}");
+    }
+
+    #[test]
+    fn a_dot_in_italics_is_no_item_of_a_paper() {
+        let source = "*• Lamp*\n\n**• Key**\n\n• Boots";
+        let events: Vec<_> = Parser::new_ext(source, Options::ENABLE_TABLES).collect();
+        let paper = parse(&events, &HashMap::new(), MARK, &[], &mut Vec::new(), false).unwrap();
+        let said: Vec<&str> = paper.iter().map(|p| p.style).collect();
+        assert_eq!(said, ["Normal", "Normal", "ListItem"]);
+    }
+
     #[test]
     fn a_paper_keeps_its_lists_its_sides_and_its_lines() {
         let source = "One line.\nAnother.\n\n1. *Lamp*\n2. Key\nAfter it.\n• Boots\n\

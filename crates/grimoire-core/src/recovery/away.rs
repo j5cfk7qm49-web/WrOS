@@ -1090,6 +1090,35 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
+    /// The disk can have another number after a restart. A project gets its ID
+    /// then, and its words still belong to it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn words_from_before_a_restart_belong_to_a_project_that_gets_its_id_after() {
+        for id in [false, true] {
+            let root = project_at(&format!("other_number_{id}"));
+            fs::write(scene_in(&root), "Start.").unwrap();
+            let (p, i) = open_with(&root, "Words to keep.");
+            bring_home(&p).unwrap();
+            keep(&p, i).unwrap();
+            drop(p);
+            let base = folder(&root);
+            let mut r = Record::read(&base).unwrap();
+            let was = r.directory.take().unwrap();
+            let (disk, rest) = was.split_once(':').unwrap();
+            r.directory = Some(format!("{}:{rest}", disk.parse::<u64>().unwrap() + 1));
+            fs::write(base.join(Record::FILE), toml::to_string(&r).unwrap()).unwrap();
+            mine().retain(|_, copy| copy.root != root);
+            if id {
+                with_id(&root);
+            }
+            let q = Project::load(&root).unwrap();
+            bring_home(&q).unwrap();
+            assert_eq!(pending(&q).len(), 1, "with an ID: {id}");
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
+
     #[test]
     fn r3_empty_match() {
         let root = project_at("empty_match");

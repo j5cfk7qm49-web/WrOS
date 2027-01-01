@@ -633,6 +633,74 @@ fn a_copy_goes_when_its_text_goes() {
     assert!(root.join(HARBOUR).exists());
 }
 
+/// A copy that was changed stays when its note is deleted, and it's asked about
+/// once the note is back. If another note gets the place, both stay.
+#[test]
+fn a_changed_copy_waits_for_its_deleted_note() {
+    for other in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let (later, soon) = (
+            root.join("notes/ideas/Later.md"),
+            root.join("notes/Soon.md"),
+        );
+        let words = fs::read_to_string(&later).unwrap();
+        fs::write(&soon, "Nine crates of oranges.").unwrap();
+        let mut store = Store::create(&root).unwrap();
+        let copy = "typst/notes/ideas/Later.typ";
+        change(&root, copy, "no lights", "one light");
+        fs::remove_file(&later).unwrap();
+        if other {
+            fs::rename(&soon, &later).unwrap();
+        }
+        store.take_in(true).unwrap();
+        assert!(store.edited_copies().unwrap().is_empty());
+        let kept = if other {
+            let now = fs::read_to_string(root.join(copy)).unwrap();
+            assert!(now.contains("oranges"), "{now}");
+            "typst/notes/ideas/Later.changed-1.typ"
+        } else {
+            copy
+        };
+        let kept = fs::read_to_string(root.join(kept)).unwrap();
+        assert!(kept.contains("one light"), "{kept}");
+        if !other {
+            fs::write(&later, words).unwrap();
+            store.take_in(true).unwrap();
+            assert_eq!(store.edited_copies().unwrap().len(), 1);
+        }
+    }
+}
+
+/// Words above the first scene of a copy become a scene. The next ones take
+/// another name, or the two would be one file.
+#[test]
+fn words_above_the_first_scene_come_in_every_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let mut store = Store::create(&root).unwrap();
+    let all = ["Fog came first.", "Then the gulls.", "Then a bell."];
+    for words in all {
+        let copy = fs::read_to_string(root.join(HARBOUR)).unwrap();
+        let copy = copy.replacen("#scene(", &format!("{words}\n\n#scene("), 1);
+        fs::write(root.join(HARBOUR), copy).unwrap();
+        let edited = store.edited_copies().unwrap();
+        store.take_copy(&edited[0], guarded).unwrap();
+        store.take_in(true).unwrap();
+    }
+    let files: Vec<String> = own(&root)
+        .into_values()
+        .filter_map(|bytes| String::from_utf8(bytes).ok())
+        .collect();
+    for words in all {
+        assert_eq!(
+            files.iter().filter(|f| f.contains(words)).count(),
+            1,
+            "{words}"
+        );
+    }
+}
+
 #[test]
 fn an_answer_is_saved_and_written_out() {
     let dir = tempfile::tempdir().unwrap();

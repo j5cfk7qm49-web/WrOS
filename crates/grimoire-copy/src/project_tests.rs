@@ -422,6 +422,25 @@ fn nothing_in_a_copy_gets_past_the_projects_folder() {
     assert_eq!(beside.len(), 2, "{beside:?}");
 }
 
+/// A camera or an old archive can date a file before 1970.
+#[test]
+fn a_file_dated_before_1970_changes_the_stamp_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("old.jpg");
+    let day = std::time::Duration::from_secs(86_400);
+    let stamp = |bytes: &[u8], days: u32| {
+        fs::write(&file, bytes).unwrap();
+        let open = fs::File::options().write(true).open(&file).unwrap();
+        open.set_modified(std::time::UNIX_EPOCH - day * days)
+            .unwrap();
+        crate::source::stamp_files([(file.clone(), "old.jpg".to_string())].into_iter())
+    };
+    let was = stamp(b"sea", 10);
+    assert_eq!(stamp(b"sea", 10), was);
+    assert_ne!(stamp(b"sea and sky", 10), was);
+    assert_ne!(stamp(b"sky", 11), was);
+}
+
 #[test]
 fn a_stamp_is_the_same_until_a_file_changes() {
     let red = Laptop::new();

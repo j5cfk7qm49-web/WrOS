@@ -257,6 +257,60 @@ fn a_picture_under_a_fence_that_never_ends_is_shown() {
 }
 
 #[test]
+fn a_picture_under_an_open_fence_is_shown_beside_a_footnote_and_in_an_essay() {
+    let open = "```text\n\n![Mill](pictures/mill.png)\n";
+    let noted = format!("Noted[^a].\n\n[^a]: A note.\n\n{open}");
+    let late = format!("{open}\nNoted[^a].\n\n[^a]: A note.\n");
+    let mut hidden = Vec::new();
+    for (essay, text) in [
+        (false, &*noted),
+        (false, &late),
+        (true, open),
+        (true, &noted),
+    ] {
+        let d = with_pictures("open-fence-noted", text);
+        if essay {
+            let settings = "template = 'essay'\nexport_profile = 'mla-9'\n[mla]\nname = 'Casey Lane'\n\
+                 surname = 'Lane'\ninstructor = 'Professor Gray'\ncourse = 'Writing 201'\n\
+                 date = '22 November 2026'\n";
+            fs::remove_file(d.join("novel.toml")).unwrap();
+            put(&d, "project.toml", settings);
+        }
+        let p = Project::load(&d).unwrap();
+        assert_eq!(p.meta.uses_mla(), essay);
+        let options = ExportOptions {
+            epub: !essay,
+            ..all_options()
+        };
+        let out = export(&p, &options).unwrap();
+        for kind in ["docx", "epub"] {
+            if essay && kind == "epub" {
+                continue;
+            }
+            let files = unzip_bytes(&made(&out, kind));
+            let mill = samples::png(600, 300);
+            let text: String = (files.iter())
+                .filter(|(name, _)| name.ends_with("ml"))
+                .map(|(_, bytes)| String::from_utf8_lossy(bytes))
+                .collect();
+            let shown = text.contains("<img ") || text.contains("<a:blip ");
+            // Each sign of the fence can be a run of its own.
+            let words: String = (text.split('<'))
+                .map(|tag| tag.split_once('>').map_or("", |(_, words)| words))
+                .collect();
+            if !shown
+                || !words.contains("```text")
+                || !files.iter().any(|(_, bytes)| *bytes == mill)
+            {
+                hidden.push((essay, kind, text));
+            }
+        }
+        fs::remove_dir_all(&d).unwrap();
+    }
+    assert!(hidden.is_empty(), "{hidden:#?}");
+}
+
+#[test]
 fn r5_text_markdown_shows_pictures_after_unfinished_fences() {
     use pulldown_cmark::{Event, Parser, Tag};
     for fence in ["```rust", "~~~"] {
