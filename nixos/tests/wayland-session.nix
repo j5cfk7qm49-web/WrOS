@@ -249,7 +249,8 @@ pkgs.testers.runNixOSTest {
         # makes it with its first picture. It throws away any key that came before that.
         drawn = (
             "pgrep -u _greetd -x wros-greeter && "
-            "ls /run/user/*/wros-greeter-ready /tmp/wros-greeter-rt.*/wros-greeter-ready | grep ."
+            # It's in one of two places, and a pipe fails here when any part of it does.
+            "(ls /run/user/*/wros-greeter-ready /tmp/wros-greeter-rt.*/wros-greeter-ready || true) | grep ."
         )
 
         def enter_name():
