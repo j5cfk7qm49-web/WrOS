@@ -2007,4 +2007,36 @@ mod tests {
             );
         }
     }
+
+    /// The page after `words` were cut and pasted in front of `before`.
+    fn cut_and_pasted(text: &str, words: &str, before: &str) -> Editor {
+        let mut e = page(text);
+        let at = |e: &Editor, word: &str| e.text().find(word).unwrap();
+        let from = at(&e, words);
+        e.select((0, from), (0, from + words.len()));
+        let cut = e.selected_text_for_cut().unwrap();
+        e.delete_selection();
+        let to = at(&e, before);
+        e.place(0, to);
+        e.insert_str(&cut);
+        e
+    }
+
+    /// Ada puts the words of a note to herself in another order.
+    #[test]
+    fn words_cut_and_pasted_inside_a_note_stay_out_of_the_book() {
+        let e = cut_and_pasted("She left. %% ask Bo about Ada %%", "about ", "ask");
+        let text = e.text();
+        let book = crate::notes::strip_notes(&text);
+        assert_eq!(book.trim(), "She left.", "the page is now {text:?}");
+    }
+
+    /// And the words of a link.
+    #[test]
+    fn words_cut_and_pasted_inside_a_link_leave_it_a_link() {
+        let text = "See [the old lighthouse](https://example.org/lamp) now.";
+        let e = cut_and_pasted(text, "old ", "the");
+        let shown: String = e.face(0).letters().into_iter().collect();
+        assert_eq!(shown, "See old the lighthouse now.", "{:?}", e.text());
+    }
 }
