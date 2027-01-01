@@ -774,8 +774,10 @@ impl Editor {
         let before = whole_rows || number.is_some() || x == 0 && self.face(y).slot(self.cx) == 0;
         if self.clean && origin == Origin::Paste {
             let source = clean::source_lines(&lines);
+            // With only the line's break behind it, the last one is alone too.
+            let goes_on = self.face(y).goes_on || self.went_on();
+            let alone = two.is_empty() || goes_on && two == "\\";
             for (i, line) in lines.iter_mut().enumerate() {
-                let alone = two.is_empty() || self.went_on();
                 if !source[i] && (i > 0 || one.is_empty()) && (i < last || alone) {
                     *line = paste_paragraph(line);
                 }
