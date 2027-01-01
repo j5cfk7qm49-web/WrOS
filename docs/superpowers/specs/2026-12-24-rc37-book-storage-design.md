@@ -32,7 +32,9 @@ the page  →  working files (as today, guarded saves)  →  book file (Typst, p
 - When the book file changes from outside (another device, a restored backup, an earlier version), it writes the
   working files that differ, with today's guarded saves and history.
 - Words are therefore on the disk twice, each able to restore the other. A crash between the two steps loses nothing:
-  the next opening sees which files differ from the last record and takes them in.
+  the next opening sees which files differ from the last record and takes them in. A crash while the book was writing the
+  working files left a note of what was to be written. That is settled first, from the saved book, so half of it is never
+  taken in as the writer's own change.
 - That always comes first. Another device's book file is judged only once the book has taken in the folder, so an edit that
   was saved just before a crash counts as this laptop's own, and a different one from there is asked about.
 
@@ -61,7 +63,6 @@ My Novel/
     book.before.wros   the one before it
     seen.json          fingerprints of the working files and copies at the last save
     waiting/<device>   the newest file from each other device, while a question is open
-    versions/          saved versions: plain content, no history
 ```
 
 `book.wros` starts with a line naming the format, its version and a checksum; the rest is Loro's own snapshot.
@@ -94,7 +95,8 @@ An entry is never removed, only marked deleted. Trash and restore work on the ma
   as `#md("…")` instead, which prints its words and comes back exactly.
 - Typst that has no working form (a table, a formula, a `#let`) is kept as a block of source, unchanged. So nothing
   another program or the Typst view writes can be lost by going through the working files.
-- For source Typst can read, going to working text and back gives the same source, letter for letter.
+- For source Typst can read, going to working text and back gives the same source, letter for letter. Only a backslash
+  that did nothing (`Lamp \- eggs`) can go.
 - **Source Typst can't read** (a bracket or a comment that never ends) can't come back the same: it is only ever stored
   inside `#md("…")`. No letter of it is lost, and it turns into the same working text again. Only the paragraphs that
   can't be read become a block. The others stay what they are, unless one of them leans on the broken one. Then all of

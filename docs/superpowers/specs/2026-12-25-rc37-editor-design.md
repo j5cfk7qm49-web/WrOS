@@ -105,7 +105,8 @@ the project. RC36 prints the line as it stands.
 - In clean text on the desk the picture lies under its words, over empty rows that belong to the line: at most 14 rows and the width of
   the page. The cursor steps over them. The app hands the file's bytes to `wros-page`, which decodes them, so a broken
   picture can't hurt the app and the helper opens no files of the project.
-- Every export prints it at 150 dots to the inch, never wider than the text or higher than 70% of the page, turned as the camera says.
+- Every export with pages prints it at 150 dots to the inch, never wider than the text or higher than 70% of the page, turned as the
+  camera says. An EPUB leaves its size to the reader, up to the screen, and Markdown only names the file.
   In an MLA paper it is *Fig. 1* and on. A picture that is gone or unreadable stops the export, and the preflight names it first.
 - On the page and in the text, one that is gone, or has over 24 million dots, shows as its words.
 - The plain Typst copies show the words only.

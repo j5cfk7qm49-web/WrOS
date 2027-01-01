@@ -57,7 +57,7 @@ once in the book. If the owner removes that device, the next one takes over the 
 ### 3. Where history lives
 
 **No fourth history.** Dated copies and the timeline stay the history a writer sees. The past inside the book file serves only to
-compare devices. So `versions/` from the storage design isn't built: when a question is answered, the version not chosen goes into the
+compare devices. So there is no folder of saved versions: when a question is answered, the version not chosen goes into the
 dated copies, where *Scene history* already shows it.
 
 The complete copy includes the project file and dated scene copies.
@@ -166,9 +166,9 @@ questions, a running backup or sync.
 
 The screen lists what will go, with counts, and what stays. The writer types the project's name to confirm.
 
-| Cleared | Listed as out of reach |
+| Cleared | Stays, and the screen says so |
 |---|---|
-| The past in the book file, and the file before it | Encrypted backups: how many, and how to delete them |
+| The past in the book file, and the file before it | Encrypted backups, on purpose: the last way back after a mistake |
 | Dated copies, recovery copies, set-aside and damaged files | Copies and exports the writer made |
 | The timeline here, and on Drive | The old folder from before the conversion |
 | The Trash, milestones and scene variants | Other devices, until they have been online |
