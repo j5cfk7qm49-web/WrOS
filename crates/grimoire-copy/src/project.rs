@@ -8,7 +8,7 @@ use crate::shelf::{Mark, Result, Trouble};
 use crate::source::{PackMember, Source, What, copy_root, stamp_files};
 use grimoire_book::forget;
 use grimoire_book::store::{BOOK, COPIES, DIR, Store, to_file};
-use grimoire_book::working::{Reader, working};
+use grimoire_book::working::{Reader, is_file_of_a_project, working};
 use grimoire_book::{Newer, Working};
 use grimoire_core::atomic;
 use grimoire_core::book_copy::open_regular;
@@ -70,7 +70,19 @@ pub fn project(store: &Store, dir: &Path, today: &str) -> Result<Project> {
                 name: "project files".into(),
                 why: Some(format!("Some project files could not be checked: {why:#}")),
             });
-            store.seen_files().map(str::to_owned).collect()
+            // Nor then. A new scene would be a word too many when the copy is
+            // compared with its book.
+            let of_the_book = |at: &&str| is_file_of_a_project(at);
+            let held = all.iter().map(|(at, _)| at.as_str()).filter(of_the_book);
+            let held: BTreeSet<String> = held.map(str::to_owned).collect();
+            let known: BTreeSet<&str> = store.seen_files().collect();
+            for at in held.iter().filter(|at| !known.contains(at.as_str())) {
+                out.left.push(Waiting {
+                    name: at.clone(),
+                    why: Some("It comes with the next copy".into()),
+                });
+            }
+            held
         }
     };
 

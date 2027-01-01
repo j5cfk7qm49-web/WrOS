@@ -210,9 +210,11 @@ fn compile(
     crate::made::put(crate::made::book_of(output), output, &bytes)
 }
 
-/// Typst prints a page without what it can't put there, and only warns.
+/// Typst prints a page without what it can't put there, and only warns. Below
+/// a warning it shows the line of the book that it's about.
 fn left_out(said: &str) -> Option<&str> {
-    said.lines().find(|l| l.contains("was ignored"))
+    said.lines()
+        .find(|l| l.starts_with("warning") && l.contains("was ignored"))
 }
 
 /// LibreOffice, if this machine has it.

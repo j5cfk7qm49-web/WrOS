@@ -202,8 +202,10 @@ impl Footnotes {
                     }
                     output.push(markup("</p>\n"));
                     let start;
-                    (start, read, first) =
-                        opening(first, (None, String::new()), events.get(index + 1));
+                    // In italics, bold or a link that go on, a sign is a word.
+                    let next = events.get(index + 1);
+                    let next = next.filter(|_| inlines.is_empty() && links.is_empty());
+                    (start, read, first) = opening(first, (None, String::new()), next);
                     output.push(start);
                     for tag in &inlines {
                         output.push(Event::Start(tag.clone()));

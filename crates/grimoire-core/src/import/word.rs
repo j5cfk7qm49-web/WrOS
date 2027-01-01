@@ -160,6 +160,7 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
         counted: HashMap::new(),
         listed: 0,
         noted: HashSet::new(),
+        odd: HashMap::new(),
         waiting: VecDeque::new(),
         carried: Vec::new(),
         quotes: false,
@@ -715,6 +716,8 @@ struct Reader<'a, 'i> {
     /// The labels of the notes that are referred to, and the ones among them
     /// that are still to be read.
     noted: HashSet<String>,
+    /// The places of the notes that aren't numbered in the file.
+    odd: HashMap<(usize, &'a str), usize>,
     waiting: VecDeque<(String, Vec<Xml<'a, 'i>>)>,
     /// The start of the next paragraph: a big first letter that Word keeps in
     /// a frame of its own, or words whose Enter was deleted.
@@ -1235,7 +1238,13 @@ impl<'a, 'i> Reader<'a, 'i> {
         // A label is a number, whatever the file says.
         let number = match id {
             WordId::Decimal(id) => id.to_string(),
-            WordId::Literal(_) => "unknown".into(),
+            WordId::Literal(id) => {
+                let next = self.odd.len() + 1;
+                match *self.odd.entry((kind, id)).or_insert(next) {
+                    1 => "unknown".into(),
+                    n => format!("unknown-{n}"),
+                }
+            }
         };
         let label = format!("docx-{}{number}", ["", "end-"][kind]);
         if self.noted.insert(label.clone()) {

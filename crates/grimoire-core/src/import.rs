@@ -80,7 +80,7 @@ enum Block {
     /// `***`, `* * *`, `#`, `~`, `§`, `⁂`: the end of a scene.
     Break,
     Para(String),
-    /// Literal Markdown source, never a candidate for the outline.
+    /// Literal Markdown source or a footnote, never a candidate for the outline.
     Code(String),
     /// A Word paragraph and the actual references in it.
     Noted(String, Vec<String>),
@@ -447,7 +447,7 @@ fn split_frontmatter(text: &str) -> (Option<String>, &str) {
 /// paragraph, as it is in a scene.
 fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     use crate::clean::Side;
-    use pulldown_cmark::{Event, Parser, Tag};
+    use pulldown_cmark::{Event, Options, Parser, Tag};
 
     let wrapped = is_hard_wrapped(text);
     let mut items = HashSet::new();
@@ -455,14 +455,17 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     let mut hard_breaks = HashMap::new();
     let mut alignment = HashMap::new();
     let mut notes = HashSet::new();
-    let mut note_starts = HashSet::new();
+    // Where each note ends, by where it starts.
+    let mut note_ends = HashMap::new();
     if markdown {
         for (label, at) in crate::footnotes::analyze_footnotes(text).definition_ranges {
             notes.insert(label);
-            note_starts.insert(at.start);
+            note_ends.insert(at.start, at.start + text[at].trim_end().len());
         }
         let mut opening = None;
-        for (event, range) in Parser::new(text).into_offset_iter() {
+        // Without them a note's second paragraph would be read as code.
+        let parser = Parser::new_ext(text, Options::ENABLE_FOOTNOTES);
+        for (event, range) in parser.into_offset_iter() {
             match event {
                 Event::Start(Tag::Item) => {
                     items.insert(range.start);
@@ -524,8 +527,26 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     let offset_of = |line: &str| line.as_ptr() as usize - text.as_ptr() as usize;
     let mut lines = text.lines().peekable();
     let mut side = None;
+    // The note that is being read: where it ends, and its first block.
+    let mut note: Option<(usize, usize)> = None;
     while let Some(line) = lines.next() {
         let offset = offset_of(line);
+        if let Some((_, from)) = note.take_if(|(end, _)| *end <= offset) {
+            flush(&mut para, &mut out);
+            in_one_note(&mut out, from);
+        }
+        if let Some(&end) = note_ends.get(&offset_of(line.trim_start()))
+            && note.is_none()
+        {
+            if std::mem::take(&mut under_a_heading) {
+                name_the_heading(&mut out, &mut para);
+            }
+            flush(&mut para, &mut out);
+            (headed, alone) = (None, None);
+            note = Some((end, out.len()));
+        }
+        // What it says is the note's, and no heading or scene break.
+        let noted = note.is_some();
         let hard = hard_breaks.get(&(offset + line.len())).copied();
         let (heading, only) = (headed.take(), alone.take());
         if let Some(range) = code.next_if(|range| range.start <= offset + line.len()) {
@@ -578,28 +599,28 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             out.extend(marks);
             continue;
         }
-        if is_break(t) {
+        if !noted && is_break(t) {
             flush(&mut para, &mut out);
             out.push(Block::Break);
             continue;
         }
         // Inside a paragraph that is broken at a fixed width, a line that
         // starts with "Chapter Nine" is only the next piece of it.
-        if (!wrapped || para.is_empty()) && one_line(t).is_some_and(|t| is_heading_line(&t)) {
+        if !noted
+            && (!wrapped || para.is_empty())
+            && one_line(t).is_some_and(|t| is_heading_line(&t))
+        {
             flush(&mut para, &mut out);
             out.push(Block::Para(typed(t, hard == Some(true))));
             headed = Some(t);
             continue;
         }
-        if let Some((level, text)) = heading_line(t).filter(|_| markdown) {
+        if let Some((level, text)) = heading_line(t).filter(|_| markdown && !noted) {
             flush(&mut para, &mut out);
             let (title, marks) = footnotes::off_the_heading(text, &notes);
             out.push(Block::Heading(level, said(&title)));
             out.extend(marks);
             continue;
-        }
-        if wrapped && note_starts.contains(&offset) {
-            flush(&mut para, &mut out);
         }
         // CommonMark also uses a closing parenthesis after a number. Bring
         // that mark into the scene's syntax without changing the digits.
@@ -614,7 +635,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
                 words.replace_range(digits..digits + 1, ".");
             }
         }
-        alone = para.is_empty().then_some(t);
+        alone = (!noted && para.is_empty()).then_some(t);
         if para.is_empty() {
             under_a_heading = heading.is_some();
         }
@@ -627,7 +648,33 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         name_the_heading(&mut out, &mut para);
     }
     flush(&mut para, &mut out);
+    if let Some((_, from)) = note {
+        in_one_note(&mut out, from);
+    }
     out
+}
+
+/// A note is one block, from its mark to its last line. A paragraph further
+/// down is the note's only with spaces before it.
+fn in_one_note(out: &mut Vec<Block>, from: usize) {
+    let mut note = String::new();
+    for block in out.drain(from..) {
+        let (Block::Para(t) | Block::Code(t)) = block else {
+            continue;
+        };
+        if note.is_empty() {
+            note = t;
+            continue;
+        }
+        note.push_str("\n\n");
+        if t.starts_with([' ', '\t']) {
+            note.push_str(&t);
+        } else {
+            let lines: Vec<String> = t.lines().map(|l| format!("    {l}")).collect();
+            note.push_str(&lines.join("\n"));
+        }
+    }
+    out.push(Block::Code(note));
 }
 
 /// The paragraph that these lines of a hard-wrapped file make. A quote has a

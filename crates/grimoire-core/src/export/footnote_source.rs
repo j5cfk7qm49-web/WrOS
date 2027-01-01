@@ -358,6 +358,19 @@ pub(super) fn with_scene<T>(
     Ok(Some(render(&body, &definitions)?))
 }
 
+/// The pictures a scene with footnotes shows, also in a quotation, as their
+/// lines. What is wrong with the scene is said when it's written.
+pub(super) fn pictures(source: &str) -> Vec<String> {
+    if !source.contains("![") {
+        return Vec::new();
+    }
+    let found = with_scene(source, |events, _| {
+        let found = (0..events.len()).filter_map(|at| picture_at(events, at));
+        Ok(found.map(|(line, _)| line).collect())
+    });
+    found.ok().flatten().unwrap_or_default()
+}
+
 /// The picture whose event is `at`, as its line, if it's all there is on that
 /// line; and how many events come after this one before it ends.
 pub(super) fn picture_at(events: &[Event<'_>], at: usize) -> Option<(String, usize)> {

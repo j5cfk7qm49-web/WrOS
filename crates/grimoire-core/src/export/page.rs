@@ -378,6 +378,7 @@ impl Writer<'_> {
             }
             if let Some(end) = ends[y] {
                 self.locked(scene, y, lines, end);
+                first = false;
                 y = end + 1;
                 continue;
             }
@@ -412,6 +413,7 @@ impl Writer<'_> {
             }
             if let Some((found, held)) = self.picture(text) {
                 self.shown((scene, y, 0), text, found, &held, false);
+                first = self.look.flush_first;
                 y += 1;
                 continue;
             }
@@ -433,7 +435,9 @@ impl Writer<'_> {
                 cells.iter().any(|c| c.kind == Thing::Footnote)
             });
             let mut open = format!("#{}{how}", if noted { "noted-" } else { "" });
-            first = self.look.flush_first && matches!(line.block, clean::Block::Heading(_));
+            // As in the book, where only a paragraph makes the next one step in.
+            let plain = line.side == clean::Side::Left && line.block == clean::Block::Text;
+            first = self.look.flush_first && !plain;
             if line.side != clean::Side::Left
                 && let clean::Block::Number(n) = line.block
             {

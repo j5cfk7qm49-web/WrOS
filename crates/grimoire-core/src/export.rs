@@ -400,6 +400,8 @@ fn pictures_of(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Pictures> 
     });
     let hyphen = (!p.meta.uses_mla()).then_some(p.meta.manuscript.spaced_hyphen);
     let texts = scenes.chain(&others).map(|text| &**text);
+    let noted: Vec<String> = texts.clone().flat_map(footnote_source::pictures).collect();
+    let texts = texts.chain(noted.iter().map(String::as_str));
     Pictures::of(&p.root, texts, hyphen)
 }
 

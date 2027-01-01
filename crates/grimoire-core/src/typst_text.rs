@@ -701,7 +701,15 @@ fn say_line(line: &str) -> Option<String> {
             #[cfg(test)]
             STEPS.set(STEPS.get() + 1);
             let more = &line[starts.get(i).copied().unwrap_or(line.len())..];
-            if marker(more) {
+            // Typst also reads a list's sign after spaces.
+            let words = more.trim_start_matches(|c: char| c.is_whitespace() && c != '\n');
+            if marker(words) {
+                let mut spaces = String::new();
+                for c in more[..more.len() - words.len()].chars() {
+                    sign(&mut spaces, c, None);
+                    i += 1;
+                }
+                out.put(&spaces);
                 out.put("\\");
                 out.put(&whole[i].to_string());
                 i += 1;
@@ -746,7 +754,7 @@ fn shield_marker(out: &mut String, start: usize) {
 
 /// Would Typst read this start of a line as a heading or an item of a list?
 fn marker(line: &str) -> bool {
-    let then = |t: &str| t.is_empty() || t.starts_with([' ', '\t', '\n']);
+    let then = |t: &str| t.is_empty() || t.starts_with(char::is_whitespace);
     let t = line.trim_start_matches('=');
     if t.len() < line.len() {
         return then(t);

@@ -286,7 +286,7 @@ fn is_link(path: &Path) -> bool {
 }
 
 /// Could [`Reader`] have found this file? A book from elsewhere may name any.
-pub(crate) fn is_file_of_a_project(at: &str) -> bool {
+pub fn is_file_of_a_project(at: &str) -> bool {
     if let Some(rest) = at.strip_prefix(DESK).and_then(|r| r.strip_prefix('/')) {
         return !rest.split('/').any(|p| matches!(p, "" | "." | ".."));
     }
