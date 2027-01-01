@@ -328,7 +328,12 @@ pub(crate) fn publish_id(
     for base in bases {
         let path = base.join(Record::FILE);
         let read = || format!("reading the recovery record at {}", path.display());
-        let bytes = crate::atomic::read_ordinary(&path).with_context(read)?;
+        let bytes = match crate::atomic::read_ordinary(&path) {
+            // The power went before it had one. A record comes before the
+            // words, so none are waiting here.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            bytes => bytes.with_context(read)?,
+        };
         let raw = std::str::from_utf8(&bytes).with_context(read)?;
         let mut r: Record = toml::from_str(raw).with_context(read)?;
         let matches = match previous {
