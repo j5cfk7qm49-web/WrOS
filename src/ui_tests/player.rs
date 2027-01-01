@@ -585,7 +585,8 @@ impl Player<'_> {
             return fault(
                 "the screen doesn't show the words",
                 format!(
-                    "{there}\nand it should be\n{want}\nThe text: {:?}\n{}",
+                    "{there}\nand it should be\n{want}\nThe text from row {}: {:?}\n{}",
+                    e.scroll,
                     e.lines,
                     self.desk.screen()
                 ),
@@ -1192,11 +1193,13 @@ impl Player<'_> {
         let mut gone: Vec<Row> = Vec::new();
         let mut homes = homes.into_iter().map(|h| h.0).collect::<Vec<_>>();
         while !homes.is_empty() {
-            let home = homes.remove(0);
+            let mut home = homes.remove(0);
             if before.book.iter().any(|b| b.id == home.id) {
                 break;
             }
             if let Some(mut at) = before.trash.iter().position(|t| t.id == home.id) {
+                // It can have another name by now.
+                home = before.trash[at].clone();
                 homes.clear();
                 while let Some(up) = holder(&before.trash, at) {
                     homes.push(before.trash[up].clone());
