@@ -19,11 +19,22 @@ use crate::library::{Edition, Media, epub::Directory};
 use crate::projection::Result;
 
 /// A file on disk, whatever name it has now. Recovery records hold it.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub(super) struct Inode {
+    /// It can change with a restart, so it's only part of a name.
     pub(super) device: u64,
     pub(super) number: u64,
 }
+
+/// Each name of a file is a hard link to its backup in `files`. So all of them
+/// are in one file system, or one subvolume, and there a file keeps its number.
+impl PartialEq for Inode {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number
+    }
+}
+
+impl Eq for Inode {}
 
 impl Inode {
     pub(super) fn of(file: &File) -> io::Result<Self> {
@@ -32,6 +43,10 @@ impl Inode {
             device: metadata.dev(),
             number: metadata.ino(),
         })
+    }
+
+    pub(super) fn is(&self, file: &fs::Metadata) -> bool {
+        file.is_file() && file.ino() == self.number
     }
 }
 
@@ -217,6 +232,7 @@ impl Rules {
         Ok(directory.map(|at| (at, name)))
     }
 
+    /// None means absent. A symlink is an occupant, never a path to follow.
     pub(super) fn name_holds(
         &self,
         root: &Directory<'_>,
@@ -227,9 +243,7 @@ impl Rules {
             return Ok(None);
         };
         match fs::symlink_metadata(folder.fd_path().join(name)) {
-            Ok(meta) => Ok(Some(
-                meta.is_file() && meta.dev() == inode.device && meta.ino() == inode.number,
-            )),
+            Ok(meta) => Ok(Some(inode.is(&meta))),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }

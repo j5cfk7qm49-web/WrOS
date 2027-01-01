@@ -29,10 +29,10 @@ plans are preserved in the archive. Test results live in the evidence folder.
   [LINUX_SYSTEM_INTEGRATION](LINUX_SYSTEM_INTEGRATION.md): system services,
   helpers and polkit rules. [LINUX_BASE_COMPARISON](LINUX_BASE_COMPARISON.md):
   why WrOS runs on NixOS.
-- [GRAPHICAL_SESSION](GRAPHICAL_SESSION.md): native graphical screens, compositor
-  alternatives and text recovery.
-- [GRAPHICAL_TRIAL](GRAPHICAL_TRIAL.md): renderer measurements, trial commands
-  and remaining hardware checks.
+- [GRAPHICAL_SESSION](GRAPHICAL_SESSION.md): the start, sign-in and
+  writing screens and text recovery.
+- [GRAPHICAL_TRIAL](GRAPHICAL_TRIAL.md): measuring the graphical
+  session, and remaining hardware checks.
 - [RATATUI_PROJECTS](RATATUI_PROJECTS.md): libraries chosen for rc10 and the
   graphical trial.
 - [NATIVE_GREETER](NATIVE_GREETER.md) and

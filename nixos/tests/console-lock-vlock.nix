@@ -49,6 +49,7 @@ pkgs.testers.runNixOSTest {
     # The console session draws the editor as text on tty1, which is what the screen
     # checks below read (the default session draws on DRM, which tty text cannot see).
     log_in(installed, "writer", "writer-lock-password", colemak=False, console=True)
+    to_editor(installed)
     installed.wait_until_tty_matches("1", "File  Edit  View")
 
     # 4. Settings -> System -> Battery and power -> Lock writing session, the way rc13's own VM
@@ -56,7 +57,6 @@ pkgs.testers.runNixOSTest {
     #    In rc13 Esc opens the menu bar, so it is not pressed first.
 
     time.sleep(2)
-    to_editor(installed)
     installed.send_key("ctrl-k")
     time.sleep(1)
     installed.send_chars("wros settings")

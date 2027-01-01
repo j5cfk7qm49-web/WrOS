@@ -294,7 +294,7 @@ impl Store {
             bail!("journal exceeds size limit; original preserved");
         }
         let path = Self::checked_path(&self.root, &next.date)?;
-        fs::create_dir_all(path.parent().context("missing journal directory")?)?;
+        crate::project::room_for(&self.root, &path)?;
         // Stage each split before publishing its fact. An interrupted or
         // conflicting append can leave a split that no saved fact refers to.
         for fact in self
@@ -398,7 +398,7 @@ pub fn ensure_reflection(root: &Path, day: &str) -> Result<PathBuf> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    fs::create_dir_all(path.parent().context("missing journal directory")?)?;
+    crate::project::room_for(root, &path)?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -415,7 +415,7 @@ mod tests {
     fn root(tag: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("wd-journal-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&p);
-        fs::create_dir_all(&p).unwrap();
+        fs::create_dir_all(p.join("manuscript")).unwrap();
         p
     }
     fn observation(at: &str) -> Observation {
@@ -433,7 +433,7 @@ mod tests {
     fn journal_read_is_side_effect_free_and_facts_round_trip_without_prose() {
         let r = root("roundtrip");
         let mut s = Store::load(&r, "2026-10-24").unwrap();
-        assert_eq!(fs::read_dir(&r).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(&r).unwrap().count(), 1);
         let o = observation("2026-10-24T09:00:00-07:00");
         assert_eq!(s.append(Kind::SavedCheckpoint, o.clone()).unwrap(), 1);
         let bytes = fs::read(Store::path(&r, "2026-10-24").unwrap()).unwrap();
@@ -735,6 +735,7 @@ mod tests {
         for late in [false, true] {
             let r = root(if late { "late" } else { "early" });
             let outside = root(if late { "out-late" } else { "out-early" });
+            fs::remove_dir(outside.join("manuscript")).unwrap();
             let mut s = if late {
                 Some(Store::load(&r, "2026-10-24").unwrap())
             } else {

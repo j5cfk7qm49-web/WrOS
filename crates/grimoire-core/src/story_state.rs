@@ -60,7 +60,7 @@ mod tests {
         open: impl Fn(&Path) -> Result<Store<T>>,
     ) {
         let root = std::env::temp_dir().join(format!("wros-story-{stem}-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
         let mut store = open(&root).unwrap();
         assert!(!store.exists());
         store.update(|_| Ok(())).unwrap();

@@ -7,7 +7,7 @@ paths come from the NixOS build.
 
 ## Implemented scope
 
-- [prose.rs](../crates/grimoire-core/src/prose.rs) provides local readability,
+- [prose_metrics.rs](../crates/grimoire-core/src/prose_metrics.rs) provides local readability,
   sentence/paragraph patterns, repetition and fiction presets. Readability is
   withheld below 100 analysis words and remains advisory.
 - [prose_tools.rs](../crates/grimoire-core/src/prose_tools.rs) and the

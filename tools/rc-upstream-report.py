@@ -27,9 +27,6 @@ SOURCES: list[dict] = [
     {'name': 'SCOWL English dictionaries (US, GB, CA, AU)', 'kind': 'manual',
      'path': 'assets/dict/DICTIONARY-LICENSE', 'version_pattern': r'^Version (\S+)',
      'url': 'https://wordlist.sourceforge.net/'},
-    {'name': 'WrOSMono (DejaVu Sans Mono and Sans)', 'kind': 'manual',
-     'path': 'docs/CONTENT_LICENSES.md', 'version_pattern': r'extends the existing DejaVu Sans Mono (\S+) font',
-     'url': 'https://dejavu-fonts.github.io/'},
     {'name': 'CSL MLA style', 'kind': 'manual', 'path': 'assets/csl/README.md',
      'version_pattern': r'/styles/blob/([a-f0-9]+)/modern-language-association\.csl'},
     {'name': 'CSL English (US) locale', 'kind': 'manual', 'path': 'assets/csl/README.md',
@@ -207,7 +204,7 @@ def manual_report(source: dict, root: Path) -> str:
         watched.update(asset['package'] for asset in json.loads(read(root, 'docs/model-licenses.json'))['assets'])
         watched.add('blanket')  # Patched for deterministic builds in nixos/pkgs/rust-packages.nix.
         lines = [f'  {len(external)} external package versions are in {source["path"]}.',
-                 '  Use tools/upstream-crates.py to check protected versions and list WrOS-only crates.']
+                 '  Move them to their newest compatible versions, exact pins aside (docs/UPSTREAM.md).']
         for pkg in external:
             name = pkg['name']
             if name in watched:
