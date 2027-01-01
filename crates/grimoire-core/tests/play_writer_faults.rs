@@ -359,6 +359,13 @@ fn a_dash_pasted_in_place_of_a_first_line_makes_an_item() {
         assert_eq!(shown(&e)[y], (Block::Bullet, "x".into()), "{put:?}");
         assert!(e.face(y).goes_on);
     }
+    // At the end of a line, only its break is behind what's pasted.
+    let mut e = page("two\\\nthree");
+    go(&mut e, 0, 3);
+    e.insert_str("\n- x");
+    let lines = [text("two"), (Block::Bullet, "x".into()), text("three")];
+    assert_eq!(shown(&e), lines, "{:?}", e.text());
+    assert!(e.face(1).goes_on);
 }
 
 #[test]
