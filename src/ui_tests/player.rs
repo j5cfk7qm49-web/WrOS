@@ -1025,8 +1025,12 @@ impl Player<'_> {
             } else {
                 Some(home)
             };
+            // Beside chapters a scene would be loose, so it goes in one of them.
+            let into = holder(&after.book, new);
+            let beside = from.scene && into.is_some_and(|f| holder(&after.book, f) == home);
+            let home = if beside { into } else { home };
             let last = home.map_or(after.book.len(), |h| whole(&after.book, h).end);
-            if new + 1 != last || holder(&after.book, new) != home {
+            if new + 1 != last || into != home {
                 return fault(
                     "a new scene isn't last in its chapter",
                     self.book.says(&after.book),
