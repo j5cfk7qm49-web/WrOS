@@ -27,3 +27,31 @@ fn a_scene_comes_back_to_its_chapter_when_that_came_back_first() {
     open_all(&mut d);
     assert_eq!(outline(&d), ["Rain", "Lamp", "Ferry"]);
 }
+
+/// The power goes while a project moves to the projects folder, and the disk
+/// has another number after the restart, as a USB disk or a second disk can.
+/// The note about the move counts only with the old number, so the next start
+/// opens an empty project instead of the one that moved.
+#[cfg(unix)]
+#[test]
+fn a_moved_project_is_found_when_its_disk_has_another_number() {
+    let dir = std::env::temp_dir().join(format!("wros-moved-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("Writing/The Lamp/manuscript")).unwrap();
+    fs::create_dir_all(dir.join("Documents")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let (from, to) = (dir.join("Writing/The Lamp"), dir.join("Documents/The Lamp"));
+    let state = dir.join("state.toml");
+    crate::books::remember(&state, &from);
+    crate::books::prepare_move(&state, &from, &to).unwrap();
+    fs::rename(&from, &to).unwrap();
+    assert_eq!(crate::books::last(&state), Some(to.clone()));
+
+    let record = dir.join("state.move.json");
+    let mut moved: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    let disk = moved["folder"][0].as_u64().unwrap();
+    moved["folder"][0] = (disk + 1).into();
+    fs::write(&record, moved.to_string()).unwrap();
+    assert_eq!(crate::books::last(&state), Some(to));
+    let _ = fs::remove_dir_all(&dir);
+}
