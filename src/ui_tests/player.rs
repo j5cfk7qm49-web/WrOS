@@ -1722,7 +1722,18 @@ impl Player<'_> {
         if !book.finish(crate::book_file::WAIT) {
             return fault("the project file doesn't close", "");
         }
-        let store = grimoire_book::store::Store::open(&self.book.root).unwrap();
+        // One that was put away a moment ago may still be finishing there.
+        let mut tries = 0;
+        let store = loop {
+            match grimoire_book::store::Store::open(&self.book.root) {
+                Ok(store) => break store,
+                Err(e) if e.is::<grimoire_book::store::Busy>() && tries < 600 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(e) => return fault("the project file doesn't open", format!("{e:#}")),
+            }
+        };
         let mut there: BTreeMap<String, usize> = BTreeMap::new();
         for word in store.book.working().words() {
             *there.entry(word).or_default() += 1;
