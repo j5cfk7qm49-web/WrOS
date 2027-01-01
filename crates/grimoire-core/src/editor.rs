@@ -536,6 +536,7 @@ impl Editor {
         *self.paragraphs.get_mut() = None;
         self.lines = text.split('\n').map(str::to_string).collect();
         (self.cy, self.cx) = place(&text[..text.len() - back]);
+        self.leave_letter();
         self.settle();
         self.anchor = None;
     }
@@ -549,6 +550,15 @@ impl Editor {
         self.hist.last = Some((Edit::Whole, Instant::now()));
     }
 
+    /// In a text that changed, the cursor can be between a letter and its
+    /// accent. It goes behind both.
+    fn leave_letter(&mut self) {
+        let chars = self.line_chars(self.cy);
+        if letters::start_of(&chars, self.cx) < self.cx {
+            self.cx = letters::after(&chars, self.cx);
+        }
+    }
+
     fn adopt_text(&mut self, text: &str) {
         *self.paragraphs.get_mut() = None;
         self.lines = text.split('\n').map(|l| l.to_string()).collect();
@@ -557,6 +567,7 @@ impl Editor {
         }
         self.cy = self.cy.min(self.lines.len() - 1);
         self.cx = self.cx.min(self.line_len(self.cy));
+        self.leave_letter();
         self.settle();
         self.anchor = None;
     }

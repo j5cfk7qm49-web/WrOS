@@ -39,9 +39,9 @@ pub enum Section {
 /// part, and any scenes beside them are loose scenes of that part. Depth alone lies as soon as someone skips the part level.
 ///
 /// An empty folder has nothing inside to judge by, and a chapter is always
-/// empty the moment it's made. So it goes by its name first ("Chapter Two",
-/// "Part Two"), then by where it sits: inside another folder it's a chapter,
-/// at the top it matches its neighbours.
+/// empty the moment it's made. So it goes by where it sits: inside another
+/// folder it's a chapter. At the top it goes by its name ("Chapter Two",
+/// "Part Two"), and then it matches its neighbours.
 pub fn section_of(p: &Project, idx: usize) -> Section {
     let n = &p.nodes[idx];
     if n.kind == Kind::Scene {
@@ -77,19 +77,24 @@ pub fn section_of(p: &Project, idx: usize) -> Section {
     empty_section(&n.title, &p.meta, nested, neighbours)
 }
 
-/// An empty folder takes its kind from its name, then its place in the outline.
+/// An empty folder in another one is a chapter. At the top its name says what
+/// it is, and then its neighbours.
 pub(crate) fn empty_section(
     title: &str,
     meta: &crate::project::ProjectMeta,
     nested: bool,
     neighbours: impl Iterator<Item = Section>,
 ) -> Section {
+    // There are no parts in parts, whatever the chapter is called.
+    if nested {
+        return Section::Chapter;
+    }
     match title.to_lowercase().split_whitespace().next() {
         Some("chapter") => return Section::Chapter,
         Some("page") | Some("part") => return Section::Part,
         Some(w) if w.eq_ignore_ascii_case(meta.chapter_word()) => return Section::Chapter,
         Some(w) if w == meta.part_noun() => return Section::Part,
-        _ if crate::export::is_unnumbered(title) || nested => return Section::Chapter,
+        _ if crate::export::is_unnumbered(title) => return Section::Chapter,
         _ => {}
     }
     let mut section = Section::Part;

@@ -828,7 +828,9 @@ impl Editor {
             let goes_on = !part.ends_with('\\')
                 && (line == "\\" && self.face(self.cy).goes_on
                     || line.is_empty() && self.went_on());
-            if origin == Origin::Paste && (goes_on || line.is_empty()) {
+            // In a note it's part of the note.
+            let noted = self.clean && self.at(self.cy).noted.from;
+            if origin == Origin::Paste && (goes_on || line.is_empty()) && !noted {
                 let mut text = paste_paragraph(part);
                 self.cx = text.chars().count();
                 // A scene break stands alone.

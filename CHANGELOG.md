@@ -8,6 +8,7 @@
 - Signing in again right after you sign out no longer gets stuck while the sound shuts down.
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted. If a name there differs only in capitals or accents, the note gets a number.
 - A new chapter beside scenes that are in no chapter goes into your project. Before, it could land outside it, where the outline doesn't show it.
+- A chapter in a part can have a name that begins with *Part*, like *Part of the Family*, and still take its first scene. Before, WrOS took it for a part and said it had no chapters yet.
 - If the power went while a file in the library was moving, the library could refuse to open after the restart. It opens now and finishes the move.
 - On the graphical desk, a keyboard layout you try in *Settings* works at once. Before, the keys changed only at your next sign-in.
 - Delete the scene you have open, and *Edit › Undo* brings it back, just like `Ctrl-Z`. Before, it asked you to open a scene first.
