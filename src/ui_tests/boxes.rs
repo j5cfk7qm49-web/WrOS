@@ -675,3 +675,60 @@ fn r3_box_last_screen() {
     let mut d = box_desk();
     crate::display::exercise_popup(&mut d.app, 4);
 }
+
+#[test]
+fn a_number_shows_whole_in_its_field() {
+    let mut d = Desk::open(book("whole-number", true), 120, 40);
+    d.app.run_action(crate::palette::Action::Goals);
+    d.typed("9999999");
+    d.draw();
+    assert!(d.shows(" 9,999,999█"), "{}", d.screen());
+    d.key(KeyCode::Down);
+    assert!(d.shows(" 9,999,999 "), "{}", d.screen());
+    d.key(KeyCode::Esc);
+    d.app.run_action(crate::palette::Action::Details);
+    let Overlay::Details { target, .. } = &mut d.app.overlay else {
+        panic!("{}", d.screen());
+    };
+    *target = "9,999,999".into();
+    d.draw();
+    assert!(d.shows(" 9,999,999 "), "{}", d.screen());
+}
+
+/// The box is narrower than its rows there, and nothing scrolls sideways.
+#[test]
+fn what_an_export_says_shows_whole_in_a_narrow_window() {
+    let mut d = export_desk("narrow-made", "She took the lamp.");
+    let Overlay::Export { done, .. } = &mut d.app.overlay else {
+        panic!("{}", d.screen());
+    };
+    let words = "couldn't make the PDF: the lamp keeper waited on the shore with the ferry bell \
+                 until the harbour lights came back over the water one by one";
+    *done = Some(vec![words.into(), "✓ The-Lantern.docx  18 KB".into()]);
+    for w in [120, 68, 50, 34] {
+        d.resize(w, 30);
+        for word in words.split(' ').chain(["18 KB"]) {
+            assert!(d.shows(word), "{word} at {w}:\n{}", d.screen());
+        }
+    }
+}
+
+/// Typst that can't be read yet is on the page as it was typed.
+#[test]
+fn unfinished_source_loses_no_words() {
+    let all = [
+        "#text[keep these words",
+        "#let a = (keep these words",
+        "_keep these words",
+    ];
+    for (n, broken) in all.into_iter().enumerate() {
+        let mut d = Desk::open(book(&format!("unfinished-source-{n}"), true), 120, 40);
+        d.app.focus = Focus::Editor;
+        d.app.open_source();
+        d.app.paste(broken);
+        d.key(KeyCode::Esc);
+        assert_eq!(d.app.overlay, Overlay::None);
+        let text = d.app.editor.text();
+        assert!(text.contains(broken), "{text}");
+    }
+}

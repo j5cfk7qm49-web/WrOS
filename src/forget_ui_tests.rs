@@ -514,3 +514,33 @@ fn r4_drive_confirmation_includes_complete_copies() {
     until(&mut d, "the answer", |_| !forget::drive_has_the_past(&root));
     assert!(grimoire_copy::look(&shelf).unwrap().found.is_empty());
 }
+
+#[test]
+fn the_longest_folder_name_can_be_typed_to_forget_or_delete() {
+    use crate::app::overlays::forget::Forget;
+    let mut d = Desk::open(book("forget-long", true), 120, 40);
+    let name = "Lamp ".repeat(48) + "End";
+    d.app.project.root = d.root.with_file_name(&name);
+    d.app.overlay = Overlay::Forget(Forget::Ask {
+        past: Default::default(),
+        keep_drafts: false,
+        typed: String::new(),
+        top: Default::default(),
+    });
+    d.typed(&name);
+    let Overlay::Forget(Forget::Ask { typed, .. }) = &d.app.overlay else {
+        panic!("the box closed");
+    };
+    assert_eq!(*typed, name);
+    d.app.overlay = Overlay::DeleteBook {
+        root: d.app.project.root.clone(),
+        yes: true,
+        typed: String::new(),
+        back: 0,
+    };
+    d.typed(&name);
+    let Overlay::DeleteBook { typed, .. } = &d.app.overlay else {
+        panic!("the box closed");
+    };
+    assert_eq!(*typed, name);
+}

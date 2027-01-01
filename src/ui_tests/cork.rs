@@ -620,3 +620,31 @@ fn r4_box_a_short_board_shows_the_end_of_the_typed_synopsis() {
     d.resize(80, 9);
     assert!(d.shows("Home."), "{}", d.screen());
 }
+
+/// What's typed on a card that can't be written stays there to copy.
+#[test]
+fn what_is_typed_on_a_card_stays_when_it_cant_be_saved() {
+    for field in ['e', 'v'] {
+        let mut d = board_desk(&format!("cork-locked-{field}"), 120, 40);
+        let i = picked(&d).idx;
+        d.key(KeyCode::Char(field));
+        d.typed(" A lamp on the roof.");
+        d.app.project.nodes[i].read_only = true;
+        d.key(KeyCode::Enter);
+        let Overlay::Cork { typing, .. } = &d.app.overlay else {
+            panic!("the board closed");
+        };
+        let typed = typing.as_ref().map(|typing| typing.1.as_str());
+        assert!(
+            typed.is_some_and(|t| t.ends_with("A lamp on the roof.")),
+            "{typed:?}"
+        );
+        d.key(KeyCode::Esc);
+        // It says so before anything is typed.
+        d.app.project.nodes[i].read_only = true;
+        d.app.msg.clear();
+        d.key(KeyCode::Char(field));
+        assert!(matches!(d.app.overlay, Overlay::Cork { typing: None, .. }));
+        assert!(!d.app.msg.is_empty());
+    }
+}
