@@ -1451,6 +1451,29 @@ mod tests {
     }
 
     #[test]
+    fn r8_a_copy_stays_until_the_same_words_in_the_scene_are_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        fs::create_dir(r.join("manuscript")).unwrap();
+        let rel = Path::new("manuscript/Dawn.md");
+        // Another program just wrote them, and the disk doesn't have them yet.
+        fs::write(r.join(rel), "Wet ink.").unwrap();
+        let from = r.join("kept");
+        fs::write(&from, "Wet ink.").unwrap();
+        {
+            use crate::atomic::drive::{Cant, that_cant};
+            let _back = that_cant(Cant {
+                flush: true,
+                ..Cant::default()
+            });
+            assert!(take_in(r, rel, &from).is_err());
+            assert!(from.exists());
+        }
+        take_in(r, rel, &from).unwrap();
+        assert!(!from.exists());
+    }
+
+    #[test]
     fn a_save_lets_go_of_the_copy() {
         let root = project_at("saved");
         let (p, i) = open_with(&root, "Words.\n");

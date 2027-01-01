@@ -3031,6 +3031,10 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
         return None;
     }
     if queue_origins(&trash, origins.last, &changes).is_ok() {
+        #[cfg(test)]
+        if let Some(other) = BEFORE_SETTLED.take() {
+            other(&trash);
+        }
         let settled = read_origins(&trash);
         if settled.whole && settled.complete {
             // Keep the last entry in its original slot, including across undo.
@@ -3058,6 +3062,12 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
     } else {
         Some(warning.into())
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Something else deletes a scene while the record is brought up to date.
+    static BEFORE_SETTLED: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
 /// `clear` removes a line that has joined the record; tests use it to be a power cut.
@@ -5790,6 +5800,36 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn r8_a_scene_deleted_while_a_folder_moves_keeps_its_home() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let old = root.join("manuscript/01-One");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("01-Ash.md"), "Ash.").unwrap();
+        fs::write(old.join("02-Birch.md"), "Birch.").unwrap();
+        let ash = trash(root, &old.join("01-Ash.md")).unwrap();
+        BEFORE_SETTLED.set(Some(|trash| {
+            let last = read_origins(trash).last;
+            queue_origins(trash, last, "02-Elm.md\tmanuscript/02-Two/02-Elm.md\n").unwrap();
+        }));
+        let now = root.join("manuscript/03-Three");
+        apply_moves(root, &[(old, now)], false).unwrap();
+        let origins = read_origins(&trash_dir(root)).text;
+        let home = |name: &str| {
+            let all = origins.lines().rev().filter_map(|l| l.split_once('\t'));
+            let mut its = all.filter(|(n, _)| *n == name).map(|(_, home)| home);
+            its.next().map(str::to_owned)
+        };
+        let name = ash.file_name().unwrap().to_str().unwrap();
+        assert_eq!(home(name).as_deref(), Some("manuscript/03-Three/01-Ash.md"));
+        assert_eq!(
+            home("02-Elm.md").as_deref(),
+            Some("manuscript/02-Two/02-Elm.md"),
+            "{origins}"
+        );
+    }
+
     #[test]
     fn r6_tree_checks_ignore_the_same_linked_trash_as_loading() {
         let dir = tempfile::tempdir().unwrap();

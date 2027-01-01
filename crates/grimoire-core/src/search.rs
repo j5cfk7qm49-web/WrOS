@@ -931,6 +931,21 @@ mod tests {
     }
 
     #[test]
+    fn r8_a_known_word_is_no_drift_however_its_accent_is_written() {
+        let (d, p) = book_with("accent", "Chloe\u{308} came. Chlo\u{eb} left.", "Chloe");
+        let parents = p.parents();
+        let names = names(&p, &parents);
+        let found = drift(&p, &parents, &names, &|w| w == "Chlo\u{eb}");
+        let hits: Vec<usize> = found.iter().map(|d| d.hits.len()).collect();
+        assert_eq!(hits, [1]);
+        // When neither is known, they are one slip.
+        let found = drift(&p, &parents, &names, &|_| false);
+        let hits: Vec<usize> = found.iter().map(|d| d.hits.len()).collect();
+        assert_eq!(hits, [2]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn r7c_keep_modifier_apostrophes() {
         assert_eq!(replace_word("Dʼawn", "Dʼawn", "D'usk"), ("Dʼusk".into(), 1));
         assert_eq!(replaced("Dʼawn", (0, 5), "Dʼawn", "D'usk"), "Dʼusk");
