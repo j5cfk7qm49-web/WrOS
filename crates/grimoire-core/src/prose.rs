@@ -578,6 +578,23 @@ impl Styled {
             .unwrap_or(self.chars.len());
         let whole = from == start && to == end;
         let words = self.chars[start..end].iter().any(|c| letter(c.0));
+        // No mark closes behind a quote that opens, and none opens before one
+        // that closes. That sign goes without, and the words keep theirs.
+        let odd = |k: usize, kind: Side| side(Some(self.chars[k].0)) == kind;
+        let first = (start..end).find(|&k| !odd(k, Side::After)).unwrap_or(end);
+        let last = (first..end)
+            .rev()
+            .find(|&k| !odd(k, Side::Before))
+            .map_or(end, |k| k + 1);
+        if whole && words && (first, last) != (start, end) {
+            for c in self.chars[start..first].iter_mut() {
+                c.1 = PLAIN;
+            }
+            for c in self.chars[last..end].iter_mut() {
+                c.1 = PLAIN;
+            }
+            return true;
+        }
         for c in &mut self.chars[from..to] {
             c.1 = if whole || !words { PLAIN } else { style };
         }

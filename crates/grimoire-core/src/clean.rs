@@ -434,9 +434,27 @@ impl Line {
         }
     }
 
+    /// A sign that was typed as a sign shows without its backslash.
+    fn hide_escapes(&mut self) {
+        let mut cells: Vec<Cell> = Vec::with_capacity(self.cells.len());
+        for cell in self.cells.drain(..) {
+            match cells.last_mut() {
+                Some(was) if was.c == '\\' && prose::escapable(cell.c) => {
+                    (was.to, was.c) = (cell.to, cell.c);
+                }
+                _ => cells.push(cell),
+            }
+        }
+        self.cells = cells;
+    }
+
     pub(crate) fn read(text: &str, at: At) -> Line {
         let mut line = Line::as_typed(text);
-        if at.source || plain(text, at) || prose::is_scene_break(text) {
+        if at.source || plain(text, at) {
+            return line;
+        }
+        if prose::is_scene_break(text) {
+            line.hide_escapes();
             return line;
         }
         let (side, _) = Side::of(text);
