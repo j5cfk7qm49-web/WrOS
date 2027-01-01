@@ -1204,6 +1204,21 @@ fn r2_text_unmatched_brackets_take_one_pass() {
     crate::dice::ends_within(15, || assert!(atoms(&"[".repeat(300_000)).is_empty()));
 }
 
+#[test]
+fn a_long_paragraph_with_signs_nobody_needs_takes_one_pass() {
+    for long in [
+        format!("Lamp {}\\- eggs", "a ".repeat(100_000)),
+        r"a \- b \1. ".repeat(50_000),
+    ] {
+        crate::dice::ends_within(15, move || {
+            assert_eq!(
+                source_without_redundant_signs(&long),
+                long.replace('\\', "")
+            );
+        });
+    }
+}
+
 #[cfg(test)]
 #[path = "typst_text_tests.rs"]
 mod tests;

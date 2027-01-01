@@ -2599,6 +2599,40 @@ mod tests {
         }
     }
 
+    /// The same in a file with no heading styles, where the names are only
+    /// typed.
+    #[test]
+    fn notes_on_a_typed_part_go_to_its_first_chapter() {
+        let part = |name| {
+            format!(
+                "<w:p><w:r><w:t>{name}</w:t><w:footnoteReference w:id='1'/><w:commentReference w:id='1'/></w:r></w:p>"
+            )
+        };
+        let body = part("Part One")
+            + &wp("Chapter One")
+            + &wp("Warm light.")
+            + &part("Part Two")
+            + &wp("Chapter Two")
+            + &wp("Cold light.");
+        let footnote = format!("<w:footnote w:id='1'>{}</w:footnote>", wp("A long day."));
+        let comment = format!("<w:comment w:id='1'>{}</w:comment>", wp("Check season."));
+        let notes = [
+            ("word/footnotes.xml", &*footnote),
+            ("word/comments.xml", &*comment),
+        ];
+        let d = word_with("typed-parts", &body, &notes);
+        assert_eq!(part_titles(&d), [Some("Part One"), Some("Part Two")]);
+        let chapters = chapters_of(&d);
+        assert_eq!(
+            chapters.iter().map(|c| c.0).collect::<Vec<_>>(),
+            ["Chapter One", "Chapter Two"]
+        );
+        let first = chapters[0].1.join("\n");
+        for words in ["Warm light.", "A long day.", "Check season."] {
+            assert!(first.contains(words), "{first}");
+        }
+    }
+
     #[test]
     fn r6_text_word_comments_keep_percent_signs_inside_one_note() {
         let body = "<w:p><w:r><w:t>The bell.</w:t><w:commentReference w:id='1'/></w:r></w:p>";

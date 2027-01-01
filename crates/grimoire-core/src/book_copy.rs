@@ -386,6 +386,12 @@ pub fn merge_into(
         )?;
         copies.push((from, target));
     }
+    #[cfg(test)]
+    tests::BEFORE_CHECK.with(|change| {
+        if let Some(change) = change.take() {
+            change();
+        }
+    });
     verify_entries(source, &entries, true, false, cancel)?;
     for (i, (from, _)) in copies.iter().enumerate() {
         verify_file(from, &staging.0.join(i.to_string()), cancel)?;
@@ -748,6 +754,12 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::sync::atomic::AtomicU64;
+
+    thread_local! {
+        /// Something else writes between the copying and the last look.
+        pub(super) static BEFORE_CHECK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
 
     struct Fixture(PathBuf);
 
@@ -1171,6 +1183,37 @@ mod tests {
             b"At the harbour."
         );
         assert!(merge(later).conflicts.is_empty());
+    }
+
+    /// What was here already isn't copied, but it has to be the same still.
+    #[test]
+    fn a_scene_that_changes_after_it_was_compared_stops_the_merge() {
+        let f = Fixture::new("merge-late");
+        let source = f.book("Source");
+        let local = f.book("Book");
+        for (at, theirs, ours) in [
+            ("manuscript/Same.md", "At sea.", "At sea."),
+            ("manuscript/Scene.md", "At the harbour.", "At the inn."),
+        ] {
+            put(&source, at, theirs);
+            put(&local, at, ours);
+        }
+        let merge = || merge_into(&source, &local, "Laptop", when(), &AtomicBool::new(false));
+        assert_eq!(merge().unwrap().conflicts.len(), 1);
+        let before = tree(&local);
+        for at in ["manuscript/Same.md", "manuscript/Scene.md"] {
+            let old = fs::read(source.join(at)).unwrap();
+            let path = source.join(at);
+            BEFORE_CHECK.with(|change| {
+                change.set(Some(Box::new(move || fs::write(path, "Later.").unwrap())));
+            });
+            let error = merge().unwrap_err();
+            assert!(format!("{error:#}").contains(at.rsplit('/').next().unwrap()));
+            assert_eq!(tree(&local), before);
+            fs::write(source.join(at), old).unwrap();
+        }
+        assert!(merge().unwrap().conflicts.is_empty());
+        no_staging(&f.0);
     }
 
     #[test]

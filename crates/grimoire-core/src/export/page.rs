@@ -972,6 +972,31 @@ mod tests {
         assert_eq!(on_the_page, numbers);
     }
 
+    /// A prologue can stand in front of the chapters as a scene of its own.
+    #[test]
+    fn a_scene_before_the_chapters_counts_for_the_page_number() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        std::fs::write(root.join("novel.toml"), "title = 'The Lantern'\n").unwrap();
+        let chapter = root.join("manuscript/02-Harbour");
+        std::fs::create_dir_all(&chapter).unwrap();
+        std::fs::write(chapter.join("01-Scene.md"), "First.").unwrap();
+        let prologue = root.join("manuscript/01-Prologue.md");
+        let words = "word ".repeat(PAGE_WORDS * 2 + 1);
+        let before = |text: &str| {
+            std::fs::write(&prologue, text).unwrap();
+            let p = Project::load(root).unwrap();
+            let at = (0..p.nodes.len())
+                .find(|&i| p.nodes[i].in_manuscript && section_of(&p, i) == Section::Chapter);
+            counted(&p, at.unwrap())
+        };
+        assert_eq!(before(&words), (Some(1), 3));
+        assert_eq!(
+            before(&format!("---\ncompile: false\n---\n{words}")),
+            (Some(1), 0)
+        );
+    }
+
     #[test]
     fn r6_text_typeset_punctuation_covers_all_its_source_across_a_style_boundary() {
         let (root, p) = book("collapsed-punctuation", &["x"]);

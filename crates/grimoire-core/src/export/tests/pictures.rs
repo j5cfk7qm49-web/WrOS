@@ -186,6 +186,60 @@ fn a_picture_in_a_box_of_code_is_only_words() {
     }
 }
 
+/// A paper has indented code too. Its examples need no file.
+#[test]
+fn a_picture_in_indented_code_of_a_paper_is_only_words() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    crate::project::Template::Essay
+        .scaffold(root, Some("Tide"))
+        .unwrap();
+    let scene = root.join("manuscript/01-Introduction.md");
+    fs::write(&scene, "Example:\n\n    ![Gone](pictures/gone.png)\n").unwrap();
+    let paper = || {
+        let p = Project::load(root).unwrap();
+        let b = book(&p, None, Scope::Whole).unwrap();
+        pictures_of(&p, &b, &all_options())
+    };
+    assert!(paper().is_ok());
+    // One that is in the paper does.
+    fs::write(&scene, "Words.\n\n![Gone](pictures/gone.png)\n").unwrap();
+    assert!(paper().is_err());
+}
+
+/// What a box of code says stays as it was typed.
+#[test]
+fn no_sign_in_a_box_of_code_is_read_as_one() {
+    let said = [
+        "{.right} value",
+        "{.center} ![Gone](pictures/gone.png)",
+        "{.center} # Title",
+        "# a comment",
+        "> a prompt",
+        "- an option",
+        "1. a step",
+        "{.center}",
+        "***",
+    ];
+    for fence in ["```", "~~~"] {
+        let text = format!(
+            "Before.\n\n{fence}\n{}\n{fence}\n\n{{.right}} After.\n",
+            said.join("\n")
+        );
+        let all: Vec<String> = (blocks(&text).iter())
+            .map(|b| match b {
+                Block::Para(words) => (*words).to_string(),
+                other => format!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(&all[2..2 + said.len()], said, "{fence}");
+        assert!(matches!(
+            blocks(&text).last(),
+            Some(Block::Set(Side::Right, "After."))
+        ));
+    }
+}
+
 /// A fence that never ends is a line like any other, so the picture under it
 /// is still one.
 #[test]
