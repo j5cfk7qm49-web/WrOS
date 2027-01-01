@@ -2182,6 +2182,143 @@ mod tests {
         build(text_blocks(text, true), None, "x".into())
     }
 
+    /// A Markdown file with this text, as it comes in.
+    fn md_file(tag: &str, text: &str) -> Draft {
+        let d = crate::atomic::drive::scratch(tag);
+        let file = d.join("lamp.md");
+        std::fs::write(&file, text).unwrap();
+        read(&file).unwrap()
+    }
+
+    #[test]
+    fn notes_at_the_end_of_each_chapter_go_with_their_own_scenes() {
+        let d = md_file(
+            "notes-again",
+            "# Chapter One\n\nThe tide[^1] went out.\n\n***\n\nWren[^2] woke.\n\n\
+             [^1]: A low one.\n[^2]: The bird.\n\n\
+             # Chapter Two\n\nBo[^1] slept.\n\n***\n\nIt rained.\n\n[^1]: The cat.\n",
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [
+                (
+                    "Chapter One",
+                    vec![
+                        "The tide[^1] went out.\n\n[^1]: A low one.",
+                        "Wren[^2] woke.\n\n[^2]: The bird."
+                    ]
+                ),
+                (
+                    "Chapter Two",
+                    vec!["Bo[^1] slept.\n\n[^1]: The cat.", "It rained."]
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_note_goes_whole_and_with_the_notes_it_mentions() {
+        let d = md_file(
+            "notes-whole",
+            "# One\n\nThe tide[^a] went out.\n\n# Two\n\nThe tide[^A] came in.\n\n***\n\n\
+             [^a]: A low one.[^b]\n\n    So said Bo.\n\n[^b]: In June.\n\n[^c]: Nobody asked.\n",
+        );
+        let note = "[^a]: A low one.[^b]\n\n    So said Bo.\n\n[^b]: In June.";
+        assert_eq!(
+            chapters_of(&d),
+            [
+                ("One", vec![&*format!("The tide[^a] went out.\n\n{note}")]),
+                (
+                    "Two",
+                    vec![
+                        &*format!("The tide[^A] came in.\n\n{note}"),
+                        "[^c]: Nobody asked."
+                    ]
+                ),
+            ]
+        );
+        // The last scene was there for the notes alone.
+        let d = md_file(
+            "notes-alone",
+            "# One\n\nThe tide[^a] went out.\n\n***\n\n[^a]: A low one.\n",
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [("One", vec!["The tide[^a] went out.\n\n[^a]: A low one."])]
+        );
+    }
+
+    #[test]
+    fn a_note_on_a_markdown_heading_stands_under_it() {
+        let d = md_file(
+            "notes-heading",
+            "# The Door[^1]\n\nIt was shut.\n\n# The Key [^9]\n\nIt was lost.\n\n[^1]: Of oak.\n",
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [
+                ("The Door", vec!["[^1]\n\nIt was shut.\n\n[^1]: Of oak."]),
+                ("The Key [^9]", vec!["It was lost."]),
+            ]
+        );
+    }
+
+    /// Lines broken at a fixed width are joined again, and a note is still a note.
+    #[test]
+    fn notes_line_under_line_in_a_wrapped_draft_stay_apart() {
+        let long = "The tide went out past the last of the stones and the lamp";
+        let d = md_file(
+            "notes-wrapped",
+            &format!(
+                "# One\n\n{long}[^1]\n{long}[^2]\nburned.\n\n# Two\n\n{long}\n{long}\n{long}\n{long}\n{long}\n{long}\nburned.\n\n\
+                 [^1]: A low one.\n[^2]: The old one,\n    of brass.\n"
+            ),
+        );
+        let first = chapters_of(&d)[0].1[0].to_string();
+        assert!(
+            first.ends_with("burned.\n\n[^1]: A low one.\n\n[^2]: The old one, of brass."),
+            "{first}"
+        );
+    }
+
+    #[test]
+    fn a_comment_or_source_that_looks_like_a_note_stays_where_it_is() {
+        for rest in [
+            "%% [^1]: Not yet. %%",
+            "```\n[^1]: Not a note.\n```",
+            "> [^1]: In a quotation.",
+            "[^1]: A note %% with half\n\n%% a comment.",
+        ] {
+            let text = format!("# One\n\nThe tide[^1] went out.\n\n# Two\n\n{rest}\n");
+            let d = md_file("notes-not", &text);
+            assert_eq!(
+                chapters_of(&d),
+                [("One", vec!["The tide[^1] went out."]), ("Two", vec![rest])]
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_draft_says_at_its_top_goes_to_the_notes() {
+        let top = "author: Ada Quill\nsynopsis: |\n  Wren keeps a lamp.\n\n  Ships come.\ntags:\n- sea\n- night";
+        let d = md_file(
+            "top",
+            &format!(
+                "---\ntitle: The Lamp\npov:\nstatus: draft\n{top}\n---\n\nBy Ada.\n\n# One\n\nIt burned.\n"
+            ),
+        );
+        assert_eq!(
+            (&*d.title, &*d.before),
+            ("The Lamp", &*format!("{top}\n\nBy Ada."))
+        );
+        // A scene of WrOS's own says nothing more there.
+        let d = md_file(
+            "top-own",
+            "---\ntitle: One\npov:\nstatus: draft\nsynopsis:\n---\n\nIt burned.\n",
+        );
+        assert_eq!(d.before, "");
+    }
+
     fn txt(text: &str) -> Draft {
         build(text_blocks(text, false), None, "x".into())
     }

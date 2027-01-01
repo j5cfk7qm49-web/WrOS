@@ -1015,6 +1015,22 @@ mod tests {
         assert!(read() - before < 1024 * 1024);
     }
 
+    /// A Mac and Windows have room for one of them.
+    #[test]
+    fn no_two_pictures_have_names_that_differ_only_by_capitals() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        fs::create_dir_all(&root).unwrap();
+        let put = |name: &str, width| {
+            let at = dir.path().join(name);
+            fs::write(&at, samples::png(width, 1)).unwrap();
+            bring(&root, &at).unwrap()
+        };
+        let first = put("harbour.png", 1);
+        assert_eq!(put("Harbour.png", 2), format!("{FOLDER}/Harbour-2.png"));
+        assert_eq!(put("harbour.png", 1), first);
+    }
+
     #[test]
     fn pictures_put_in_at_the_same_moment_each_get_a_name() {
         let dir = tempfile::tempdir().unwrap();
