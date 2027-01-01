@@ -440,3 +440,112 @@ fn a_scene_with_no_dated_copies_takes_over_nobody_elses() {
     let kept = history::versions(d.path(), &new);
     assert!(kept.is_empty(), "{kept:?}");
 }
+
+/// Many network drives can't check a name and take it in one step, and some
+/// have no locks and no second names either.
+fn network_drives() -> [atomic::drive::Cant; 2] {
+    let nfs = atomic::drive::Cant {
+        swap: true,
+        claim: true,
+        ..Default::default()
+    };
+    let plain = atomic::drive::Cant {
+        link: true,
+        lock: true,
+        ..nfs
+    };
+    [nfs, plain]
+}
+
+#[test]
+fn chapters_move_on_a_network_drive_with_all_thats_theirs() {
+    for cant in network_drives() {
+        let d = book(&[
+            ("manuscript/01-One/01-Tide.md", "The tide went out.\n"),
+            ("manuscript/02-Two/01-Wren.md", "Wren woke.\n"),
+        ]);
+        let _back = atomic::drive::that_cant(cant);
+        let root = d.path();
+        let ms = root.join("manuscript");
+        let tide = ms.join("01-One/01-Tide.md");
+        assert!(crate::history::snapshot(root, &tide, "The tide came in.\n", None).unwrap());
+        let moves = [
+            (ms.join("01-One"), ms.join("02-One")),
+            (ms.join("02-Two"), ms.join("01-Two")),
+        ];
+        project::apply_moves(root, &moves, false).unwrap();
+        let done = crate::rename::rename_with_dictionary(&ms.join("02-One"), "Harbour", &|_| false);
+        let chapter = done.unwrap().to;
+        let moved = [
+            ("manuscript/01-Two/01-Wren.md", "Wren woke.\n"),
+            ("manuscript/02-Harbour/01-Tide.md", "The tide went out.\n"),
+        ]
+        .map(|(at, words)| (at.to_string(), words.to_string()));
+        assert_eq!(outline(root), moved);
+        let went = project::trash(root, &chapter).unwrap();
+        assert!(went.join("01-Tide.md").exists() && !chapter.exists());
+        assert_eq!(project::restore(root, &went).unwrap(), chapter);
+        assert_eq!(outline(root), moved);
+        let versions = crate::history::versions(root, &chapter.join("01-Tide.md"));
+        assert_eq!(versions.len(), 1);
+        assert!(project::restore_stranded(root).is_empty());
+    }
+}
+
+/// The name it had rides along, so it finds its way back.
+#[test]
+fn a_chapter_whose_move_was_cut_off_on_a_network_drive_comes_back() {
+    for cant in network_drives() {
+        let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+        let _back = atomic::drive::that_cant(cant);
+        let ms = d.path().join("manuscript");
+        let waiting = ms.join(format!("{}0-{GONE}-01-One", project::MOVING));
+        fs::rename(ms.join("01-One"), waiting).unwrap();
+        open(d.path());
+        assert_eq!(
+            outline(d.path()),
+            [(
+                "manuscript/01-One/01-Tide.md".into(),
+                "The tide went out.\n".into()
+            )]
+        );
+    }
+}
+
+/// Another computer takes the name right after WrOS saw that it was free.
+#[test]
+fn a_chapter_never_takes_the_place_of_what_came_just_now() {
+    fn file(to: &Path) {
+        if to.ends_with("03-One") {
+            fs::write(to, "Theirs.\n").unwrap();
+        } else {
+            atomic::drive::when_claimed(file);
+        }
+    }
+    fn folder(to: &Path) {
+        if to.ends_with("03-One") {
+            fs::create_dir(to).unwrap();
+            fs::write(to.join("01-Gull.md"), "Theirs.\n").unwrap();
+        } else {
+            atomic::drive::when_claimed(folder);
+        }
+    }
+    for (other, at) in [(file as fn(&Path), ""), (folder, "01-Gull.md")] {
+        let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+        let ms = d.path().join("manuscript");
+        let _back = atomic::drive::that_cant(network_drives()[0]);
+        atomic::drive::when_claimed(other);
+        let to = ms.join("03-One");
+        let moves = [(ms.join("01-One"), to.clone())];
+        let error = project::apply_moves(d.path(), &moves, false).unwrap_err();
+        let error = format!("{error:#}");
+        assert!(error.contains("already something called 03-One"), "{error}");
+        let theirs = if at.is_empty() { to } else { to.join(at) };
+        assert_eq!(fs::read(theirs).unwrap(), b"Theirs.\n");
+        assert_eq!(
+            fs::read(ms.join("01-One/01-Tide.md")).unwrap(),
+            b"The tide went out.\n"
+        );
+        assert!(project::restore_stranded(d.path()).is_empty());
+    }
+}
