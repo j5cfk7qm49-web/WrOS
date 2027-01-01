@@ -364,3 +364,32 @@ fn a_scene_that_changed_elsewhere_isnt_called_undone() {
     assert_eq!(fs::read_to_string(&ferry).unwrap(), theirs);
     assert!(d.app.msg.contains("1 scene changed since"), "{}", d.app.msg);
 }
+
+/// Deleting the open scene closes it. The menu's Undo is what a writer looks
+/// for then, as Ctrl-Z would bring it back.
+#[test]
+fn the_menu_brings_back_the_open_scene_that_was_deleted() {
+    use crate::palette::Title;
+
+    let scenes = [("Lamp", "It burned."), ("Ferry", "The boat burned.")];
+    let mut d = small("menu-undo", &scenes);
+    let lamp = d.root.join("manuscript/01-Part-One/01-Rain/01-Lamp.md");
+    let dim = |d: &Desk, action: Action| {
+        let rows = d.app.bar_rows(Title::Edit);
+        rows.iter().find(|r| r.action == action).unwrap().dim
+    };
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    d.app.focus = Focus::Tree;
+    d.keys(&[KeyCode::Char('d'), KeyCode::Char('y')]);
+    assert!(!lamp.exists() && d.app.open.is_none());
+    assert_eq!(dim(&d, Action::Undo), None);
+    assert!(dim(&d, Action::Redo).is_some());
+    assert!(dim(&d, Action::Cut).is_some());
+    d.menu(&["Edit", "Undo"]);
+    assert!(lamp.is_file(), "{}", d.app.msg);
+    d.app.open = None;
+    assert_eq!(dim(&d, Action::Redo), None);
+    d.menu(&["Edit", "Redo"]);
+    assert!(!lamp.exists(), "{}", d.app.msg);
+}
