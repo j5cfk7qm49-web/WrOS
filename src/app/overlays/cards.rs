@@ -130,14 +130,19 @@ impl App {
 
     /// Write something on a card, and say so.
     fn write_on(&mut self, card: usize, key: &str, what: String, now: &str) {
-        let node = &self.project.nodes[card];
-        if node.read_only || node.never_read() {
+        if self.is_locked(card) {
             self.refuse_read_only(card);
             return;
         }
         if self.change_details(card, what.clone(), |n| details::set(n, key, now)) {
             self.msg = format!("saved: {what} · {}Z takes it back", self.mod_label());
         }
+    }
+
+    /// Is the scene of this card only shown?
+    fn is_locked(&self, card: usize) -> bool {
+        let node = &self.project.nodes[card];
+        node.read_only || node.never_read()
     }
 
     pub(super) fn on_cork_key(&mut self, key: Key) {
@@ -151,6 +156,7 @@ impl App {
         let at = (*sel).min(cards.len().saturating_sub(1));
         let card = cards.get(at).copied();
         let boards = self.boards();
+        let locked = card.is_some_and(|c| self.is_locked(c.idx));
 
         let Overlay::Cork {
             scope,
@@ -174,6 +180,14 @@ impl App {
                 return;
             }
             if line::edit(buf, &mut self.caret, key, 200, |_| true) {
+                return;
+            }
+            // What was typed stays there, to copy.
+            if key == Key::Enter
+                && let Some(card) = card
+                && locked
+            {
+                self.refuse_read_only(card.idx);
                 return;
             }
             let kept = (key == Key::Enter).then(|| (*field, std::mem::take(buf)));
@@ -241,6 +255,9 @@ impl App {
                 let next = cork::next_status(card.status.as_deref());
                 let what = format!("the status of {}", card.title);
                 self.write_on(card.idx, "status", what, next);
+            }
+            (Key::Char('e' | 'v'), Some(card)) if locked => {
+                self.refuse_read_only(card.idx);
             }
             (Key::Char('e'), Some(card)) => {
                 let now = card.synopsis.clone().unwrap_or_default();

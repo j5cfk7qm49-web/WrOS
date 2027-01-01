@@ -23,8 +23,8 @@ struct Way {
 const WAYS: [Way; 5] = [
     Way {
         name: "Start writing",
-        about: "A project is ready behind this page, open at its first \
-                scene. It saves itself as you go.",
+        about: "Your project is ready behind this page. It saves itself \
+                as you go.",
         go: |app| app.focus = app.editor_focus(),
     },
     Way {

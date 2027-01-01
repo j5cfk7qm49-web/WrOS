@@ -554,7 +554,7 @@ pub(super) fn draw_goals(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let number = |buf, row: usize| kit::Value::Typed {
         buf,
         ghost: "",
-        most: 9,
+        most: kit::NUMBER,
         after: "words",
         picked: row == *sel && *fresh,
     };

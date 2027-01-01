@@ -435,6 +435,9 @@ pub(super) fn tick(on: bool, t: &Theme) -> Span<'static> {
     }
 }
 
+/// A field for seven digits: their commas, the caret, and its edges.
+pub(super) const NUMBER: u16 = 12;
+
 /// What one row of a form holds.
 pub(super) enum Value<'a> {
     /// Words or a number, typed on the row itself. `most` is as wide as the
@@ -468,7 +471,7 @@ impl<'a> Value<'a> {
         Value::Typed {
             buf,
             ghost: "",
-            most: 9,
+            most: NUMBER,
             after,
             picked: false,
         }

@@ -122,7 +122,9 @@ impl App {
                 Key::Backspace => {
                     typed.pop();
                 }
-                Key::Char(c) if typed.chars().count() < 200 => typed.push(c),
+                Key::Char(c) if typed.chars().count() < name.chars().count().max(200) => {
+                    typed.push(c);
+                }
                 Key::Enter if typed.trim() != name.trim() => {
                     self.msg = format!("type {name} exactly to forget its history");
                 }

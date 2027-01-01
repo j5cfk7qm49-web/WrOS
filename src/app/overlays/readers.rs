@@ -692,6 +692,7 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         return draw_made(f, app, area, lines, *sel, t);
     }
     let sel = *sel;
+    let wide = wide(area);
     let at = Places::after(parts.len());
     let (dim, warn) = (Style::default().fg(t.dim), Style::default().fg(t.warn));
     let (typst, meta) = (pdf::has_typst(), &app.project.meta);
@@ -704,7 +705,10 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         spans.extend(ticked.map(|yes| kit::tick(yes, t)));
         let room = NOTE - 2 - 4 * spans.len().saturating_sub(1);
         spans.push(Span::styled(pad(name, room), kit::name_style(on, t)));
-        spans.push(Span::styled(truncate(&note, WIDE - NOTE), look));
+        spans.push(Span::styled(
+            truncate(&note, wide.saturating_sub(NOTE)),
+            look,
+        ));
         (Some(i), Line::from(spans).style(kit::picked(on, t)))
     };
     let air = || (None, Line::default());
@@ -747,7 +751,10 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         let line = Line::from(vec![
             kit::mark(on, t),
             kit::tick(*included, t),
-            Span::styled(truncate(title, WIDE - 6), kit::name_style(on, t)),
+            Span::styled(
+                truncate(title, wide.saturating_sub(6)),
+                kit::name_style(on, t),
+            ),
         ]);
         rows.push((Some(i), line.style(kit::picked(on, t))));
     }
@@ -797,7 +804,10 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         said.extend([Line::default(), Line::styled(is, warn)]);
         let shown = if found.len() > 3 { 2 } else { found.len() };
         for l in &found[..shown] {
-            said.push(Line::styled(format!("  {}", truncate(l, WIDE - 2)), dim));
+            said.push(Line::styled(
+                format!("  {}", truncate(l, wide.saturating_sub(2))),
+                dim,
+            ));
         }
         if shown < found.len() {
             let more = found.len() - shown;
@@ -844,14 +854,20 @@ pub(super) fn draw_export(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
 /// How wide the rows of the box are.
 const WIDE: usize = 72;
 
+/// The same, where the window is narrower.
+fn wide(area: Rect) -> usize {
+    WIDE.min(area.width.saturating_sub(kit::EDGES) as usize)
+}
+
 /// What came of it: the files that were made, and what was left out.
 fn draw_made(f: &mut Frame, app: &App, area: Rect, lines: &[String], scroll: usize, t: &Theme) {
     let files = lines.iter().filter(|l| l.starts_with(['✓', '…'])).count();
+    let wide = wide(area);
     let mut rows: Vec<(bool, Line)> = Vec::new();
     for line in lines {
         // A file: its tick, its name, and its size at the right.
         if let Some((name, size)) = line.strip_prefix("✓ ").and_then(|l| l.rsplit_once("  ")) {
-            let room = WIDE - 2 - width(size) - 2;
+            let room = wide.saturating_sub(2 + width(size) + 2);
             rows.push((
                 true,
                 Line::from(vec![
@@ -872,7 +888,10 @@ fn draw_made(f: &mut Frame, app: &App, area: Rect, lines: &[String], scroll: usi
             l if l.starts_with("couldn't") => t.warn,
             _ => t.dim,
         });
-        for (n, part) in wrap_words(line, WIDE - 2).into_iter().enumerate() {
+        for (n, part) in wrap_words(line, wide.saturating_sub(2))
+            .into_iter()
+            .enumerate()
+        {
             let part = if n == 0 { part } else { format!("  {part}") };
             rows.push((false, Line::styled(part, look)));
         }

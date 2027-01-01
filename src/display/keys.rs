@@ -17,6 +17,8 @@ pub(super) struct Keys {
     file: PathBuf,
     /// When the layout that sway was told was set.
     told: Option<SystemTime>,
+    /// It said no, and is told once more.
+    again: bool,
     asked: Option<Receiver<io::Result<()>>>,
     failed: u8,
 }
@@ -26,6 +28,7 @@ impl Default for Keys {
         Self {
             file: FILE.into(),
             told: None,
+            again: false,
             asked: None,
             failed: 0,
         }
@@ -44,16 +47,16 @@ impl Keys {
             if let Err(e) = done {
                 crate::console_lock::log_desk_event(&format!("keyboard layout: {e}"));
                 self.failed += 1;
-                if self.failed < TRIES {
-                    self.told = None;
-                }
+                self.again = self.failed < TRIES;
             }
         }
-        let Some((set, variant)) = self.layout().filter(|(set, _)| self.told != Some(*set)) else {
+        let Some((set, variant)) = self.layout() else {
             return;
         };
-        if self.told.is_some() {
+        if self.told != Some(set) {
             self.failed = 0;
+        } else if !self.again {
+            return;
         }
         let (send, asked) = mpsc::sync_channel(1);
         let socket = socket.to_path_buf();
@@ -64,6 +67,7 @@ impl Keys {
             });
         if started.is_ok() {
             (self.told, self.asked) = (Some(set), Some(asked));
+            self.again = false;
         }
     }
 

@@ -241,7 +241,13 @@ impl App {
             Key::Backspace if !demo => {
                 typed.pop();
             }
-            Key::Char(c) if !demo && typed.chars().count() < 120 => typed.push(c),
+            Key::Char(c)
+                if !demo
+                    && typed.chars().count()
+                        < books::title_of_folder(root).chars().count().max(120) =>
+            {
+                typed.push(c);
+            }
             _ => {}
         }
     }
