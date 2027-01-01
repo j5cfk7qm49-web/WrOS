@@ -667,7 +667,13 @@ impl Edit {
     fn joined(a: Para, b: Para) -> (Para, usize) {
         let k = a.letters.len();
         if b.letters.is_empty() {
-            if a == Para::default() {
+            // Nor does a line break make more of an empty line.
+            let empty = Para {
+                goes_on: false,
+                ..a.clone()
+            };
+            let plain = b.block == Block::Text && b.side == Side::Left;
+            if a == Para::default() || empty == Para::default() && !plain {
                 return (b, 0);
             }
             let goes_on = false;
