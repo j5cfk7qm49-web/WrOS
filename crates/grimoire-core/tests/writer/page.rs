@@ -760,6 +760,20 @@ impl<H: Hands> Page<'_, H> {
 
     /// Paste what was cut or copied last.
     pub fn put(&mut self, at: &str, want: &mut Edit) -> Done {
+        // In a comment nothing is read, and a footnote's sign is words there.
+        let (y, k) = want.caret;
+        let here = &want.text[y].letters;
+        let beside = [k.checked_sub(1).and_then(|k| here.get(k)), here.get(k)];
+        let noted = beside.into_iter().flatten().any(|l| l.kind == Kind::Note);
+        if noted
+            && self
+                .clip
+                .iter()
+                .flat_map(|p| &p.letters)
+                .any(|l| l.kind.whole())
+        {
+            return Ok(());
+        }
         // A formatted paragraph beside existing words needs its literal sign
         // in the model's clipboard representation.
         let first = &self.clip[0];
