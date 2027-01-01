@@ -233,7 +233,7 @@ A project is a folder, so any sync service carries it: Dropbox, Google Drive, pC
 
 **Nothing is ever written over.** Before every save WrOS checks the file on disk. If it changed somewhere else, the other version stays the scene, and your words from here are kept beside it as a *parked copy*.
 
-Sync services make their own copies when two devices clash: Dropbox's "conflicted copy", pCloud's "(conflicted)", Box's "(1)", and so on. WrOS recognises all of them. They appear right under their scene, marked with where they came from ("Dropbox copy"), and they're never counted or exported twice. They move with their scene. If you rename a scene and another file already has the name its copy would get, the copy keeps its old name, and the bottom row names it.
+Sync services make their own copies when two devices clash: Dropbox's "conflicted copy", pCloud's "(conflicted)", Box's "(1)", and so on. WrOS recognises all of them. They appear right under their scene, marked with where they came from ("Dropbox copy"), and they're never counted or exported twice. They move with their scene. A copy of *Project Format* stands right under it in the same way. If you rename a scene and another file already has the name its copy would get, the copy keeps its old name, and the bottom row names it.
 
 A name alone isn't enough: *Letter 2* beside *Letter* may be the second letter. There WrOS compares the words, and a scene with words of its own stays a scene.
 
@@ -249,7 +249,7 @@ If a missing scene comes back while you compare a copy, WrOS keeps both. Compare
 
 - `1` **take the copy**: the scene's own words go into its history first;
 - `2` **keep the scene**: the copy goes to the Trash;
-- `3` **keep both**: the copy becomes a scene of its own, right after the original.
+- `3` **keep both**: the copy becomes a scene of its own, right after the original. A project has only one *Project Format*, so there you keep one of the two.
 
 With a shared version to compare, a copy from Google Drive also offers `4` **merge paragraph by paragraph**. A paragraph or spacing change made on only one side is kept as it is, including stanza breaks and blank lines inside fenced blocks. Where both sides changed the same paragraph, you see both versions with the words that differ marked. When both sides changed the same blank-line separator, the Merge box shows whitespace labels (such as line breaks, spaces or tabs) instead of marked words, and the same `1`, `2` and `3` keys apply. Press `1` for yours, `2` for Drive's or `3` for both. `Tab` picks which version the arrow keys scroll; the mouse wheel scrolls the one under the pointer.
 If your last choice couldn't be saved, try it again once you can save. Your earlier choices are still there. If the scene or the copy changed while you chose, the box closes and you compare them again.

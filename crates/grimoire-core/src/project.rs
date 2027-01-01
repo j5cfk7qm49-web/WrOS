@@ -879,8 +879,10 @@ impl Project {
                 continue;
             }
             if area == Area::Format {
-                if path.is_file() {
-                    let idx = p.load_file(&path, 0, area, None);
+                let page = path.is_file().then(|| (path.clone(), None));
+                let copies = format_copies(&path).into_iter();
+                for (path, copy) in page.into_iter().chain(copies.map(|(p, of)| (p, Some(of)))) {
+                    let idx = p.load_file(&path, 0, area, copy);
                     p.roots.push(idx);
                 }
                 continue;
@@ -1692,6 +1694,7 @@ impl Project {
             }
             let path = area.path(&self.root);
             if area == Area::Format {
+                on_disk.extend(format_copies(&path).into_iter().map(|(copy, _)| copy));
                 if path.is_file() {
                     on_disk.insert(path);
                 }
@@ -1727,6 +1730,28 @@ impl Project {
     pub fn dirty_count(&self) -> usize {
         self.nodes.iter().filter(|n| n.dirty).count()
     }
+}
+
+/// The conflict copies of the format page, which has no folder of its own.
+fn format_copies(page: &Path) -> Vec<(PathBuf, sync::CopyOf)> {
+    let (Some(dir), Some(name)) = (page.parent(), page.file_stem()) else {
+        return Vec::new();
+    };
+    let name = name.to_string_lossy();
+    let stems = sync::md_stems(dir);
+    let hint = sync::provider_of(page);
+    let mut all: Vec<_> = (stems.iter())
+        .filter(|stem| stem.starts_with(&*name))
+        .filter_map(|stem| {
+            let of = sync::copy_of(dir, stem, &stems, hint)?;
+            Some((dir.join(format!("{stem}.md")), of))
+        })
+        .filter(|(path, of)| {
+            of.original == name && fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    all
 }
 
 fn dir_scan_readable(path: &Path) -> bool {
@@ -4120,6 +4145,10 @@ pub fn settle_compared(
         .context("it's a scene of its own now, not a version of another one")?;
     let dir = copy.parent().context("it has no folder")?;
     let original = dir.join(format!("{}.md", of.original));
+    anyhow::ensure!(
+        how != Settle::KeepBoth || original != Area::Format.path(root),
+        "a project has one format page. Keep one of the two, and the other goes to the Trash or its history"
+    );
     let check_both = || {
         check_compared(&original, seen)?;
         check_compared(copy, copy_seen)
