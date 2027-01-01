@@ -7968,4 +7968,27 @@ mod r2_tests {
         fs::write(&scene, "A different page.").unwrap();
         assert!(!p.is_still_there());
     }
+
+    /// A writer made a folder `Research` in Notes. The next time the project
+    /// opens, that folder is a section of its own.
+    #[test]
+    fn notes_that_become_a_section_keep_their_earlier_versions() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        fs::create_dir_all(root.join("manuscript")).unwrap();
+        let note = root.join("notes/01-Research/01-Ships.md");
+        fs::create_dir_all(note.parent().unwrap()).unwrap();
+        fs::write(&note, "The Gull had two masts.\n").unwrap();
+        crate::history::snapshot(root, &note, "The Gull had three masts.\n", None).unwrap();
+
+        upgrade(root).unwrap();
+
+        let now = root.join("research/01-Ships.md");
+        assert!(now.is_file());
+        assert_eq!(
+            crate::history::versions(root, &now).len(),
+            1,
+            "the note moved, and its History is empty"
+        );
+    }
 }
