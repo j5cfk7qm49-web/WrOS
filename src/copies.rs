@@ -1314,6 +1314,105 @@ mod tests {
         assert!(line.starts_with("Not complete: The Lamp"), "{line}");
     }
 
+    /// Something new in an older copy of the folder, like its title, doesn't
+    /// bring the words that are still waiting.
+    #[test]
+    fn a_change_in_an_older_copy_doesnt_bring_the_words_that_wait() {
+        const SCENE: &str = "manuscript/01-The-Harbour/01-Lamp.md";
+        let mut wrong = Vec::new();
+        for waits in ["a scene", "an older copy", "a picture", "a shut file"] {
+            let mut red = Laptop::new();
+            let lamp = red.project("The Lamp");
+            red.run();
+            let spare = red.dir.path().join("The Lamp");
+            let done = std::process::Command::new("cp")
+                .arg("-a")
+                .args([&lamp, &spare])
+                .status();
+            assert!(done.unwrap().success());
+            match waits {
+                "a scene" | "an older copy" => {
+                    fs::write(lamp.join(SCENE), "It went out.\n").unwrap();
+                    red.says("offline");
+                    red.run();
+                    fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+                }
+                "a picture" => {
+                    // The copy has no time left for it.
+                    fs::write(lamp.join("images/lamp.png"), "Another lamp").unwrap();
+                    red.begin(vec![Ask::OnDisk(lamp.clone())], None);
+                    red.wait();
+                    assert!(red.thing(&lamp).waiting > 0);
+                }
+                _ => {
+                    let shut = lamp.join("images/shut.png");
+                    fs::write(&shut, "nobody can read it").unwrap();
+                    fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+                    red.run();
+                    assert_eq!(red.thing(&lamp).left, 1);
+                }
+            }
+            let line = red.copier.line();
+            assert!(!line.starts_with("Complete"), "{waits}: {line}");
+            fs::rename(&lamp, red.dir.path().join("away")).unwrap();
+            fs::write(spare.join("novel.toml"), "title = \"A Spare Lamp\"\n").unwrap();
+            let here = red.documents().join("A Spare Lamp");
+            if waits == "an older copy" {
+                // Like one that is brought back: every file has a new date.
+                let done = std::process::Command::new("cp")
+                    .arg("-r")
+                    .args([&spare, &here])
+                    .status();
+                assert!(done.unwrap().success());
+            } else {
+                fs::rename(&spare, &here).unwrap();
+            }
+            red.run();
+            assert!(red.titles().contains(&"A Spare Lamp".into()), "{waits}");
+            let line = red.copier.line();
+            if line.starts_with("Complete") {
+                wrong.push(format!("{waits}: {line}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// The writer went on before WrOS looked: another number for the scene,
+    /// and, if it's the same folder, new words in it too.
+    #[test]
+    fn a_project_that_moved_and_was_changed_there_isnt_behind() {
+        for same_drive in [true, false] {
+            let mut red = Laptop::new();
+            let lamp = red.project("The Lamp");
+            red.run();
+            let scene = "manuscript/01-The-Harbour/01-Lamp.md";
+            fs::write(lamp.join(scene), "It went out.\n").unwrap();
+            red.says("offline");
+            red.run();
+            assert!(red.copier.line().starts_with("Not complete: The Lamp"));
+            fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+            let there = red.documents().join("The Old Lamp");
+            if same_drive {
+                fs::rename(&lamp, &there).unwrap();
+            } else {
+                let done = std::process::Command::new("cp")
+                    .arg("-a")
+                    .args([&lamp, &there])
+                    .status();
+                assert!(done.unwrap().success());
+                fs::remove_dir_all(&lamp).unwrap();
+            }
+            let later = there.join("manuscript/01-The-Harbour/03-Lamp.md");
+            fs::rename(there.join(scene), &later).unwrap();
+            if same_drive {
+                fs::write(later, "It went out again.\n").unwrap();
+            }
+            red.run();
+            let line = red.copier.line();
+            assert!(line.starts_with("Complete"), "{same_drive}: {line}");
+        }
+    }
+
     /// Nobody can wait for a stick that never comes back.
     #[test]
     fn a_project_that_stays_away_isnt_waited_for_forever() {

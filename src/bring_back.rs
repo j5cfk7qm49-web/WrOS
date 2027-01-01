@@ -1409,6 +1409,26 @@ mod tests {
         assert_eq!(red.names(), ["The Lamp", "The Lamp 2"]);
     }
 
+    /// The disk can have another number at every start.
+    #[test]
+    fn what_a_power_cut_left_goes_when_the_disk_has_another_number() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let old = hidden(dir.path()).unwrap().keep();
+        fs::write(old.join("got"), "A download").unwrap();
+        let mark = restore_mark(&old).unwrap();
+        assert!(mark.is_dir());
+        let name = mark.file_name().unwrap().to_str().unwrap();
+        let disk = old.metadata().unwrap().dev();
+        let before = name.replace(&format!("-{disk}-"), &format!("-{}-", disk + 1));
+        fs::rename(&mark, old.join(before)).unwrap();
+        let other = dir.path().join(format!("{HIDDEN}other"));
+        fs::create_dir_all(other.join(name)).unwrap();
+        let _new = hidden(dir.path()).unwrap();
+        assert!(!old.exists());
+        assert!(other.exists(), "the mark is another folder's");
+    }
+
     #[test]
     fn a_full_disk_is_noticed_first() {
         let dir = tempfile::tempdir().unwrap();
