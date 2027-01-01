@@ -1155,11 +1155,26 @@ impl Player<'_> {
         self.desk.key(KeyCode::Char('u'));
         let mut after = before.clone();
         let back = pulled_out(&mut after.trash, i);
-        let gone: Vec<Row> = homes
-            .into_iter()
-            .map(|h| h.0)
-            .take_while(|r| before.book.iter().all(|b| b.id != r.id))
-            .collect();
+        // A chapter that moved since is in another part, and that one can be in
+        // the Trash with it.
+        let mut gone: Vec<Row> = Vec::new();
+        let mut homes = homes.into_iter().map(|h| h.0).collect::<Vec<_>>();
+        while !homes.is_empty() {
+            let home = homes.remove(0);
+            if before.book.iter().any(|b| b.id == home.id) {
+                break;
+            }
+            if let Some(mut at) = before.trash.iter().position(|t| t.id == home.id) {
+                homes.clear();
+                while let Some(up) = holder(&before.trash, at) {
+                    homes.push(before.trash[up].clone());
+                    at = up;
+                }
+                let more = self.book.homes.get(&before.trash[at].id);
+                homes.extend(more.into_iter().flatten().map(|h| h.0.clone()));
+            }
+            gone.push(home);
+        }
         if gone.is_empty() || inside {
             let after = self.landed(after, back)?;
             return self.tree_step(before, after);
