@@ -2295,6 +2295,24 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn solo_checks_that_the_keyboard_came_back() {
+        for ignored in [true, false] {
+            let mut tree = FakeTree::with_count(640, 800, 1);
+            tree.all_leaves_mut()[0].focused = false;
+            tree.ignore_focus = ignored;
+            let (result, _, tree) = run_arrange(
+                tree,
+                Arrange::Solo {
+                    fullscreen: false,
+                    screen: None,
+                },
+            );
+            assert_eq!(result.is_err(), ignored);
+            assert_eq!(tree.focused_id(), (!ignored).then_some(101));
+        }
+    }
+
+    #[test]
     fn desk_round4_solo_confirms_the_connected_outputs() {
         let (result, _, _) = run_arrange(
             FakeTree::with_count(640, 800, 1),
