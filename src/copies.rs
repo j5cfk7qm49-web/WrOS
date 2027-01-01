@@ -72,6 +72,12 @@ pub(crate) struct Thing {
     pub behind: Option<DateTime<Utc>>,
     /// When WrOS first saw it in this folder.
     first: Option<DateTime<Utc>>,
+    /// Everything there was then is on Drive.
+    whole: Option<DateTime<Utc>>,
+    /// The files that changed since then, when something has to wait. None:
+    /// it isn't known.
+    late: Option<Vec<Had>>,
+    folder: Option<Folder>,
     pub why: Option<String>,
     /// It can't be copied before it's in the new format.
     pub old: bool,
@@ -89,39 +95,114 @@ impl Thing {
         (self.waiting, self.left) = (0, 0);
         self.which.clear();
         self.stamp.clear();
+        (self.whole, self.late, self.folder) = (None, None, None);
+    }
+
+    /// Did the project in this folder move to `at`? Then it's the same folder,
+    /// or what waits is there. An older copy has the same ID, and can have
+    /// something new in it or new dates, but not those files.
+    fn moved_to(&self, at: &Path) -> bool {
+        if self.folder.is_some() && self.folder == Folder::of(at) {
+            return true;
+        }
+        let (Some(late), Ok(there)) = (&self.late, files_in(at)) else {
+            return false;
+        };
+        late.iter().all(|had| {
+            there.iter().any(|(now, _)| {
+                let apart = now.changed - had.changed;
+                // A stick can keep the time in steps of two seconds.
+                now.size == had.size && apart.num_milliseconds().abs() <= 2000
+            })
+        })
     }
 }
 
-/// Did anything in this project change after that? A folder changes when
-/// something in it is deleted. WrOS's own files don't count: they change when
-/// it's only opened.
-fn changed_since(root: &Path, made: Option<DateTime<Utc>>) -> bool {
-    let Some(made) = made else {
-        return true;
-    };
-    // A disk's clock can be a tick behind.
-    let made = made - chrono::Duration::milliseconds(20);
+/// How a file was.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Had {
+    size: u64,
+    changed: DateTime<Utc>,
+}
+
+/// A folder keeps these if it's renamed. Its disk can have another number at
+/// every start, so that isn't here.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Folder {
+    number: u64,
+    born: Option<DateTime<Utc>>,
+}
+
+impl Folder {
+    fn of(root: &Path) -> Option<Self> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let m = fs::metadata(root).ok()?;
+            let born = m.created().ok().map(DateTime::from);
+            Some(Folder {
+                number: m.ino(),
+                born,
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = root;
+            None
+        }
+    }
+}
+
+/// A project's files, each with the last time that anything about it changed:
+/// one that came from elsewhere keeps its old date. WrOS's own files don't
+/// count. They change when it's only opened.
+fn files_in(root: &Path) -> std::io::Result<Vec<(Had, DateTime<Utc>)>> {
+    let mut found = Vec::new();
     let mut left = vec![root.to_path_buf()];
     while let Some(dir) = left.pop() {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            let Ok(m) = entry.path().symlink_metadata() else {
-                continue;
-            };
-            let own = [".grimoire", "typst", "exports"];
-            if own.iter().any(|own| entry.path() == root.join(own)) {
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let own = ["typst", "exports"]
+                .iter()
+                .any(|own| path == root.join(own));
+            if own || entry.file_name().to_string_lossy().starts_with('.') {
                 continue;
             }
+            let m = path.symlink_metadata()?;
             if m.is_dir() {
-                left.push(entry.path());
-            }
-            if m.modified()
-                .is_ok_and(|at| DateTime::<Utc>::from(at) >= made)
-            {
-                return true;
+                left.push(path);
+            } else {
+                let changed = DateTime::<Utc>::from(m.modified()?);
+                let size = m.len();
+                let had = Had { size, changed };
+                let any = touched(&m).map_or(changed, |at| at.max(changed));
+                found.push((had, any));
             }
         }
     }
-    false
+    Ok(found)
+}
+
+#[cfg(unix)]
+fn touched(m: &fs::Metadata) -> Option<DateTime<Utc>> {
+    use std::os::unix::fs::MetadataExt as _;
+    DateTime::from_timestamp(m.ctime(), u32::try_from(m.ctime_nsec()).ok()?)
+}
+
+#[cfg(not(unix))]
+fn touched(_: &fs::Metadata) -> Option<DateTime<Utc>> {
+    None
+}
+
+/// The files that changed after that, or all of them. None if that can't be
+/// read, like when its stick was just taken out.
+fn changed_since(root: &Path, whole: Option<DateTime<Utc>>) -> Option<Vec<Had>> {
+    // A disk's clock can be a tick behind.
+    let whole = whole.map(|at| at - chrono::Duration::milliseconds(20));
+    let all = files_in(root).ok()?.into_iter();
+    let all = all.filter(|(_, at)| whole.is_none_or(|whole| *at >= whole));
+    Some(all.map(|(had, _)| had).collect())
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -644,15 +725,14 @@ impl Run {
                 let Some(since) = thing.behind.or(thing.made).or(thing.first) else {
                     continue;
                 };
-                // A project that moved is copied from the place it has now. An
-                // older copy of its folder doesn't have the last words.
+                // A project that moved is copied from the place it has now.
                 let has_moved = !thing.id.is_empty()
                     && all.iter().any(|(at, t)| {
                         t.behind.is_none()
                             && t.first.is_some_and(|first| first >= since)
                             && project_id(&t.id) == project_id(&thing.id)
                             && at.exists()
-                            && (thing.behind.is_none() || changed_since(at, thing.made))
+                            && thing.moved_to(at)
                     });
                 if thing.behind.is_some() {
                     thing.waiting = 0;
@@ -699,6 +779,8 @@ impl Run {
         thing.old = false;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
         let last = kept.stamp(root);
+        let is_project = !matches!(ask, Some(Ask::Brain(..)));
+        let began = Utc::now();
         let done = self.ready(root, ask, &last, dir.path());
         let done = match done {
             Ok(None) if !last.is_empty() && thing.behind.is_some() => {
@@ -727,6 +809,15 @@ impl Run {
                 if let Offline | Full | SignedOut | Limited = trouble {
                     down.get_or_insert(trouble);
                 }
+            }
+        }
+        if is_project {
+            thing.folder = Folder::of(root).or(thing.folder);
+            if thing.lacks_something() {
+                // What waited before its stick went still waits.
+                thing.late = changed_since(root, thing.whole).or(thing.late);
+            } else {
+                (thing.whole, thing.late) = (Some(began), None);
             }
         }
         if before.as_ref() != Some(&thing) {
@@ -1375,6 +1466,24 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// The stick goes while WrOS looks at the project on it.
+    #[test]
+    fn a_folder_that_cant_be_read_doesnt_say_that_nothing_waits() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        assert_eq!(changed_since(&lamp, None).unwrap().len(), 3);
+        let now = Some(Utc::now() + chrono::Duration::minutes(1));
+        assert_eq!(changed_since(&lamp, now), Some(Vec::new()));
+        assert_eq!(changed_since(&red.documents().join("None"), now), None);
+        let mut thing = Thing::default();
+        assert!(!thing.moved_to(&lamp), "nobody knows what waits");
+        thing.late = changed_since(&lamp, None);
+        assert!(thing.moved_to(&lamp));
+        red.run();
+        assert!(red.thing(&lamp).late.is_none());
+        assert!(red.thing(&lamp).whole.is_some());
     }
 
     /// The writer went on before WrOS looked: another number for the scene,
