@@ -2014,6 +2014,8 @@ mod tests {
             "%%ab%% *cd* %%ef\ngh%% ij **kl** %%mn\nop%%",
             "ab %% cd ef\n\ngh ij",
             "ab %% cd\nef *gh*\nij",
+            "ab %% cd\n```\nef *gh*\n```\nij %% kl",
+            "ab\n```\nef\n```\nij %% kl\nmn %% op",
         ];
         let book = |text: &str| -> String {
             let text = crate::notes::strip_notes(text);
