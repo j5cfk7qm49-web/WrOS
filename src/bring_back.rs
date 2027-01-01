@@ -541,14 +541,15 @@ fn hidden(parent: &Path) -> Result<TempDir, String> {
     Ok(dir)
 }
 
+/// The folder's own number is in the name, so a folder that was copied isn't
+/// taken for this one. The disk's isn't: that can change at every start.
 #[cfg(unix)]
 fn restore_mark(path: &Path) -> Option<PathBuf> {
     let info = path.symlink_metadata().ok()?;
     if !info.is_dir() {
         return None;
     }
-    let (device, inode) = identity(info);
-    Some(path.join(format!(".wros-restore-{device}-{inode}")))
+    Some(path.join(format!(".wros-restore-{}", identity(info).1)))
 }
 
 /// Is there room for this much?
