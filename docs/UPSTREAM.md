@@ -9,8 +9,8 @@ has to deal with what's new since the last one.
 | | |
 |---|---|
 | Forked at | v0.7.5 (f3ca1e8) |
-| Merged | v0.8.3 (rc32, merge c180121), then upstream/main at cf6415c, which is v0.9.1 plus two commits (rc32, merge 929ca56) |
-| Workspace version | `0.9.1` in `Cargo.toml`. It records the Grimoire base; WrOS's own version is `os/VERSION`. |
+| Merged | v0.8.3 (rc32, merge c180121), then upstream/main at cf6415c, which is v0.9.1 plus two commits (rc32, merge 929ca56), then v0.10.1 at 9097d29 (rc37, merge 4d5b755) |
+| Workspace version | `0.10.1` in `Cargo.toml`. It records the Grimoire base; WrOS's own version is `os/VERSION`. |
 
 ## Taking the next upstream release
 
@@ -31,16 +31,17 @@ git merge --no-commit --no-ff upstream/main
 
 ## Dependencies
 
-- **Crates Grimoire locks stay at Grimoire's versions.** Run `python tools/upstream-crates.py
-  --check` to verify every upstream version after a lockfile change.
-- **Everything Grimoire doesn't cover moves to its newest compatible release each WrOS release.**
-  Update WrOS-only crates within their major version and Cargo's semver compatibility rules.
+- **Everything moves to its newest compatible release each WrOS release**, crates Grimoire uses
+  too. Until rc37 those stayed at Grimoire's versions, to make its merges easier.
   Move nixpkgs to the head of its release branch and Rust to the newest stable release.
 - **Major bumps are a separate, deliberate step.** So is moving an exact pin (`=x.y.z`): the
   Brain's stores (`fsrs`, `loro`, `automerge`, `rusqlite` in `crates/grimoire-brain`) are pinned
   so their formats only change on purpose. A pinned crate's own family stays with it, so the
-  `loro-*` crates are left at `loro`'s version. `tools/upstream-crates.py` without `--check`
-  lists the crates to update; leave those families out of the `cargo update` call.
+  `loro-*` crates are left at `loro`'s version. Leave those families out of the `cargo update`
+  call. A pinned store moves in a commit of its own, with a test that data written by the
+  old version still opens.
+- **No new network stack.** Upstream 0.10 downloads music with `reqwest` and `tokio`. WrOS keeps
+  its own `src/library.rs` on `ureq`, and downloads on a thread.
 - **Shared manifests stay in upstream's form.** That means the root package's dependency lists,
   `crates/grimoire-core/Cargo.toml` and `crates/grimoire-app/Cargo.toml`: plain version strings,
   not `workspace = true`, so upstream's version bumps merge without conflict. WrOS's own crates
@@ -79,12 +80,21 @@ A file is **shared** if it exists in the latest upstream tag WrOS has merged
 | First start makes *My First Book*, or opens the newest book found (0.9.1) | Declined. WrOS's first start is its own (live session, tutorial, `~/Documents/Grimoire`). `grimoire new` with no folder makes *New Project*. | WrOS's start-up and tutorial flow. |
 | *Where this book is kept*: folder, files, synced, last copy | *Where this project is kept*: the same, plus WrOS's Drive link and last backup. The last copy shows when there's no backup. | WrOS knows more about where the words are safe. |
 | `grimoire copy --to <folder>` | No `--to`: copies always go in `~/Documents/Copies`. | One place to find them. |
-| The menu (upstream's Esc menu) | WrOS's menu and bars (`src/app/overlays/bar.rs`). *This project* holds Where kept, Save a copy and Goals. *Open a copy…* is on the projects list. Right-click in the outline opens WrOS's Project menu. | WrOS's interface since rc30. |
-| Taught words in upstream's settings list | *Settings › Writing › Editor › Taught words* | WrOS's five-group Settings. |
+| The menu (upstream's Esc menu) | WrOS's menu and bars (`src/app/overlays/bar/mod.rs`). *This project* holds Where kept, Save a copy and Goals. *Open a copy…* is on the projects list. Right-click in the outline opens WrOS's Project menu. | WrOS's interface since rc30. |
+| Taught words in upstream's settings list | *Settings › Writing › Editor › Taught words* | WrOS's Settings, in six groups. |
 | Bring in a draft with upstream's path box | WrOS's import picker (Drive, USB, folders) | WrOS's import (rc22). |
 | Writing sessions can push to a git remote, with remote backup status | Local sessions and the project timeline only; no automatic push. | WrOS is offline-first; backups and Drive sync are WrOS's own. |
 | Music: upstream's music toggle, shared temporary downloads, desktop Spotify help | WrOS's music sources: local files, YouTube Music, Jellyfin/Plex. Downloads stay private. Spotify was removed in rc21. | WrOS's music (rc20–rc21). |
 | Help topics as upstream wrote them | WrOS's topics and wording, with upstream's new facts and keys added | WrOS's help covers the whole appliance. |
+| An example book (0.10) | Not taken. | WrOS has its own tutorial. |
+| A welcome page (0.10) | Taken, with WrOS's words and choices. It shows on the very first start only. | A new writer sees where to begin. |
+| New corkboard, goals, sessions, export, paperback, ebook and author boxes (0.10) | Taken, in WrOS's look and with WrOS's own rows. The history box stays WrOS's. | They do more, and WrOS's history box has more in it. |
+| A chosen title in a hidden `.title` file (0.10) | Not taken. | A file WrOS's own tools and older versions don't know. |
+| Undo keeps only what changed in a long scene (0.10) | WrOS's undo, which also brings back scene details and replacements across the project. | Upstream's rework didn't fit it. |
+| Recovered words of a second draft go to the Trash (0.10) | They go into the scene's history. | One place to look for older versions. |
+| Linked folders in the manuscript are followed (0.10) | Never followed. | A link could lead a save or a move outside the project. |
+| A copy has recovery drafts in it (0.10) | It leaves them out. | A copy is often for somebody else. |
+| `book.toml` beside words kept for a book that's away (0.10) | `project.toml`, and each run of WrOS keeps its own folder there. | Two windows never write over each other's words. |
 | `README.md`, `CHANGELOG.md` | WrOS's | WrOS is the product. Upstream's README: https://github.com/kelsierbot/GrimoireTUI#readme |
 | `.github/workflows/ci.yml` | Deleted; `nix-ci.yml` runs the checks | rc17. |
 | `site/` | Upstream's, unchanged | WrOS doesn't publish it. |

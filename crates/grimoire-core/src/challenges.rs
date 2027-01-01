@@ -666,7 +666,7 @@ mod tests {
     fn root(tag: &str) -> PathBuf {
         let r = std::env::temp_dir().join(format!("wd-challenges-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&r);
-        std::fs::create_dir_all(&r).unwrap();
+        std::fs::create_dir_all(r.join("manuscript")).unwrap();
         r
     }
     #[test]

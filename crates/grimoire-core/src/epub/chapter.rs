@@ -94,9 +94,12 @@ pub enum BlockKind {
         runs: Vec<Run>,
     },
     ListItem {
+        item: u64,
         ordered: bool,
         number: Option<u64>,
         depth: usize,
+        /// A later paragraph of the same item: no marker, but lined up with the item's text.
+        continued: bool,
         runs: Vec<Run>,
     },
     BlockQuote {
@@ -217,6 +220,31 @@ impl Budget {
 struct ListState {
     ordered: bool,
     next_number: u64,
+    item: Option<u64>,
+    /// The number of the item that is open.
+    number: Option<u64>,
+    /// How many quotes the list is in. A deeper quote is inside the item.
+    quotes: usize,
+}
+
+/// What text outside any other block belongs to.
+fn loose_text(lists: &[ListState], quotes: usize) -> InlineTarget {
+    if let Some(list) = lists.last()
+        && list.quotes == quotes
+        && let Some(item) = list.item
+    {
+        InlineTarget::ListItem {
+            item,
+            ordered: list.ordered,
+            number: list.number,
+            depth: lists.len() - 1,
+            continued: true,
+        }
+    } else if quotes > 0 {
+        InlineTarget::BlockQuote { depth: quotes }
+    } else {
+        InlineTarget::Paragraph
+    }
 }
 
 struct PendingTable {
@@ -272,6 +300,7 @@ struct PendingFigure {
 }
 
 struct PendingNote {
+    outer_lists: Vec<ListState>,
     id: String,
     anchor: NodeAnchor,
     xml_depth: usize,
@@ -282,9 +311,11 @@ enum InlineTarget {
     Heading(u8),
     Paragraph,
     ListItem {
+        item: u64,
         ordered: bool,
         number: Option<u64>,
         depth: usize,
+        continued: bool,
     },
     BlockQuote {
         depth: usize,
@@ -377,6 +408,7 @@ fn parse_in_archive_measured(
     let mut active_link: Option<(usize, Option<LinkTarget>, bool)> = None;
 
     let mut list_stack: Vec<ListState> = Vec::new();
+    let mut item = 0;
     let mut blockquote_depth = 0usize;
     let mut verse_containers = Vec::new();
 
@@ -416,13 +448,17 @@ fn parse_in_archive_measured(
                     },
                     InlineTarget::Paragraph => BlockKind::Paragraph { runs: blk.runs },
                     InlineTarget::ListItem {
+                        item,
                         ordered,
                         number,
                         depth,
+                        continued,
                     } => BlockKind::ListItem {
+                        item,
                         ordered,
                         number,
                         depth,
+                        continued,
                         runs: blk.runs,
                     },
                     InlineTarget::BlockQuote { depth } => BlockKind::BlockQuote {
@@ -543,6 +579,7 @@ fn parse_in_archive_measured(
                         .clone()
                         .unwrap_or_else(|| format!("note-{}", notes.len() + 1));
                     active_note = Some(PendingNote {
+                        outer_lists: std::mem::take(&mut list_stack),
                         id: note_id,
                         anchor: anchor.clone(),
                         xml_depth,
@@ -730,16 +767,9 @@ fn parse_in_archive_measured(
                                     &mut active_note,
                                     &mut blocks,
                                 );
-                                let target = if blockquote_depth > 0 {
-                                    InlineTarget::BlockQuote {
-                                        depth: blockquote_depth,
-                                    }
-                                } else {
-                                    InlineTarget::Paragraph
-                                };
                                 active_block = Some(ActiveBlock {
                                     anchor,
-                                    target,
+                                    target: loose_text(&list_stack, blockquote_depth),
                                     runs: Vec::new(),
                                 });
                             }
@@ -758,6 +788,9 @@ fn parse_in_archive_measured(
                         list_stack.push(ListState {
                             ordered: true,
                             next_number: start,
+                            item: None,
+                            number: None,
+                            quotes: blockquote_depth,
                         });
                     }
                     b"ul" => {
@@ -765,17 +798,23 @@ fn parse_in_archive_measured(
                         list_stack.push(ListState {
                             ordered: false,
                             next_number: 1,
+                            item: None,
+                            number: None,
+                            quotes: blockquote_depth,
                         });
                     }
                     b"li" => {
                         flush_active_block(&mut active_block, &mut active_note, &mut blocks);
                         let depth = list_stack.len().saturating_sub(1);
+                        item += 1;
                         let (ordered, number) = if let Some(top) = list_stack.last_mut() {
+                            top.item = Some(item);
                             if top.ordered {
                                 let explicit = attr_local_chapter(&e, b"value")?
                                     .and_then(|v| v.trim().parse::<u64>().ok());
                                 let num = explicit.unwrap_or(top.next_number);
                                 top.next_number = num.saturating_add(1);
+                                top.number = Some(num);
                                 (true, Some(num))
                             } else {
                                 (false, None)
@@ -786,9 +825,11 @@ fn parse_in_archive_measured(
                         active_block = Some(ActiveBlock {
                             anchor,
                             target: InlineTarget::ListItem {
+                                item,
                                 ordered,
                                 number,
                                 depth,
+                                continued: false,
                             },
                             runs: Vec::new(),
                         });
@@ -998,16 +1039,9 @@ fn parse_in_archive_measured(
                     if text.trim().is_empty() {
                         continue;
                     }
-                    let target = if blockquote_depth > 0 {
-                        InlineTarget::BlockQuote {
-                            depth: blockquote_depth,
-                        }
-                    } else {
-                        InlineTarget::Paragraph
-                    };
                     active_block = Some(ActiveBlock {
                         anchor: anchor.clone(),
-                        target,
+                        target: loose_text(&list_stack, blockquote_depth),
                         runs: Vec::new(),
                     });
                 }
@@ -1068,6 +1102,7 @@ fn parse_in_archive_measured(
                     flush_active_block(&mut active_block, &mut active_note, &mut blocks);
                     flush_active_pre(&mut active_pre, &mut active_note, &mut blocks);
                     if let Some(done) = active_note.take() {
+                        list_stack = done.outer_lists;
                         notes.push(NoteTarget {
                             id: done.id,
                             anchor: done.anchor,
@@ -1163,6 +1198,11 @@ fn parse_in_archive_measured(
                         }
                     }
                     b"h1" | b"h2" | b"h3" | b"h4" | b"h5" | b"h6" | b"p" | b"li" => {
+                        if name == b"li"
+                            && let Some(top) = list_stack.last_mut()
+                        {
+                            top.item = None;
+                        }
                         if active_pre.is_none() {
                             flush_active_block(&mut active_block, &mut active_note, &mut blocks);
                         } else if name == b"p"
@@ -1258,13 +1298,17 @@ fn flush_active_into(
                 InlineTarget::Heading(level) => BlockKind::Heading { level, runs },
                 InlineTarget::Paragraph => BlockKind::Paragraph { runs },
                 InlineTarget::ListItem {
+                    item,
                     ordered,
                     number,
                     depth,
+                    continued,
                 } => BlockKind::ListItem {
+                    item,
                     ordered,
                     number,
                     depth,
+                    continued,
                     runs,
                 },
                 InlineTarget::BlockQuote { depth } => BlockKind::BlockQuote { depth, runs },
@@ -1928,6 +1972,100 @@ mod rc36_chapter_tests {
         );
         parse_xhtml_chapter("OEBPS/ch1.xhtml", &xhtml, false, &Default::default())
             .expect("parse chapter")
+    }
+
+    fn rows(body: &str) -> Vec<String> {
+        rows_at(24, body)
+    }
+
+    fn rows_at(width: usize, body: &str) -> Vec<String> {
+        use crate::epub::layout::{ChapterLayout, LayoutOptions};
+        let layout =
+            ChapterLayout::layout_chapter(&parse_simple(body), LayoutOptions::for_width(width))
+                .unwrap();
+        let row = |line: &crate::epub::layout::DisplayLine| {
+            let text: String = line.spans.iter().map(|span| span.text.as_str()).collect();
+            format!("{:indent$}{text}", "", indent = line.indent)
+                .trim_end()
+                .to_owned()
+        };
+        layout.lines.iter().map(row).collect()
+    }
+
+    #[test]
+    fn a_later_paragraph_of_a_list_item_lines_up_with_the_first() {
+        assert_eq!(
+            rows(
+                "<ol start=\"3\"><li><p>Oak</p><p>Grows slowly, over many years.</p>\
+                 <ul><li>Acorn</li></ul>Falls in autumn.</li><li><p>Elm</p></li></ol><p>After.</p>"
+            ),
+            [
+                "3. Oak",
+                "",
+                "   Grows slowly, over",
+                "   many years.",
+                "",
+                "  • Acorn",
+                "",
+                "   Falls in autumn.",
+                "",
+                "4. Elm",
+                "",
+                "After.",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_later_paragraph_lines_up_on_a_page_that_is_hardly_wider() {
+        assert_eq!(
+            rows_at(4, "<ol><li><p>A</p><p>BC</p></li></ol>"),
+            ["1. A", "", "   B", "  C"]
+        );
+    }
+
+    #[test]
+    fn a_note_inside_a_list_item_is_no_item_itself() {
+        let ch = parse_simple(
+            "<ol><li><p>Oak</p>\
+             <aside role=\"doc-footnote\" id=\"n1\"><p>Quercus.</p>Loose.\
+             <ul><li>Acorn</li></ul></aside><p>Tall.</p></li><li>Elm</li></ol>",
+        );
+        let kinds = |blocks: &[Block]| -> Vec<&'static str> {
+            let kind = |b: &Block| match &b.kind {
+                BlockKind::Paragraph { .. } => "words",
+                BlockKind::ListItem { continued, .. } if *continued => "more of an item",
+                BlockKind::ListItem { .. } => "item",
+                _ => "other",
+            };
+            blocks.iter().map(kind).collect()
+        };
+        assert_eq!(kinds(&ch.notes[0].blocks), ["words", "words", "item"]);
+        // The list goes on after it.
+        assert_eq!(kinds(&ch.blocks), ["item", "more of an item", "item"]);
+    }
+
+    #[test]
+    fn a_note_that_is_an_item_of_a_list_of_notes_is_a_paragraph() {
+        let ch = parse_simple("<ol><li role=\"doc-footnote\" id=\"n1\"><p>Quercus.</p></li></ol>");
+        assert!(
+            matches!(ch.notes[0].blocks[0].kind, BlockKind::Paragraph { .. }),
+            "{:?}",
+            ch.notes
+        );
+    }
+
+    #[test]
+    fn a_quote_and_a_list_each_keep_their_own_paragraphs() {
+        assert_eq!(
+            rows("<blockquote><ul><li><p>Oak</p><p>Tall.</p></li></ul></blockquote>"),
+            ["• Oak", "", "  Tall."]
+        );
+        let ch = parse_simple("<ul><li><p>Oak</p><blockquote><p>Said.</p></blockquote></li></ul>");
+        assert!(matches!(
+            ch.blocks[1].kind,
+            BlockKind::BlockQuote { depth: 1, .. }
+        ));
     }
 
     #[test]

@@ -242,17 +242,13 @@ pub struct Screen<W: io::Write> {
 
 impl<W: io::Write> Screen<W> {
     pub fn new(writer: W, graphical: bool, tty: &std::fs::File) -> Self {
-        Self::with_text_size(writer, graphical, tty, TextSize::Startup)
-    }
-
-    pub fn with_text_size(writer: W, graphical: bool, tty: &std::fs::File, size: TextSize) -> Self {
         #[cfg(not(target_os = "linux"))]
-        let _ = (graphical, tty, size);
+        let _ = (graphical, tty);
         Self {
             console: CrosstermBackend::new(writer),
             #[cfg(target_os = "linux")]
             graphics: graphical
-                .then(|| kms::Display::open(tty, size))
+                .then(|| kms::Display::open(tty))
                 .and_then(Result::ok),
         }
     }
@@ -266,35 +262,6 @@ impl<W: io::Write> Screen<W> {
         {
             false
         }
-    }
-
-    /// logind's native input controller changes VT modes on acquisition. The
-    /// renderer reclaims its own VT signals and releases control on handoff.
-    pub fn reclaim(&mut self) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        if let Some(display) = &mut self.graphics {
-            display.reclaim()?;
-        }
-        Ok(())
-    }
-
-    /// Position the pointer without adding it to the application's cells.
-    pub fn pointer(&mut self, cell: Position, pixels: Option<(u16, u16)>) {
-        #[cfg(target_os = "linux")]
-        if let Some(display) = &mut self.graphics {
-            display.pointer(cell, pixels);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = (cell, pixels);
-    }
-
-    pub fn pointer_focus(&mut self, focused: bool) {
-        #[cfg(target_os = "linux")]
-        if let Some(display) = &mut self.graphics {
-            display.pointer_focus(focused);
-        }
-        #[cfg(not(target_os = "linux"))]
-        let _ = focused;
     }
 
     /// Another screen has put its own frame on the display in place of this one's. Dropped,
@@ -454,51 +421,6 @@ fn copy_rgb_with_progress(
     target[written * pitch..].fill(0);
 }
 
-/// The native pointer is a scanout overlay, never part of the writing buffer.
-fn pointer_sprite(
-    target: &mut [u8],
-    pitch: usize,
-    rows: usize,
-    width: usize,
-    at: (u16, u16),
-    alpha: u8,
-) {
-    const ARROW: [&[u8]; 16] = [
-        b"X.........",
-        b"XX........",
-        b"XOX.......",
-        b"XOOX......",
-        b"XOOOX.....",
-        b"XOOOOX....",
-        b"XOOOOOX...",
-        b"XOOOOOOX..",
-        b"XOOOOOOOX.",
-        b"XOOOOXXXXX",
-        b"XOOXOX....",
-        b"XOX.OX....",
-        b"XX..XOX...",
-        b"X...XOX...",
-        b".....XOX..",
-        b".....XXX..",
-    ];
-    for (dy, row) in ARROW.iter().enumerate() {
-        let y = usize::from(at.1) + dy;
-        if y >= rows {
-            break;
-        }
-        for (dx, &pixel) in row.iter().enumerate() {
-            let x = usize::from(at.0) + dx;
-            if pixel == b'.' || x >= width || x * 4 + 4 > pitch {
-                continue;
-            }
-            if let Some(out) = target.get_mut(y * pitch + x * 4..y * pitch + x * 4 + 4) {
-                let colour = if pixel == b'O' { 255 } else { 0 };
-                out.copy_from_slice(&[colour, colour, colour, alpha]);
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #[test]
@@ -586,19 +508,5 @@ mod tests {
             },
         );
         assert_eq!(target, [3, 2, 1, 0, 6, 5, 4, 0]);
-    }
-
-    #[test]
-    fn pointer_overlay_clips_at_the_screen_edge_and_preserves_row_padding() {
-        let mut pixels = vec![0x66; 20 * 18];
-        super::pointer_sprite(&mut pixels, 20, 18, 4, (3, 17), 0);
-        assert_eq!(&pixels[17 * 20 + 12..17 * 20 + 16], &[0, 0, 0, 0]);
-        for row in pixels.as_chunks::<20>().0 {
-            assert_eq!(&row[16..], &[0x66; 4]);
-        }
-        assert!(pixels[..17 * 20].iter().all(|&byte| byte == 0x66));
-        let mut pixels = vec![0x66; 64 * 18];
-        super::pointer_sprite(&mut pixels, 64, 18, 16, (0, 0), 0);
-        assert_eq!(&pixels[2 * 64 + 4..2 * 64 + 8], &[255, 255, 255, 0]);
     }
 }

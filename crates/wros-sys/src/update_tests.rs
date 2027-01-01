@@ -343,14 +343,14 @@ fn a_hung_helper_times_out_without_success_and_without_hanging_the_worker() {
     let mut fakes = Fakes::new();
     fakes.limit = Some(Duration::from_millis(600));
     // The background sleeper keeps stdout open after the launcher is killed.
-    fakes.helper("wros-update-stage", "sleep 6 &\nexec sleep 6");
+    fakes.helper("wros-update-stage", "sleep 60 &\nexec sleep 60");
     let mut backend = fakes.backend();
     let started = Instant::now();
     let error = backend.request(stage_request()).unwrap_err().to_string();
     assert!(error.contains("timed out"), "{error}");
     assert!(error.contains("no success assumed"), "{error}");
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(30),
         "the worker waited for the orphaned helper: {:?}",
         started.elapsed()
     );

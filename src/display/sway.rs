@@ -55,12 +55,19 @@ pub struct Tiles {
     pub slots: Vec<Rect>,
     pub focus: usize,
     pub total: Rect,
-    pub outputs: Vec<(String, u32, u32)>,
+    pub outputs: Vec<Output>,
+    /// The output the views are on.
+    pub on: String,
 }
 
 pub enum Arrange {
     Layout(Layout, Option<usize>),
-    Solo,
+    /// One view, over the whole screen or between the bars.
+    Solo {
+        fullscreen: bool,
+        /// Which screen, if that was chosen.
+        screen: Option<String>,
+    },
 }
 
 /// Names the check that failed (its line in this file), so the journal says why.
@@ -170,7 +177,7 @@ fn one<'a>(tree: &'a Node, app: &str) -> io::Result<&'a Node> {
     }
 }
 
-fn collect_outputs(node: &Node, out: &mut Vec<(String, u32, u32)>) {
+fn collect_outputs(node: &Node, out: &mut Vec<Output>) {
     if node.kind == "output"
         && let Some(name) = &node.name
         && name != "__i3"
@@ -183,6 +190,18 @@ fn collect_outputs(node: &Node, out: &mut Vec<(String, u32, u32)>) {
     for child in &node.nodes {
         collect_outputs(child, out);
     }
+}
+
+/// The name of the output that holds this window.
+fn output_of(node: &Node, id: u64) -> Option<&str> {
+    fn holds(node: &Node, id: u64) -> bool {
+        let mut inside = node.nodes.iter().chain(&node.floating_nodes);
+        node.id == id || inside.any(|child| holds(child, id))
+    }
+    if node.kind == "output" {
+        return node.name.as_deref().filter(|_| holds(node, id));
+    }
+    node.nodes.iter().find_map(|child| output_of(child, id))
 }
 
 fn collect_leaf_ids(node: &Node, out: &mut Vec<u64>) {
@@ -739,14 +758,83 @@ fn connect(path: &Path) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-pub fn outputs(socket: &Path) -> io::Result<Vec<(String, u32, u32)>> {
+/// A connected screen: its name, width and height.
+type Output = (String, u32, u32);
+
+/// The connected screens, and the one the app's own window is on.
+pub fn outputs(socket: &Path) -> io::Result<(Vec<Output>, String)> {
     let mut conn = Connection {
         socket: connect(socket)?,
         deadline: Instant::now() + DEADLINE,
     };
     let mut outputs = Vec::new();
-    collect_outputs(&conn.tree()?, &mut outputs);
-    Ok(outputs)
+    let tree = conn.tree()?;
+    collect_outputs(&tree, &mut outputs);
+    let window = one(&tree, PRIMARY).ok();
+    let on = window.and_then(|window| output_of(&tree, window.id));
+    Ok((outputs, on.unwrap_or_default().to_owned()))
+}
+
+/// What the keys of every keyboard type from now on.
+pub fn keyboard(socket: &Path, variant: &str) -> io::Result<()> {
+    let mut conn = Connection {
+        socket: connect(socket)?,
+        deadline: Instant::now() + DEADLINE,
+    };
+    conn.command(&format!("input type:keyboard xkb_variant \"{variant}\""))
+}
+
+/// The windows of one screen: what is wanted there, and its share of the window IDs.
+struct Group<'a> {
+    screen: &'a str,
+    tree: &'a LayoutNode,
+    ids: &'a [u64],
+}
+
+impl Group<'_> {
+    fn alone(&self) -> bool {
+        matches!(self.tree, LayoutNode::Leaf { .. })
+    }
+
+    /// Are its windows on its screen, and arranged as they should be?
+    fn matches(&self, sway: &Node) -> bool {
+        let Some(root) = find_workspace(sway, self.ids) else {
+            return false;
+        };
+        let there = self.screen.is_empty() || output_of(sway, self.ids[0]) == Some(self.screen);
+        there
+            && (self.alone()
+                || matches_topology(root, self.tree, self.ids)
+                    && shares_within_tolerance(root, self.tree))
+    }
+}
+
+fn groups<'a>(layout: &'a Layout, ids: &'a [u64]) -> Vec<Group<'a>> {
+    let mut rest = ids;
+    let mut out = Vec::new();
+    for (screen, tree) in layout.trees() {
+        let (ids, after) = rest.split_at(tree.leaf_count());
+        rest = after;
+        out.push(Group { screen, tree, ids });
+    }
+    out
+}
+
+/// Put a window on a screen. Sway gives it to the workspace that shows there.
+fn move_to_screen(conn: &mut Connection, tree: &Node, id: u64, screen: &str) -> io::Result<bool> {
+    if screen.is_empty() || output_of(tree, id) == Some(screen) {
+        return Ok(false);
+    }
+    let mut outputs = Vec::new();
+    collect_outputs(tree, &mut outputs);
+    if !outputs.iter().any(|(name, ..)| name == screen) {
+        return Err(failure());
+    }
+    conn.command(&target(
+        id,
+        &format!("move container to output \"{screen}\""),
+    ))?;
+    Ok(true)
 }
 
 fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> io::Result<Tiles> {
@@ -760,147 +848,45 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
         windows.push(one(&tree, app_id)?);
     }
     let ids: Vec<u64> = windows.iter().map(|w| w.id).collect();
-    let ws = find_workspace(&tree, &ids).ok_or_else(|| failure())?;
+    let groups = groups(layout, &ids);
     let focus_slot = layout.focus_slot();
     let focus_id = ids[focus_slot];
+    let wide_id = match wide {
+        Some(slot) => Some(*ids.get(slot).ok_or_else(|| failure())?),
+        None => None,
+    };
+    for w in &windows {
+        if w.fullscreen_mode != 0 && wide_id != Some(w.id) {
+            conn.command(&target(w.id, "fullscreen disable"))?;
+        }
+    }
+    for group in &groups {
+        for &id in group.ids {
+            move_to_screen(conn, &tree, id, group.screen)?;
+        }
+    }
 
-    if let Some(slot) = wide {
-        if slot >= n {
-            return Err(failure());
+    let visible = |group: &&Group<'_>| wide_id.is_none_or(|id| !group.ids.contains(&id));
+    for group in groups.iter().filter(visible) {
+        if !group.alone() {
+            arrange_group(conn, group.tree, group.ids)?;
         }
-        for (i, w) in windows.iter().enumerate() {
-            if i != slot && w.fullscreen_mode != 0 {
-                conn.command(&target(w.id, "fullscreen disable"))?;
-            }
+    }
+    if let Some(id) = wide_id {
+        if windows.iter().any(|w| w.id == id && w.fullscreen_mode == 0) {
+            conn.command(&target(id, "fullscreen enable"))?;
         }
-        if windows[slot].fullscreen_mode == 0 {
-            conn.command(&target(ids[slot], "fullscreen enable"))?;
-        }
-        conn.command(&target(ids[slot], "focus"))?;
+        conn.command(&target(id, "focus"))?;
     } else {
-        for w in &windows {
-            if w.fullscreen_mode != 0 {
-                conn.command(&target(w.id, "fullscreen disable"))?;
-            }
-        }
-
-        if !matches_topology(ws, &layout.root, &ids)
-            && !reorient_nested(conn, ws, &layout.root, &ids)?
-        {
-            let LayoutNode::Container {
-                orientation: root_ori,
-                children: root_children,
-                ..
-            } = &layout.root
-            else {
-                return Err(failure());
-            };
-            // Step 1: Flatten any nested sub-containers so all N windows are direct workspace children.
-            for _ in 0..(n * 3) {
-                let current = conn.tree()?;
-                let cur_ws = find_workspace(&current, &ids).ok_or_else(|| failure())?;
-                let Some((nested_id, action)) = move_out(cur_ws) else {
-                    break;
-                };
-                conn.command(&target(nested_id, action))?;
-                let updated = conn.tree()?;
-                let updated_ws = find_workspace(&updated, &ids).ok_or_else(|| failure())?;
-                if nested_depth(updated_ws, nested_id) >= nested_depth(cur_ws, nested_id) {
-                    return Err(failure());
-                }
-            }
-
-            // Step 2: Set workspace root orientation.
-            let root_layout = orientation_str(*root_ori);
-            let current = conn.tree()?;
-            let cur_ws = find_workspace(&current, &ids).ok_or_else(|| failure())?;
-            if cur_ws.layout != root_layout {
-                conn.command(&target(ids[0], &format!("layout {root_layout}")))?;
-            }
-
-            // Step 3: Put the flat direct children in exact leaf order ids[0..n].
-            for i in 0..n {
-                let ordered = conn.tree()?;
-                let cur_ws = find_workspace(&ordered, &ids).ok_or_else(|| failure())?;
-                // Swapping a window with a container that holds it is refused by sway.
-                if cur_ws.nodes.len() != n
-                    || cur_ws
-                        .nodes
-                        .iter()
-                        .any(|child| !child.nodes.is_empty() || !ids.contains(&child.id))
-                {
-                    return Err(failure());
-                }
-                let actual = cur_ws.nodes[i].id;
-                let wanted = ids[i];
-                if actual != wanted {
-                    conn.command(&target(
-                        wanted,
-                        &format!("swap container with con_id {actual}"),
-                    ))?;
-                }
-            }
-
-            // Step 4: Wrap any depth-2 sub-containers using split + move.
-            let mut cursor = 0;
-            let move_in = match root_ori {
-                Orientation::Horizontal => "move left",
-                Orientation::Vertical => "move up",
-            };
-            for child in root_children {
-                match child {
-                    LayoutNode::Leaf { .. } => cursor += 1,
-                    LayoutNode::Container {
-                        orientation: sub_ori,
-                        children: sub_children,
-                        ..
-                    } => {
-                        let k = sub_children.len();
-                        let split_cmd = orientation_str(*sub_ori);
-                        conn.command(&target(ids[cursor], split_cmd))?;
-                        for sub_id in &ids[cursor + 1..cursor + k] {
-                            conn.command(&target(*sub_id, move_in))?;
-                        }
-                        cursor += k;
-                    }
-                }
-            }
-        }
-
-        // Step 5: Resize the root, then use the new geometry for any nested split.
-        let sized_tree = conn.tree()?;
-        let sized_ws = find_workspace(&sized_tree, &ids).ok_or_else(|| failure())?;
-        if !matches_topology(sized_ws, &layout.root, &ids) {
-            return Err(failure());
-        }
-        if let LayoutNode::Container { children, .. } = &layout.root {
-            let resized = resize_dividers(conn, sized_ws, &layout.root)?;
-            if children
-                .iter()
-                .any(|child| matches!(child, LayoutNode::Container { .. }))
-            {
-                let updated;
-                let sized_ws = if resized {
-                    updated = conn.tree()?;
-                    find_workspace(&updated, &ids).ok_or_else(|| failure())?
-                } else {
-                    sized_ws
-                };
-                for (actual, desired) in sized_ws.nodes.iter().zip(children) {
-                    resize_dividers(conn, actual, desired)?;
-                }
-            }
-        }
         conn.command(&target(focus_id, "focus"))?;
     }
 
-    // Step 6: Confirm with GET_TREE.
+    // Confirm with GET_TREE.
     let checked = conn.tree()?;
     let mut final_windows = Vec::with_capacity(n);
     for app_id in &VIEW_IDS[..n] {
         final_windows.push(one(&checked, app_id)?);
     }
-    let root = find_workspace(&checked, &ids).ok_or_else(|| failure())?;
     let slots: Vec<Rect> = final_windows.iter().map(|w| w.rect).collect();
     let focused_slots: Vec<usize> = final_windows
         .iter()
@@ -911,13 +897,22 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
     if focused_slots.as_slice() != [expected_focus] {
         return Err(failure());
     }
+    let focused = final_windows[expected_focus].id;
+    let here = groups.iter().find(|group| group.ids.contains(&focused));
+    let root = here
+        .and_then(|group| find_workspace(&checked, group.ids))
+        .ok_or_else(|| failure())?;
     if let Some(slot) = wide {
         if final_windows[slot].fullscreen_mode == 0 {
             return Err(failure());
         }
-    } else if final_windows.iter().any(|w| w.fullscreen_mode != 0)
-        || !matches_topology(root, &layout.root, &ids)
-        || !shares_within_tolerance(root, &layout.root)
+    } else if final_windows.iter().any(|w| w.fullscreen_mode != 0) {
+        return Err(failure());
+    }
+    if !groups
+        .iter()
+        .filter(visible)
+        .all(|group| group.matches(&checked))
     {
         return Err(failure());
     }
@@ -930,8 +925,122 @@ fn arrange_once(conn: &mut Connection, layout: &Layout, wide: Option<usize>) -> 
         slots,
         focus: expected_focus,
         total: root.rect,
+        on: output_of(&checked, focused).unwrap_or_default().to_owned(),
         outputs,
     })
+}
+
+/// Arrange two or more windows that are alone together on their screen.
+fn arrange_group(conn: &mut Connection, root: &LayoutNode, ids: &[u64]) -> io::Result<()> {
+    let n = ids.len();
+    let tree = conn.tree()?;
+    let ws = find_workspace(&tree, ids).ok_or_else(|| failure())?;
+    if !matches_topology(ws, root, ids) && !reorient_nested(conn, ws, root, ids)? {
+        let LayoutNode::Container {
+            orientation: root_ori,
+            children: root_children,
+            ..
+        } = root
+        else {
+            return Err(failure());
+        };
+        // Step 1: Flatten any nested sub-containers so all N windows are direct workspace children.
+        for _ in 0..(n * 3) {
+            let current = conn.tree()?;
+            let cur_ws = find_workspace(&current, ids).ok_or_else(|| failure())?;
+            let Some((nested_id, action)) = move_out(cur_ws) else {
+                break;
+            };
+            conn.command(&target(nested_id, action))?;
+            let updated = conn.tree()?;
+            let updated_ws = find_workspace(&updated, ids).ok_or_else(|| failure())?;
+            if nested_depth(updated_ws, nested_id) >= nested_depth(cur_ws, nested_id) {
+                return Err(failure());
+            }
+        }
+
+        // Step 2: Set workspace root orientation.
+        let root_layout = orientation_str(*root_ori);
+        let current = conn.tree()?;
+        let cur_ws = find_workspace(&current, ids).ok_or_else(|| failure())?;
+        if cur_ws.layout != root_layout {
+            conn.command(&target(ids[0], &format!("layout {root_layout}")))?;
+        }
+
+        // Step 3: Put the flat direct children in exact leaf order ids[0..n].
+        for i in 0..n {
+            let ordered = conn.tree()?;
+            let cur_ws = find_workspace(&ordered, ids).ok_or_else(|| failure())?;
+            // Swapping a window with a container that holds it is refused by sway.
+            if cur_ws.nodes.len() != n
+                || cur_ws
+                    .nodes
+                    .iter()
+                    .any(|child| !child.nodes.is_empty() || !ids.contains(&child.id))
+            {
+                return Err(failure());
+            }
+            let actual = cur_ws.nodes[i].id;
+            let wanted = ids[i];
+            if actual != wanted {
+                conn.command(&target(
+                    wanted,
+                    &format!("swap container with con_id {actual}"),
+                ))?;
+            }
+        }
+
+        // Step 4: Wrap any depth-2 sub-containers using split + move.
+        let mut cursor = 0;
+        let move_in = match root_ori {
+            Orientation::Horizontal => "move left",
+            Orientation::Vertical => "move up",
+        };
+        for child in root_children {
+            match child {
+                LayoutNode::Leaf { .. } => cursor += 1,
+                LayoutNode::Container {
+                    orientation: sub_ori,
+                    children: sub_children,
+                    ..
+                } => {
+                    let k = sub_children.len();
+                    let split_cmd = orientation_str(*sub_ori);
+                    conn.command(&target(ids[cursor], split_cmd))?;
+                    for sub_id in &ids[cursor + 1..cursor + k] {
+                        conn.command(&target(*sub_id, move_in))?;
+                    }
+                    cursor += k;
+                }
+            }
+        }
+    }
+
+    // Step 5: Resize the root, then use the new geometry for any nested split.
+    let sized_tree = conn.tree()?;
+    let sized_ws = find_workspace(&sized_tree, ids).ok_or_else(|| failure())?;
+    if !matches_topology(sized_ws, root, ids) {
+        return Err(failure());
+    }
+    if let LayoutNode::Container { children, .. } = root {
+        let resized = resize_dividers(conn, sized_ws, root)?;
+        if children
+            .iter()
+            .any(|child| matches!(child, LayoutNode::Container { .. }))
+        {
+            let updated;
+            let sized_ws = if resized {
+                updated = conn.tree()?;
+                find_workspace(&updated, ids).ok_or_else(|| failure())?
+            } else {
+                sized_ws
+            };
+            for (actual, desired) in sized_ws.nodes.iter().zip(children) {
+                resize_dividers(conn, actual, desired)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
@@ -940,26 +1049,11 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
         socket: connect(socket)?,
         deadline,
     };
-    let Arrange::Layout(layout, wide) = request else {
-        let tree = conn.tree()?;
-        let primary = one(&tree, PRIMARY)?;
-        conn.command(&target(primary.id, "fullscreen enable"))?;
-        let checked = conn.tree()?;
-        let primary = one(&checked, PRIMARY)?;
-        if primary.fullscreen_mode == 0 {
-            return Err(failure());
+    let (layout, wide) = match request {
+        Arrange::Layout(layout, wide) => (layout, wide),
+        Arrange::Solo { fullscreen, screen } => {
+            return solo(&mut conn, fullscreen, screen.as_deref()).map(Some);
         }
-        let mut outputs = Vec::new();
-        collect_outputs(&checked, &mut outputs);
-        if outputs.is_empty() {
-            return Err(failure());
-        }
-        return Ok(Some(Tiles {
-            slots: vec![primary.rect],
-            focus: 0,
-            total: primary.rect,
-            outputs,
-        }));
     };
     match arrange_once(&mut conn, &layout, wide) {
         Ok(tiles) => Ok(Some(tiles)),
@@ -968,6 +1062,38 @@ pub fn arrange(socket: &Path, request: Arrange) -> io::Result<Option<Tiles>> {
             arrange_once(&mut conn, &layout, wide).map(Some)
         }
     }
+}
+
+fn solo(conn: &mut Connection, fullscreen: bool, screen: Option<&str>) -> io::Result<Tiles> {
+    let tree = conn.tree()?;
+    let primary = one(&tree, PRIMARY)?;
+    let moved = move_to_screen(conn, &tree, primary.id, screen.unwrap_or_default())?;
+    if moved || !primary.focused {
+        // Moving a window leaves the keyboard on the screen it came from. A screen that went
+        // leaves it on the empty desk that came over from there.
+        conn.command(&target(primary.id, "focus"))?;
+    }
+    let state = if fullscreen { "enable" } else { "disable" };
+    conn.command(&target(primary.id, &format!("fullscreen {state}")))?;
+    let checked = conn.tree()?;
+    let primary = one(&checked, PRIMARY)?;
+    if (primary.fullscreen_mode != 0) != fullscreen {
+        return Err(failure());
+    }
+    let mut outputs = Vec::new();
+    collect_outputs(&checked, &mut outputs);
+    if outputs.is_empty() {
+        return Err(failure());
+    }
+    Ok(Tiles {
+        slots: vec![primary.rect],
+        focus: 0,
+        total: primary.rect,
+        on: output_of(&checked, primary.id)
+            .unwrap_or_default()
+            .to_owned(),
+        outputs,
+    })
 }
 
 #[cfg(test)]
@@ -1125,9 +1251,68 @@ pub(super) mod tests {
         fail_commands: bool,
         ignore_focus: bool,
         fail_first_focus: bool,
+        output: &'static str,
+        /// The screen beside this one.
+        away: Option<Box<FakeTree>>,
     }
 
     impl FakeTree {
+        /// A second screen to the right, with nothing on it.
+        fn with_second_screen(mut self) -> Self {
+            let mut away = Self::with_count(1920, 1080, 0);
+            away.output = "HDMI-A-1";
+            away.parent_rect.x = self.parent_rect.width as i32;
+            away.next_con_id = 900;
+            self.away = Some(Box::new(away));
+            self
+        }
+
+        fn has(&self, id: u64) -> bool {
+            self.all_leaves().iter().any(|leaf| leaf.id == id)
+        }
+
+        fn take_leaf(&mut self, id: u64) -> Option<FakeLeaf> {
+            let at = self
+                .children
+                .iter()
+                .position(|child| matches!(child, FakeChild::Leaf(leaf) if leaf.id == id))?;
+            let FakeChild::Leaf(leaf) = self.children.remove(at) else {
+                return None;
+            };
+            self.relayout_equal();
+            Some(leaf)
+        }
+
+        /// Sway moves the window and leaves the keyboard where it was.
+        fn move_to_output(&mut self, id: u64, output: &str) -> bool {
+            let here = self.output;
+            let Some(away) = &mut self.away else {
+                return false;
+            };
+            let to_away = away.output == output;
+            if !to_away && here != output {
+                return false;
+            }
+            let leaf = if to_away {
+                // The borrow of the other screen ends before this one gives up a window.
+                None
+            } else {
+                away.take_leaf(id)
+            };
+            let leaf = if to_away { self.take_leaf(id) } else { leaf };
+            let Some(leaf) = leaf else {
+                return false;
+            };
+            let there = if to_away {
+                self.away.as_deref_mut().unwrap()
+            } else {
+                self
+            };
+            there.children.push(FakeChild::Leaf(leaf));
+            there.relayout_equal();
+            true
+        }
+
         pub(in crate::display) fn new(width: u32, height: u32) -> Self {
             Self::with_count(width, height, 2)
         }
@@ -1166,6 +1351,8 @@ pub(super) mod tests {
                 fail_commands: false,
                 ignore_focus: false,
                 fail_first_focus: false,
+                output: "eDP-1",
+                away: None,
             };
             tree.relayout_equal();
             tree
@@ -1431,6 +1618,31 @@ pub(super) mod tests {
             let Ok(id) = id_str.parse::<u64>() else {
                 return false;
             };
+            if let Some(name) = action.strip_prefix("move container to output ") {
+                return self.move_to_output(id, name.trim_matches('"'));
+            }
+            if !self.has(id)
+                && let Some(away) = &mut self.away
+            {
+                if !away.apply(cmd) {
+                    return false;
+                }
+                if action == "focus" {
+                    for leaf in self.all_leaves_mut() {
+                        leaf.focused = false;
+                    }
+                }
+                return true;
+            }
+            if action == "focus"
+                && !self.ignore_focus
+                && !self.fail_first_focus
+                && let Some(away) = &mut self.away
+            {
+                for leaf in away.all_leaves_mut() {
+                    leaf.focused = false;
+                }
+            }
             if let Some(layout) = action.strip_prefix("layout ") {
                 for child in &mut self.children {
                     if let FakeChild::Con {
@@ -1616,7 +1828,7 @@ pub(super) mod tests {
             })
         }
 
-        fn to_json(&self) -> Vec<u8> {
+        fn output_json(&self) -> serde_json::Value {
             let children: Vec<_> = self
                 .children
                 .iter()
@@ -1645,45 +1857,42 @@ pub(super) mod tests {
                     }
                 })
                 .collect();
-            let root = serde_json::json!({
-                "id": 1,
-                "type": "root",
-                "layout": "splith",
-                "rect": {
-                    "x": self.parent_rect.x,
-                    "y": self.parent_rect.y,
-                    "width": self.parent_rect.width,
-                    "height": self.parent_rect.height,
-                },
+            let rect = serde_json::json!({
+                "x": self.parent_rect.x,
+                "y": self.parent_rect.y,
+                "width": self.parent_rect.width,
+                "height": self.parent_rect.height,
+            });
+            serde_json::json!({
+                "id": 5,
+                "type": "output",
+                "name": self.output,
+                "layout": "output",
+                "rect": rect,
                 "nodes": [{
-                    "id": 5,
-                    "type": "output",
-                    "name": "eDP-1",
-                    "layout": "output",
-                    "rect": {
-                        "x": self.parent_rect.x,
-                        "y": self.parent_rect.y,
-                        "width": self.parent_rect.width,
-                        "height": self.parent_rect.height,
-                    },
-                    "nodes": [{
-                        "id": 10,
-                        "type": "workspace",
-                        "layout": self.layout,
-                        "rect": {
-                            "x": self.parent_rect.x,
-                            "y": self.parent_rect.y,
-                            "width": self.parent_rect.width,
-                            "height": self.parent_rect.height,
-                        },
-                        "nodes": children,
-                        "floating_nodes": [],
-                    }],
+                    "id": 10,
+                    "type": "workspace",
+                    "layout": self.layout,
+                    "rect": rect,
+                    "nodes": children,
                     "floating_nodes": [],
                 }],
                 "floating_nodes": [],
-            });
-            serde_json::to_vec(&root).unwrap()
+            })
+        }
+
+        fn to_json(&self) -> Vec<u8> {
+            let screens = [Some(self), self.away.as_deref()].into_iter().flatten();
+            let outputs: Vec<_> = screens.map(Self::output_json).collect();
+            serde_json::to_vec(&serde_json::json!({
+                "id": 1,
+                "type": "root",
+                "layout": "splith",
+                "rect": { "x": 0, "y": 0, "width": 1, "height": 1 },
+                "nodes": outputs,
+                "floating_nodes": [],
+            }))
+            .unwrap()
         }
     }
 
@@ -1817,6 +2026,7 @@ pub(super) mod tests {
             },
             focus: DeskView::Read,
             book: None,
+            screens: Default::default(),
         };
         let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
         let tiles = result.unwrap().unwrap();
@@ -1845,6 +2055,7 @@ pub(super) mod tests {
             ),
             focus: DeskView::Read,
             book: None,
+            screens: Default::default(),
         };
         let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
         assert!(result.is_ok(), "{result:?}, {commands:?}");
@@ -1875,6 +2086,7 @@ pub(super) mod tests {
             ),
             focus: DeskView::Read,
             book: None,
+            screens: Default::default(),
         };
         let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
         let tiles = result.unwrap().unwrap();
@@ -1920,6 +2132,7 @@ pub(super) mod tests {
                     },
                     focus: DeskView::Write,
                     book: Some("a".repeat(64)),
+                    screens: Default::default(),
                 };
                 let (result, commands, next_tree) =
                     run_arrange(tree, Arrange::Layout(layout, None));
@@ -1958,6 +2171,7 @@ pub(super) mod tests {
             ),
             focus: DeskView::Write,
             book: None,
+            screens: Default::default(),
         };
 
         let (result, commands, final_tree) = run_arrange(tree, Arrange::Layout(layout, None));
@@ -2005,6 +2219,7 @@ pub(super) mod tests {
             ),
             focus: DeskView::Write,
             book: None,
+            screens: Default::default(),
         };
 
         let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
@@ -2046,6 +2261,7 @@ pub(super) mod tests {
             ),
             focus: DeskView::Study,
             book: None,
+            screens: Default::default(),
         };
         let (result, commands, final_tree) = run_arrange(tree, Arrange::Layout(layout, None));
         let tiles = result.unwrap().unwrap();
@@ -2080,7 +2296,13 @@ pub(super) mod tests {
 
     #[test]
     fn desk_round4_solo_confirms_the_connected_outputs() {
-        let (result, _, _) = run_arrange(FakeTree::with_count(640, 800, 1), Arrange::Solo);
+        let (result, _, _) = run_arrange(
+            FakeTree::with_count(640, 800, 1),
+            Arrange::Solo {
+                fullscreen: true,
+                screen: None,
+            },
+        );
         assert_eq!(
             result.unwrap().unwrap().outputs,
             [("eDP-1".into(), 640, 800)]
@@ -2105,6 +2327,7 @@ pub(super) mod tests {
             },
             focus: DeskView::Read,
             book: None,
+            screens: Default::default(),
         };
         let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
         let tiles = result
@@ -2192,6 +2415,7 @@ pub(super) mod tests {
                 },
                 focus: DeskView::Write,
                 book: None,
+                screens: Default::default(),
             };
             let (result, _, tree) = run_arrange(
                 FakeTree::with_count(width, height, layout.leaf_count()),
@@ -2443,9 +2667,20 @@ pub(super) mod tests {
         assert_eq!(tiles.focus, 1);
         assert!(commands.contains(&"[con_id=202] fullscreen disable".to_string()));
 
-        let (result, commands, _) = run_arrange(tree, Arrange::Solo);
+        // The keyboard was in the other view. The one that's left gets it.
+        let (result, commands, tree) = run_arrange(
+            tree,
+            Arrange::Solo {
+                fullscreen: true,
+                screen: None,
+            },
+        );
         assert_eq!(result.unwrap().unwrap().slots.len(), 1);
-        assert_eq!(commands, vec!["[con_id=101] fullscreen enable"]);
+        assert_eq!(
+            commands,
+            ["[con_id=101] focus", "[con_id=101] fullscreen enable"]
+        );
+        assert_eq!(tree.focused_id(), Some(101));
     }
 
     #[test]
@@ -2466,5 +2701,91 @@ pub(super) mod tests {
         for cmd in &commands {
             assert_numeric_id_only(cmd);
         }
+    }
+
+    /// Write and read on the laptop, Outline on the screen beside it, from a saved record.
+    fn over_two_screens() -> Layout {
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "root": LayoutNode::Leaf { view: DeskView::Outline, tabs: None },
+            "focus": DeskView::Outline,
+            "screens": {
+                "here": "HDMI-A-1",
+                "away": { "eDP-1": Layout::pair(DeskView::Write, DeskView::Read).root },
+            },
+        }))
+        .unwrap();
+        assert!(layout.valid());
+        layout
+    }
+
+    #[test]
+    fn box_focus_arranges_the_other_screen() {
+        let mut pair = Layout::pair(DeskView::Write, DeskView::Read);
+        assert!(pair.set_root_ratio(650));
+        let layout: Layout = serde_json::from_value(serde_json::json!({
+            "root": LayoutNode::Leaf { view: DeskView::Outline, tabs: None },
+            "focus": DeskView::Outline,
+            "screens": { "here":"HDMI-A-1","away":{"eDP-1":pair.root} },
+        }))
+        .unwrap();
+        let tree = FakeTree::with_count(1280, 800, 3).with_second_screen();
+        let (result, _, _) = run_arrange(tree, Arrange::Layout(layout, Some(0)));
+        assert_eq!(result.unwrap().unwrap().slots[1].width, 832);
+    }
+
+    #[test]
+    fn views_go_to_their_own_screens_and_stay_there() {
+        let layout = over_two_screens();
+        // By name: the HDMI screen's window is the first.
+        assert_eq!(layout.views()[0], DeskView::Outline);
+        let tree = FakeTree::with_count(1280, 800, 3).with_second_screen();
+        let (result, commands, tree) = run_arrange(tree, Arrange::Layout(layout.clone(), None));
+        let tiles = result.unwrap().unwrap();
+        assert_eq!((tiles.focus, &*tiles.on), (0, "HDMI-A-1"));
+        assert_eq!((tiles.total.x, tiles.total.width), (1280, 1920));
+        assert_eq!(tiles.outputs.len(), 2);
+        assert_eq!((tiles.slots[0].x, tiles.slots[0].width), (1280, 1920));
+        assert_eq!((tiles.slots[1].x, tiles.slots[1].width), (0, 640));
+        let moves = |commands: &[String]| {
+            let to = |command: &&String| command.contains("move container to output");
+            commands.iter().filter(to).count()
+        };
+        assert_eq!(moves(&commands), 1, "{commands:?}");
+
+        // Again, and nothing has to move.
+        let (result, commands, tree) = run_arrange(tree, Arrange::Layout(layout.clone(), None));
+        result.unwrap();
+        assert_eq!(moves(&commands), 0, "{commands:?}");
+
+        // Focus mode covers one screen and leaves the other.
+        let (result, _, tree) = run_arrange(tree, Arrange::Layout(layout, Some(0)));
+        assert_eq!(result.unwrap().unwrap().on, "HDMI-A-1");
+        assert!(
+            tree.all_leaves()
+                .iter()
+                .all(|leaf| leaf.fullscreen_mode == 0)
+        );
+        assert_eq!(tree.away.unwrap().all_leaves()[0].fullscreen_mode, 1);
+    }
+
+    #[test]
+    fn a_screen_that_isnt_there_is_refused() {
+        let layout = over_two_screens();
+        let tree = FakeTree::with_count(1280, 800, 3);
+        let (result, commands, _) = run_arrange(tree, Arrange::Layout(layout, None));
+        assert!(result.is_err());
+        assert!(commands.is_empty(), "{commands:?}");
+    }
+
+    #[test]
+    fn one_view_goes_to_the_screen_it_was_put_on() {
+        let tree = FakeTree::with_count(1280, 800, 1).with_second_screen();
+        let request = Arrange::Solo {
+            fullscreen: false,
+            screen: Some("HDMI-A-1".into()),
+        };
+        let (result, _, _) = run_arrange(tree, request);
+        let tiles = result.unwrap().unwrap();
+        assert_eq!((&*tiles.on, tiles.slots[0].width), ("HDMI-A-1", 1920));
     }
 }

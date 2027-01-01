@@ -47,7 +47,7 @@ pub(in crate::app::overlays) fn draw_dropdowns(f: &mut Frame, app: &App, area: R
         &mut menu,
     );
     let mut hits = app.bar_hits.borrow_mut();
-    hits.retain(|(_, h)| matches!(h, BarHit::Tile(_) | BarHit::Title(_)));
+    hits.retain(|(_, h)| matches!(h, BarHit::Tile(_) | BarHit::Desk(_) | BarHit::Title(_)));
     for (i, r) in &menu.rows {
         hits.push((*r, BarHit::Row(*i)));
     }
@@ -148,7 +148,7 @@ impl StatefulWidget for MenuList<'_> {
         let h = to_u16(shown);
         let x = x.min(area.right().saturating_sub(w));
         let rect = Rect::new(x, y, w, h);
-        let background = PanelBackground::new(area, linux_console, t);
+        let background = PanelBackground::new(linux_console, t);
         let inner = panel_inner(rect);
         let band = background.band;
         background.render(rect, buf);

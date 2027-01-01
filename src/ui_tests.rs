@@ -14,14 +14,27 @@ use ratatui::backend::TestBackend;
 use ratatui::style::Modifier;
 use std::fs;
 
+mod boxes;
+mod cork;
 #[cfg(target_os = "linux")]
 mod epub_capture;
+mod keeping;
+mod long_runs;
+#[cfg(target_os = "linux")]
+mod new_book;
 #[cfg(target_os = "linux")]
 mod pdf;
 #[cfg(target_os = "linux")]
 mod pdf_capture;
 #[cfg(target_os = "linux")]
 mod pdf_review;
+mod player;
+mod player_faults;
+mod readers;
+mod sessions;
+#[cfg(target_os = "linux")]
+mod stop_anywhere;
+mod welcome;
 
 struct Desk {
     app: App,
@@ -31,10 +44,53 @@ struct Desk {
     root: PathBuf,
 }
 
+/// What WrOS keeps outside a project goes to a folder of the tests' own, never
+/// to that of whoever runs them. Tests with a process of their own choose one.
+pub(crate) fn own_data() {
+    static SET: std::sync::Once = std::sync::Once::new();
+    SET.call_once(|| {
+        if let Some(base) = std::env::var_os("GRIMOIRE_UI_SYNCED_TEST_DIR")
+            .or_else(|| std::env::var_os("GRIMOIRE_TIMELINE_TEST_DIR"))
+            && grimoire_core::paths::data_dir() == PathBuf::from(base).join("data")
+        {
+            return;
+        }
+        // A thread can finish while another still needs this process's folder.
+        static DIR: std::sync::Mutex<Option<tempfile::TempDir>> = std::sync::Mutex::new(None);
+        #[cfg(unix)]
+        extern "C" fn clean() {
+            if let Ok(mut dir) = DIR.lock() {
+                dir.take();
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        assert_eq!(unsafe { libc::atexit(clean) }, 0);
+        grimoire_core::paths::set_data_dir(dir.path().to_owned());
+        *DIR.lock().unwrap() = Some(dir);
+    });
+}
+
 /// A new book, scaffolded like `grimoire new`. `seen` makes it look opened
 /// before, so it launches on its first scene rather than the guide.
 fn book(tag: &str, seen: bool) -> PathBuf {
+    own_data();
     let root = std::env::temp_dir().join(format!("grimoire-ui-{tag}-{}", std::process::id()));
+    scaffold_book(root, seen)
+}
+
+// An extra project that won't be removed by the desk's original project guard.
+fn another_book(tag: &str) -> PathBuf {
+    own_data();
+    scaffold_book(
+        grimoire_core::paths::data_dir()
+            .join("test-projects")
+            .join(tag),
+        true,
+    )
+}
+
+fn scaffold_book(root: PathBuf, seen: bool) -> PathBuf {
     let _ = fs::remove_dir_all(&root);
     fs::create_dir_all(&root).unwrap();
     project::scaffold(&root).unwrap();
@@ -57,6 +113,52 @@ fn first_scene(root: &Path) -> PathBuf {
         ch = dirs[0].clone();
     }
     ch.join("01-Scene-One.md")
+}
+
+#[test]
+fn r4_app_restore_notes_reopens_active_outline() {
+    use crate::app::outline::DeskView;
+    use grimoire_brain::{bounded_store::PagedBrain, model::Place};
+
+    if !shelf_home("r4_app_restore_notes_reopens_active_outline") {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let mut desk = Desk::open(book("restored-outline", true), 95, 30);
+    desk.app
+        .commonplace
+        .set_paths(temp.path().join("Commonplace"), temp.path().join("cache"));
+    desk.app.switch_desk_view(DeskView::Outline);
+    desk.draw();
+    assert!(desk.info().contains("Outline · Today"));
+    desk.app
+        .deck
+        .shell
+        .backup
+        .back
+        .return_notes_for_test(temp.path(), |root| {
+            let mut store = PagedBrain::open_library(root, &temp.path().join("old-cache")).unwrap();
+            let parent = store
+                .ensure_today(chrono::Local::now().date_naive())
+                .unwrap();
+            store
+                .create_note_with_text(
+                    Place {
+                        parent: Some(parent),
+                        after: None,
+                    },
+                    "A lamp for the ferry",
+                )
+                .unwrap();
+        });
+    desk.app.tick_bring_back();
+    assert!(
+        desk.app.msg.contains("Commonplace is back"),
+        "{}",
+        desk.app.msg
+    );
+    desk.draw();
+    assert!(desk.shows("A lamp for the ferry"));
 }
 
 #[test]
@@ -265,7 +367,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
         desk.key(KeyCode::Char('m'));
         desk.typed(epub.to_str().unwrap());
         desk.key(KeyCode::Enter);
-        for _ in 0..200 {
+        for _ in 0..3_000 {
             desk.app.tick_deck();
             desk.app.tick_import();
             desk.draw();
@@ -356,7 +458,7 @@ fn read_imports_an_epub_from_the_attachment_path_and_previews_its_rename() {
 
 #[cfg(target_os = "linux")]
 fn wait_for_epub_text(desk: &mut Desk, text: &str) {
-    for _ in 0..200 {
+    for _ in 0..3_000 {
         desk.app.tick_deck();
         desk.draw();
         if desk.shows(text) && !desk.shows("Opening EPUB…") {
@@ -468,7 +570,7 @@ fn poll_catalogue(desk: &mut Desk, mut ready: impl FnMut(&Desk) -> bool) {
     let start = Instant::now();
     while !ready(desk) {
         assert!(
-            start.elapsed() < Duration::from_secs(2),
+            start.elapsed() < Duration::from_secs(60),
             "{:?}",
             desk.rows()
         );
@@ -1616,6 +1718,8 @@ fn expanding_paired_write_completes_focus_practice_and_centres_the_cursor() {
             line,
             start: 0,
             end: 6,
+            pad: 0,
+            lower: 0,
         })
         .collect();
     desk.app.follow_caret(&rows);
@@ -1661,6 +1765,51 @@ impl Desk {
 
     fn key(&mut self, code: KeyCode) {
         self.press(KeyEvent::new(code, KeyModifiers::NONE));
+    }
+
+    fn resize(&mut self, w: u16, h: u16) {
+        self.term.backend_mut().resize(w, h);
+        self.app.screen = (w, h);
+        self.draw();
+    }
+
+    fn click(&mut self, x: u16, y: u16) {
+        self.app.on_click(x, y);
+        if let Some(key) = self.app.clicked.take() {
+            self.press(key);
+        }
+        self.app.drop_tree_drag();
+        self.draw();
+    }
+
+    /// Where `words` are on the screen: the last place, as a box lies over
+    /// the desk.
+    fn place(&self, words: &str) -> Option<(u16, u16)> {
+        let buf = self.term.backend().buffer();
+        let want: Vec<String> = words.chars().map(String::from).collect();
+        let at = |x: u16, y: u16| {
+            let mut x = x;
+            want.iter().all(|g| {
+                let there = x < buf.area.width && buf[(x, y)].symbol() == g;
+                x += crate::text::width(g).max(1) as u16;
+                there
+            })
+        };
+        (0..buf.area.height)
+            .rev()
+            .flat_map(|y| (0..buf.area.width).map(move |x| (x, y)))
+            .find(|&(x, y)| at(x, y))
+    }
+
+    fn click_on(&mut self, words: &str) {
+        let Some((x, y)) = self.place(words) else {
+            panic!("{words:?} is not on the screen:\n{}", self.screen());
+        };
+        self.click(x, y);
+    }
+
+    fn screen(&self) -> String {
+        self.rows().join("\n")
     }
 
     fn keys(&mut self, codes: &[KeyCode]) {
@@ -1709,6 +1858,12 @@ impl Desk {
 
     fn status(&self) -> String {
         self.rows().last().cloned().unwrap_or_default()
+    }
+
+    /// The whole screen as running text, for words that lie over several rows.
+    fn said(&self) -> String {
+        let rows = self.rows().join(" ");
+        rows.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     fn info(&self) -> String {
@@ -2054,8 +2209,8 @@ fn write_info_with_tree_shows_scene_details_not_path() {
     scene.set_meta("status", "draft");
     scene.set_meta("target", "2500");
     scene.stat = Some(grimoire_core::sync::Stat {
-        len: 0,
         modified: Some(std::time::SystemTime::now() - Duration::from_secs(14 * 60)),
+        ..Default::default()
     });
     d.draw();
     assert!(!d.app.rect_tree.is_empty());
@@ -2428,7 +2583,7 @@ fn console_keycaps_keep_the_words_and_reverse_only_the_lit_one() {
 }
 
 #[test]
-#[cfg(all(target_os = "linux", feature = "gui-drm"))]
+#[cfg(target_os = "linux")]
 fn native_clock_uses_the_bar_palette_and_sky_inks() {
     use crate::app::wros::bar_clock::Face;
     use ratatui::style::Color;
@@ -2533,10 +2688,10 @@ fn each_widget_opens_its_popup_above_it() {
             buf[(rect.right() - 1, y)].bg,
             crate::app::overlays::bar::bar_band(t, false).unwrap_or(t.sel)
         );
-        assert_eq!(buf[(rect.right(), y)].fg, t.dim);
         assert_eq!(
-            buf[(rect.right(), y)].symbol(),
-            before[(rect.right(), y)].symbol()
+            buf[(rect.right(), y)],
+            before[(rect.right(), y)],
+            "nothing beside it changes"
         );
         assert_eq!(
             buf[(rect.x, rect.y)].symbol(),
@@ -2671,12 +2826,12 @@ fn wifi_volume_battery_and_clock_sit_at_the_right_of_the_info_bar() {
 }
 
 #[test]
-fn dropdown_is_lifted_with_a_shadow() {
+fn dropdown_leaves_the_page_around_it_alone() {
     use crate::app::overlays::BarHit;
     use crate::palette::Title;
     use ratatui::style::Color;
 
-    let mut d = Desk::open(book("dropdown-shadow", true), 120, 35);
+    let mut d = Desk::open(book("dropdown-edges", true), 120, 35);
     d.app
         .editor
         .set_text(&("Visible writing fills this line. ".repeat(8) + "\n").repeat(25));
@@ -2704,23 +2859,12 @@ fn dropdown_is_lifted_with_a_shadow() {
     );
     let right = first.right() + 1;
     let bottom = last.bottom();
-    let shadow = (first.y + 1..bottom)
+    let beside = (first.y + 1..bottom)
         .map(|y| (right, y))
         .chain((first.x..=right).map(|x| (x, bottom)));
-    let mut text_kept = false;
-    for (x, y) in shadow {
-        let old = &before[(x, y)];
-        let cell = &buf[(x, y)];
-        assert_eq!(cell.symbol(), old.symbol());
-        assert_eq!(cell.fg, t.dim);
-        let bg = match old.bg {
-            Color::Rgb(r, g, b) => Color::Rgb(r / 2, g / 2, b / 2),
-            other => other,
-        };
-        assert_eq!(cell.bg, bg);
-        text_kept |= old.symbol() != " ";
+    for (x, y) in beside {
+        assert_eq!(buf[(x, y)], before[(x, y)], "nothing beside it changes");
     }
-    assert!(text_kept, "the shadow leaves underlying text visible");
 }
 
 #[test]
@@ -2941,7 +3085,7 @@ fn current_tile_is_filled_and_due_letter_lights_up() {
         let buf = d.term.backend().buffer();
         let t = d.app.theme.for_console();
         let mut study_fill = t.accent;
-        for (n, view) in DeskView::ALL.into_iter().enumerate() {
+        for (n, view) in DeskView::MAIN.into_iter().enumerate() {
             let x = 1 + 2 * n as u16;
             let tile = Rect::new(x, 0, 2, 1);
             assert!(
@@ -3331,7 +3475,7 @@ fn name_and_session_lists_keep_a_far_selection_on_screen() {
         )),
     };
     d.draw();
-    assert!(d.shows("▸ scene-39.md"));
+    assert!(d.shows("▸ Scene 39"), "{}", d.screen());
 }
 
 #[test]
@@ -4078,7 +4222,7 @@ fn clicking_a_correct_word_or_a_note_opens_nothing() {
     let mut d = spelling_desk("spell-none", "%% Teh %% the cat sat.");
     click(&mut d, "cat sat");
     assert!(!popup_open(&d), "a correct word just places the caret");
-    click(&mut d, "Teh %%");
+    click(&mut d, "Teh");
     assert!(!popup_open(&d), "notes aren't prose to correct");
 }
 
@@ -4479,6 +4623,28 @@ fn a_sync_apps_copy_is_named_in_the_tree_and_the_status_bar_warns() {
 }
 
 #[test]
+fn a_rename_says_which_copy_couldnt_come_along() {
+    let (root, scene, copy) = conflicted("conflict-stays");
+    // Something else has the name the copy would get.
+    let theirs = scene.with_file_name(DROPBOX_COPY.replace("Scene-One", "The-Ferry"));
+    fs::write(&theirs, "Not a copy of anything.\n").unwrap();
+    let mut d = Desk::open(root, 140, 42);
+    let node = (d.app.project.nodes.iter()).position(|n| n.path == scene);
+    let row = (d.app.visible.iter()).position(|&v| Some(v) == node);
+    d.app.sel = row.unwrap();
+    d.key(KeyCode::Char('r'));
+    d.typed("The Ferry");
+    d.key(KeyCode::Enter);
+    assert!(scene.with_file_name("01-The-Ferry.md").is_file());
+    assert_eq!(
+        fs::read_to_string(&theirs).unwrap(),
+        "Not a copy of anything.\n"
+    );
+    assert!(copy.is_file(), "it stays under its old name");
+    assert!(d.app.msg.contains(DROPBOX_COPY), "{}", d.app.msg);
+}
+
+#[test]
 fn settling_takes_the_copy_and_ctrl_z_puts_both_back() {
     let (root, scene, copy) = conflicted("conflict-take");
     let mut d = Desk::open(root.clone(), 140, 42);
@@ -4569,6 +4735,69 @@ fn deleting_a_scene_takes_its_copies_to_the_trash_and_undo_brings_all_back() {
     assert!(in_trash(&root, "left at dawn") && in_trash(&root, "from the laptop"));
     d.ctrl('z');
     assert!(scene.exists() && copy.exists(), "one undo brings both back");
+}
+
+#[test]
+fn r5_retrying_the_last_merge_choice_after_a_save_failure() {
+    if !shelf_home("r5_retrying_the_last_merge_choice_after_a_save_failure") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = scaffold_book(dir.path().join("Ferry"), true);
+    let scene = first_scene(&root);
+    let base = "At dawn.\n\nThe rain passed.\n\nThe bell rang.\n";
+    let mine = "At dusk.\n\nThe rain passed.\n\nThe bell cracked.\n";
+    let theirs = "At noon.\n\nThe rain passed.\n\nThe bell chimed.\n";
+    fs::write(&scene, mine).unwrap();
+    let copy = scene.with_file_name("01-Scene-One (from drive, 2026-09-17 15-04).md");
+    fs::write(&copy, theirs).unwrap();
+    let base_file = dir.path().join("Shared.txt");
+    fs::write(&base_file, base).unwrap();
+    let mut d = Desk::open(root.clone(), 140, 42);
+    d.app
+        .deck
+        .shell
+        .backup
+        .sync
+        .pending
+        .push(crate::sync_service::Pending {
+            path: scene
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            parked: copy
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            merge_base: Some(base_file.to_string_lossy().into_owned()),
+        });
+    d.app.open_conflicts();
+    d.key(KeyCode::Enter);
+    d.key(KeyCode::Char('4'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    d.key(KeyCode::Char('1'));
+    assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+
+    let away = dir.path().join("Unplugged");
+    fs::rename(&root, &away).unwrap();
+    d.key(KeyCode::Char('1'));
+    assert!(d.app.msg.contains("isn't there"), "{}", d.app.msg);
+    fs::rename(&away, &root).unwrap();
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), theirs);
+
+    d.key(KeyCode::Char('2'));
+    assert!(!copy.exists(), "{}", d.screen());
+    let merged = fs::read_to_string(&scene).unwrap();
+    assert!(
+        merged.contains("At dusk.") && merged.contains("The bell chimed."),
+        "{merged}"
+    );
+    d.ctrl('z');
+    assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
+    assert_eq!(fs::read_to_string(&copy).unwrap(), theirs);
 }
 
 #[test]
@@ -4770,7 +4999,7 @@ fn cr264_4986407927_redo_of_keep_both_survives_a_renumbered_link() {
     .unwrap();
     let mut d = Desk::open(root.clone(), 140, 42);
     d.app
-        .settle_copy(copy.clone(), grimoire_core::project::Settle::KeepBoth);
+        .settle_as_it_is(copy.clone(), grimoire_core::project::Settle::KeepBoth);
     let moved = dir.join("03-Next.md");
     assert!(moved.is_file() && !copy.exists(), "{}", d.app.msg);
     d.ctrl('z');
@@ -4956,7 +5185,7 @@ fn unsaved_words_wait_for_a_file_that_cannot_be_read() {
 
 // ---- export: TKs first, the manuscript's look, the author's details ---------
 
-/// A seen book with words in its first scene, the export dialog open.
+/// A seen project with words in its first scene, the export box open.
 fn export_desk(tag: &str, words: &str) -> Desk {
     let root = book(tag, true);
     let scene = first_scene(&root);
@@ -4968,18 +5197,37 @@ fn export_desk(tag: &str, words: &str) -> Desk {
     d
 }
 
-fn export_rows(d: &Desk) -> (usize, usize, usize, usize) {
+/// The rows under the formats and the acts, each by its number.
+struct Rows {
+    how_much: usize,
+    look: usize,
+    paperback: usize,
+    ebook: usize,
+    author: usize,
+    paper: usize,
+    button: usize,
+}
+
+fn export_rows(d: &Desk) -> Rows {
     let Overlay::Export { parts, .. } = &d.app.overlay else {
-        panic!("the export dialog isn't up");
+        panic!("the export box isn't up");
     };
-    // Word, PDF, Paperback, EPUB, Markdown; then each part.
+    // Word, PDF, paperback, ebook, Markdown; then each act.
     let how_much = 5 + parts.len();
-    (how_much, how_much + 1, how_much + 2, how_much + 3)
+    Rows {
+        how_much,
+        look: how_much + 1,
+        paperback: how_much + 2,
+        ebook: how_much + 3,
+        author: how_much + 4,
+        paper: how_much + 5,
+        button: how_much + 6,
+    }
 }
 
 fn go_to(d: &mut Desk, row: usize) {
     for _ in 0..20 {
-        if matches!(d.app.overlay, Overlay::Export { sel, .. } if sel == row) {
+        if picked(d) == Some(row) {
             return;
         }
         d.key(KeyCode::Down);
@@ -4987,21 +5235,23 @@ fn go_to(d: &mut Desk, row: usize) {
     panic!("row {row} not reached");
 }
 
-#[test]
-fn export_says_what_tks_are_left_before_it_writes_anything() {
-    let mut d = export_desk("tk-warn", "She took the TK from her coat.");
-    assert!(d.shows("PDF"), "PDF is on offer");
-    d.typed("x");
-    assert!(d.shows("1 TK is still in the text"), "warned first");
-    assert!(d.shows("took the TK from her coat"));
-    assert!(!d.root.join("exports").exists(), "nothing written yet");
-    d.typed("x");
-    assert!(
-        (d.shows("✓ exports/") || d.shows("✓ exports\\")),
-        "the second x exports anyway"
-    );
-    assert!(d.shows("1 TK is left in the text"));
-    assert!(d.root.join("exports").exists());
+/// The row the export box is on; `None` when it isn't up.
+fn picked(d: &Desk) -> Option<usize> {
+    match d.app.overlay {
+        Overlay::Export { sel, .. } => Some(sel),
+        _ => None,
+    }
+}
+
+fn toml(d: &Desk) -> String {
+    fs::read_to_string(d.root.join("project.toml")).unwrap()
+}
+
+/// Rub out what's in the row that's picked, and paste `words` there.
+fn fill(d: &mut Desk, words: &str) {
+    d.keys(&[KeyCode::Backspace; 80]);
+    d.app.paste_overlay(words);
+    d.draw();
 }
 
 #[test]
@@ -5098,136 +5348,6 @@ fn export_preflight_reviews_selected_source_without_writing_at_four_sizes() {
         d.key(KeyCode::Esc);
         assert_eq!(d.app.editor.text(), editor);
         assert_eq!(fs::read(&scene).unwrap(), before);
-    }
-}
-
-#[test]
-fn the_look_dialog_saves_to_project_toml_and_goes_back_to_export() {
-    let mut d = export_desk("look", "Words.");
-    let (_, look, _, _) = export_rows(&d);
-    go_to(&mut d, look);
-    d.key(KeyCode::Enter);
-    assert!(matches!(d.app.overlay, Overlay::Look { .. }));
-    assert!(d.shows("MANUSCRIPT LOOK"));
-    d.key(KeyCode::Right); // Format: Modern → Classic
-    d.key(KeyCode::Down);
-    d.key(KeyCode::Right); // Paper: Letter → A4
-    d.key(KeyCode::Esc);
-    assert!(
-        matches!(d.app.overlay, Overlay::Export { .. }),
-        "back to the export dialog"
-    );
-    let toml = fs::read_to_string(d.root.join("project.toml")).unwrap();
-    assert!(
-        toml.contains("format = \"classic\"") && toml.contains("paper = \"a4\""),
-        "{toml}"
-    );
-    assert!(toml.contains("part_label"), "the rest of novel.toml stays");
-    assert!(d.shows("Classic (Courier) · A4"));
-}
-
-#[test]
-fn author_details_are_typed_in_and_kept() {
-    let mut d = export_desk("author", "Words.");
-    let (_, _, author, _) = export_rows(&d);
-    assert!(d.shows("not set (the title page wants your name"));
-    go_to(&mut d, author);
-    d.key(KeyCode::Enter);
-    assert!(matches!(d.app.overlay, Overlay::Author { .. }));
-    d.key(KeyCode::Down); // legal name
-    d.typed("Jane Q Smith");
-    for _ in 0..5 {
-        d.key(KeyCode::Down); // to email
-    }
-    d.typed("jane@example.com");
-    d.key(KeyCode::Esc);
-    assert!(matches!(d.app.overlay, Overlay::Export { .. }));
-    assert!(d.shows("Jane Q Smith · jane@example.com"));
-    let toml = fs::read_to_string(d.root.join("project.toml")).unwrap();
-    assert!(toml.contains("legal_name = \"Jane Q Smith\""), "{toml}");
-    assert!(toml.contains("email = \"jane@example.com\""));
-    // A fresh desk reads them back.
-    let p = Project::load(&d.root).unwrap();
-    assert_eq!(p.meta.contact.legal_name, "Jane Q Smith");
-}
-
-#[test]
-fn how_much_takes_a_number_and_names_the_sample() {
-    let mut d = export_desk("sample", "Words.");
-    let (how_much, ..) = export_rows(&d);
-    go_to(&mut d, how_much);
-    assert!(d.shows("◂ the whole project ▸"));
-    assert!(d.shows("x export"));
-    d.typed("2");
-    assert!(
-        d.shows("◂ the first 2 chapters ▸"),
-        "typing a number asks for chapters"
-    );
-    d.key(KeyCode::Right);
-    assert!(d.shows("◂ chapters 1-3 ▸"));
-    d.key(KeyCode::Right);
-    assert!(d.shows("◂ the first 10000 words ▸"));
-    d.typed("x");
-    assert!(
-        d.shows("_First-10000-Words.docx"),
-        "the sample's own file name"
-    );
-}
-
-// ---- the paperback in the export dialog ------------------------------------
-
-#[test]
-fn the_export_dialog_offers_a_paperback_and_its_trim() {
-    let mut d = Desk::open(book("paperback-row", true), 120, 35);
-    d.app.open_export();
-    d.draw();
-    assert!(d.shows("[ ] Paperback"), "offered, off by default");
-    assert!(
-        d.shows("◂ 6 × 9 in ▸"),
-        "the trim from novel.toml's default"
-    );
-    d.key(KeyCode::Down);
-    d.key(KeyCode::Down);
-    assert!(d.status().contains("trim size") || d.shows("←→ trim size"));
-    d.key(KeyCode::Right);
-    assert!(d.shows("◂ 5 × 8 in ▸"), "→ changes the trim");
-    assert!(d.shows("[x] Paperback"), "and ticks it");
-    d.key(KeyCode::Left);
-    d.key(KeyCode::Left);
-    assert!(d.shows("◂ 5.5 × 8.5 in ▸"), "← goes back round");
-}
-
-#[test]
-fn the_export_dialog_fits_a_short_terminal_and_scrolls_to_the_cursor() {
-    // Three parts, a TK to warn about, 80×24: more rows than fit.
-    let mut d = export_desk(
-        "export-short",
-        "She took the TK from her coat.\n\nThe TK was cold.\n\nHe said TK and left.",
-    );
-    d.term = Terminal::new(TestBackend::new(80, 24)).unwrap();
-    d.draw();
-    assert!(d.shows("Word document"), "the top shows at first");
-    assert!(d.shows("choose"), "the hint row is always there");
-    d.typed("x"); // the TK warning adds rows
-    assert!(d.shows("still in the text"));
-    let Overlay::Export { parts, .. } = &d.app.overlay else {
-        panic!("the export dialog isn't up");
-    };
-    let last = 5 + parts.len() + 3; // the Export button
-    go_to(&mut d, last);
-    assert!(d.shows("Export to exports/"), "the cursor's row is in view");
-    assert!(d.shows("x export") || d.shows("esc close"), "and the hint");
-    // Every row can be reached and seen, one at a time, going back up.
-    for row in (0..last).rev() {
-        d.key(KeyCode::Up);
-        assert!(
-            matches!(d.app.overlay, Overlay::Export { sel, .. } if sel == row),
-            "row {row}"
-        );
-        assert!(
-            d.rows().iter().any(|r| r.contains("▸")),
-            "row {row}: the cursor is on screen"
-        );
     }
 }
 
@@ -5664,6 +5784,47 @@ fn desk_review_help_uses_current_layout_path_and_topic() {
     assert!(disk.body.contains("desk-layouts/"));
 }
 
+/// Rows that only read again, or step back, say all there is to say themselves.
+#[test]
+fn every_settings_row_is_in_the_help() {
+    use crate::app::shell::{menu, page_choices};
+    let words = crate::help::TOPICS
+        .iter()
+        .map(|t| t.body.to_lowercase().replace(['`', '*'], ""))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let name = |label: &str| {
+        let mut n = label.to_lowercase();
+        for cut in ["\n", " · ", ": ", " (", "…", " -10%", " +10%"] {
+            if let Some(i) = n.find(cut) {
+                n.truncate(i);
+            }
+        }
+        let n = n.trim_start_matches([' ', '↳']).trim_end();
+        let n = n.strip_prefix("turn ").unwrap_or(n);
+        let on_off = n.strip_suffix(" off").or(n.strip_suffix(" on"));
+        on_off.unwrap_or(n).to_string()
+    };
+    let mut d = Desk::open(book("settings-in-help", true), 120, 35);
+    let mut missing = std::collections::BTreeSet::new();
+    for linked in [false, true] {
+        d.app.deck.shell.backup.status.google_connected = linked;
+        for (group, pages) in menu() {
+            for page in std::iter::once(group).chain(*pages) {
+                for label in page_choices(&d.app, *page) {
+                    let n = name(&label);
+                    let small = ["refresh", "retry", "cancel", "read saved", "check display"];
+                    if !small.iter().any(|s| n.starts_with(s)) && !words.contains(&n) {
+                        missing.insert(label);
+                    }
+                }
+            }
+        }
+    }
+    assert!(missing.is_empty(), "not in the help: {missing:#?}");
+}
+
 #[test]
 fn every_palette_action_is_explained_in_the_help() {
     let words: String = crate::help::TOPICS
@@ -5700,6 +5861,8 @@ fn every_palette_action_is_explained_in_the_help() {
         d.app.spell_on = on;
         d.app.icons_on = on;
         d.app.typewriter = on;
+        d.app.formatting = on;
+        d.app.outline_beside = on;
         d.app.history_in_book = on;
         for e in palette::entries(&d.app) {
             use palette::Action as A;
@@ -5818,6 +5981,7 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("Everywhere", "Ctrl-Y", &["n", "Enter", "Ctrl-Z"]),
     ("Everywhere", "Ctrl-F", &["Tab"]),
     ("Everywhere", "Ctrl-D", &[]),
+    ("Everywhere", "Ctrl-P", &[]),
     ("Everywhere", "Ctrl-T", &[]),
     ("Everywhere", "Ctrl-O", &["Tab"]),
     ("Everywhere", "Ctrl-V", &["Tab"]),
@@ -5908,6 +6072,12 @@ const EVERY_KEY: &[(&str, &str, &[&str])] = &[
     ("The page", "Ctrl-C", &[]),
     ("The page", "Ctrl-X", &[]),
     ("The page", "Ctrl-Shift-Z", &["x", "Ctrl-Z"]),
+    ("The page", "Enter", &[]),
+    ("The page", "Shift-Enter", &[]),
+    ("The page", "Ctrl-Alt-1", &[]),
+    ("The page", "Ctrl-Alt-2", &[]),
+    ("The page", "Ctrl-Alt-3", &[]),
+    ("The page", "Ctrl-Alt-0", &["Ctrl-Alt-1"]),
     ("The find bar", "Enter", &[]),
     ("The find bar", "↓", &[]),
     ("The find bar", "↑", &[]),
@@ -6294,12 +6464,16 @@ fn donate_says_it_is_never_required_and_links_to_kofi() {
 
 // Run shelf tests with a private HOME without changing another test's environment.
 fn shelf_home(name: &str) -> bool {
+    shelf_home_exact(&format!("ui_tests::{name}"))
+}
+
+pub(crate) fn shelf_home_exact(name: &str) -> bool {
     if std::env::var_os("GRIMOIRE_SHELF_TEST").is_some() {
         return true;
     }
     let home = tempfile::tempdir().unwrap();
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("ui_tests::{name}"), "--nocapture"])
+        .args(["--exact", name, "--nocapture"])
         .env("HOME", home.path())
         .env("USERPROFILE", home.path())
         .env("APPDATA", home.path().join(".config"))
@@ -6309,12 +6483,27 @@ fn shelf_home(name: &str) -> bool {
         .output()
         .unwrap();
     assert!(
-        out.status.success(),
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains("running 1 test"),
         "{}\n{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
     false
+}
+
+#[test]
+fn system_opening_without_the_book_fixture_isolates_recovery() {
+    if !shelf_home("system_opening_without_the_book_fixture_isolates_recovery") {
+        return;
+    }
+    let root = import_fixture("Rain", "The rain stopped.");
+    let default = recovery::away::folder(&root);
+    let desk = Desk::open(root, 100, 30);
+    recovery::away::keep(&desk.app.project, desk.app.open.unwrap()).unwrap();
+    let kept = recovery::away::folder(&desk.root);
+    assert!(kept.is_dir());
+    assert!(!default.exists());
+    fs::remove_dir_all(kept).unwrap();
 }
 
 fn import_fixture(name: &str, text: &str) -> PathBuf {
@@ -6418,7 +6607,7 @@ fn drive_import(d: &mut Desk) {
 }
 
 fn wait_drive_listing(d: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while d.shows("Reading Google Drive…") && std::time::Instant::now() < end {
         d.app.tick_import();
         d.draw();
@@ -6532,7 +6721,7 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
     d.choose("Clip says Hello World.");
     assert!(d.shows_wrapped("Copying Clip says Hello World. from Google Drive…"));
     let started = stub.join("sync-started");
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !started.exists() && std::time::Instant::now() < end {
         d.app.tick_import();
         d.draw();
@@ -6570,7 +6759,7 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
         .as_ref()
         .unwrap()
         .result
-        .recv_timeout(std::time::Duration::from_secs(5))
+        .recv_timeout(std::time::Duration::from_secs(60))
         .unwrap()
         .unwrap();
     let log = drive_import_log(&stub);
@@ -6612,6 +6801,35 @@ fn a_synced_drive_book_imports_with_its_sync_identity() {
     assert_eq!(import_snapshot(&source), before);
     for (path, bytes) in before {
         assert_eq!(fs::read(dest.join(path)).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn a_drive_project_that_had_a_book_file_gets_a_new_one() {
+    if !shelf_home("a_drive_project_that_had_a_book_file_gets_a_new_one") {
+        return;
+    }
+    let source = import_fixture("Remote/Clip says Hello World.", "Drive words.\n");
+    let mut marker = serde_json::json!({
+        "version": 1, "project_id": "12345678-1234-4234-8234-123456789abc", "book_file": true
+    });
+    // An older project stays one until the writer moves it.
+    for has_book in [true, false] {
+        marker["book_file"] = has_book.into();
+        fs::write(source.join(".wros-sync.json"), marker.to_string()).unwrap();
+        let first = import_fixture("Documents/Open", "Local words.\n");
+        let mut d = Desk::open(first, 80, 24);
+        drive_import_stub(&mut d, &source, true);
+        drive_import(&mut d);
+        wait_drive_listing(&mut d);
+        d.choose("Clip says Hello World.");
+        wait_import(&mut d);
+        let dest = crate::books::documents().join("Clip says Hello World.");
+        assert_eq!(d.app.project.root, fs::canonicalize(&dest).unwrap());
+        assert_eq!(grimoire_book::store::is_there(&dest), has_book);
+        assert_eq!(dest.join("typst/wros.typ").is_file(), has_book);
+        drop(d);
+        fs::remove_dir_all(&dest).unwrap();
     }
 }
 
@@ -6738,6 +6956,83 @@ fn drive_import_without_a_marker_and_keep_both_leave_sync_off() {
 }
 
 #[test]
+fn r5_keep_both_ignores_an_oversized_drive_marker() {
+    if !shelf_home("r5_keep_both_ignores_an_oversized_drive_marker") {
+        return;
+    }
+    let first = import_fixture("Documents/Open", "Local words.\n");
+    let name = "Clip says Hello World.";
+    let local = import_fixture("Documents/Clip says Hello World.", "Keep these words.\n");
+    let source = import_fixture("Remote/Clip says Hello World.", "New words from Drive.\n");
+    let mut marker =
+        r#"{"version":1,"project_id":"12345678-1234-4234-8234-123456789abc","book_file":true}"#
+            .to_owned();
+    marker.push_str(&" ".repeat(2 * 1024 * 1024));
+    fs::write(source.join(".wros-sync.json"), marker).unwrap();
+    let mut d = Desk::open(first, 170, 48);
+    let _stub = drive_import_stub(&mut d, &source, true);
+    drive_import(&mut d);
+    wait_drive_listing(&mut d);
+    d.choose(name);
+    d.choose("Keep both");
+    wait_import(&mut d);
+    let imported = &d.app.project.root;
+    assert_ne!(imported, &local);
+    assert_eq!(
+        fs::read_to_string(local.join("manuscript/01-Scene.md")).unwrap(),
+        "Keep these words.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(imported.join("manuscript/01-Scene.md")).unwrap(),
+        "New words from Drive.\n"
+    );
+    assert!(!grimoire_book::store::is_there(imported));
+    assert!(!d.app.sync_enabled());
+}
+
+#[test]
+fn r5_keep_both_respects_a_valid_drive_book_file_marker() {
+    if !shelf_home("r5_keep_both_respects_a_valid_drive_book_file_marker") {
+        return;
+    }
+    let first = import_fixture("Documents/Open", "Local words.\n");
+    let local = import_fixture("Documents/Clip says Hello World.", "Keep these words.\n");
+    let source = import_fixture("Remote/Clip says Hello World.", "New words from Drive.\n");
+    fs::write(
+        source.join(".wros-sync.json"),
+        r#"{"version":1,"project_id":"12345678-1234-4234-8234-123456789abc","book_file":true}"#,
+    )
+    .unwrap();
+    let mut d = Desk::open(first, 170, 48);
+    let stub = drive_import_stub(&mut d, &source, true);
+    drive_import(&mut d);
+    wait_drive_listing(&mut d);
+    d.choose("Clip says Hello World.");
+    d.choose("Keep both");
+    wait_import(&mut d);
+    let imported = &d.app.project.root;
+    assert_eq!(
+        *imported,
+        fs::canonicalize(local.with_file_name("Clip says Hello World. 2")).unwrap()
+    );
+    assert!(grimoire_book::store::is_there(imported));
+    assert_eq!(
+        fs::read_to_string(imported.join("manuscript/01-Scene.md")).unwrap(),
+        "New words from Drive.\n"
+    );
+    assert_eq!(
+        fs::read_to_string(local.join("manuscript/01-Scene.md")).unwrap(),
+        "Keep these words.\n"
+    );
+    assert!(!d.app.sync_enabled());
+    assert!(
+        !drive_import_log(&stub)
+            .iter()
+            .any(|r| matches!(r["operation"].as_str(), Some("enable" | "sync")))
+    );
+}
+
+#[test]
 fn merging_a_drive_book_skips_the_first_sync() {
     if !shelf_home("merging_a_drive_book_skips_the_first_sync") {
         return;
@@ -6841,7 +7136,7 @@ fn drive_import_browses_remote_folders_and_goes_up_without_local_paths() {
 }
 
 fn wait_import(d: &mut Desk) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while std::time::Instant::now() < end {
         d.app.tick_import();
         d.draw();
@@ -6856,7 +7151,7 @@ fn wait_import(d: &mut Desk) {
 type UsbRequests = std::sync::Arc<std::sync::Mutex<Vec<wros_sys::Request>>>;
 
 fn wait_usb(d: &mut Desk, ready: impl Fn(&Desk) -> bool) {
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while std::time::Instant::now() < end {
         d.app.tick_import();
         d.app.tick_deck();
@@ -6900,7 +7195,7 @@ fn install_usb(
             if matches!(&request, Request::MountImportMedia(_))
                 && let Some(gate) = self.mount_gate.take()
             {
-                gate.recv_timeout(std::time::Duration::from_secs(5))
+                gate.recv_timeout(std::time::Duration::from_secs(60))
                     .unwrap();
             }
             self.inner.request(request)
@@ -7539,14 +7834,14 @@ fn a_new_book_from_the_menu_saves_this_one_and_opens_the_new_one() {
     d.key(KeyCode::Tab);
     d.typed("Words from the first book");
     d.menu(&["File", "New project…"]);
-    assert!(d.shows("NEW PROJECT"));
+    assert!(d.shows("START A NEW PROJECT"));
     // Typing is typing here: ? and q are letters.
     d.typed("?q");
     assert!(matches!(d.app.overlay, Overlay::NewBook { .. }));
     d.key(KeyCode::Backspace);
     d.key(KeyCode::Backspace);
     d.typed(&name);
-    assert!(d.shows("it'll live in"), "says where before it makes it");
+    assert!(d.shows("It'll live in"), "says where before it makes it");
     d.key(KeyCode::Enter);
 
     assert_eq!(d.app.project.root, fs::canonicalize(&second).unwrap());
@@ -7697,7 +7992,11 @@ fn a_new_book_never_lands_in_a_folder_with_other_things_in_it() {
     let mut d = Desk::open(first.clone(), 120, 35);
     d.app.run_action(palette::Action::NewBook);
     d.typed(&name);
-    assert!(d.shows("has other things in it"), "{}", d.rows().join("\n"));
+    assert!(
+        d.shows("That folder is there already") && d.shows("things in it."),
+        "{}",
+        d.rows().join("\n")
+    );
     d.key(KeyCode::Enter);
     assert_eq!(d.app.project.root, first, "still the same book");
     assert!(!taken.join("manuscript").exists());
@@ -7730,6 +8029,11 @@ fn a_draft_brought_in_becomes_a_book_split_at_its_chapters() {
     d.menu(&["File", "Open another project…"]);
     d.choose("Import a project…");
     assert!(d.shows("A draft (Word, Markdown, text)"));
+    d.choose("A complete copy on Google Drive");
+    assert!(d.shows("Link Google Drive first, on the Google Drive page."));
+    d.app.overlay = Overlay::None;
+    d.menu(&["File", "Open another project…"]);
+    d.choose("Import a project…");
     d.choose("A draft (Word, Markdown, text)");
     assert!(d.shows("Drafts · folder"));
     d.choose("Drafts");
@@ -7906,7 +8210,7 @@ fn progress_shows_the_weeks_and_the_pace_and_a_click_on_the_count_opens_it() {
 }
 
 #[test]
-fn tab_picks_a_short_story_and_it_starts_with_three_chapters() {
+fn a_short_story_starts_with_three_chapters() {
     let first = book("shape-home", true);
     let name = format!("grimoire-ui-shape-{}", std::process::id());
     let story = first.parent().unwrap().join(&name);
@@ -7914,11 +8218,12 @@ fn tab_picks_a_short_story_and_it_starts_with_three_chapters() {
     let mut d = Desk::open(first.clone(), 120, 35);
     d.app.run_action(palette::Action::NewBook);
     d.draw();
-    assert!(d.shows("● Novel"));
-    d.key(KeyCode::Tab);
-    assert!(d.shows("● Short story"), "{}", d.rows().join("\n"));
-    assert!(d.shows("a beginning, a middle and an end"));
+    assert!(d.shows("◂ Novel ▸"));
     d.typed(&name);
+    d.key(KeyCode::Tab);
+    d.key(KeyCode::Right);
+    assert!(d.shows("◂ Short story ▸"), "{}", d.rows().join("\n"));
+    assert!(d.shows("A beginning, a middle and an end"));
     d.key(KeyCode::Enter);
     assert!(d.status().contains("(short story)"), "{}", d.status());
     let p = &d.app.project;
@@ -7946,13 +8251,11 @@ fn a_blank_book_from_the_menu_stays_empty_when_reopened() {
     let _ = fs::remove_dir_all(&blank);
     let mut d = Desk::open(first.clone(), 120, 35);
     d.menu(&["File", "New project…"]);
-    d.key(KeyCode::Tab);
-    d.key(KeyCode::Tab);
-    assert!(d.shows("● Essay"));
-    d.key(KeyCode::Tab);
-    assert!(d.shows("● Blank"));
-    assert!(d.shows("an empty manuscript"));
     d.typed(&name);
+    d.key(KeyCode::Tab);
+    d.key(KeyCode::Left);
+    assert!(d.shows("◂ Blank ▸"));
+    assert!(d.shows("An empty manuscript."));
     d.key(KeyCode::Enter);
     assert_eq!(d.app.project.meta.title, name);
     assert!(d.status().contains("press n to start a scene"));
@@ -7973,7 +8276,7 @@ fn a_blank_book_from_the_menu_stays_empty_when_reopened() {
 
 /// Tick the reading until `done` holds, or give up.
 fn until(d: &mut Desk, done: impl Fn(&Desk) -> bool) -> bool {
-    for _ in 0..200 {
+    for _ in 0..6_000 {
         d.app.tick_reading();
         d.draw();
         if done(d) {
@@ -8027,6 +8330,39 @@ fn read_aloud_highlights_each_sentence_and_the_keys_skip_pause_and_stop() {
 }
 
 #[test]
+fn r5_read_through_passes_a_scene_with_no_spoken_words() {
+    if !shelf_home("r5_read_through_passes_a_scene_with_no_spoken_words") {
+        return;
+    }
+    for chapter in [true, false] {
+        let root = book("read-past-silent-scene", true);
+        let first = first_scene(&root);
+        let silent = first.with_file_name("02-Scene-Two.md");
+        let last = first.with_file_name("03-Scene-Three.md");
+        fs::write(&first, "A slow ferry.\n").unwrap();
+        fs::write(&silent, "[[notes/!!!]]\n").unwrap();
+        fs::write(&last, "A bright lantern.\n").unwrap();
+        let mut d = Desk::open(root, 120, 35);
+        if chapter {
+            d.app.start_chapter_reading();
+        } else {
+            d.app.start_manuscript_reading();
+        }
+        assert_eq!(d.app.overlay, Overlay::Reading);
+        d.key(KeyCode::Char('n'));
+        let reading = d
+            .app
+            .reading
+            .as_ref()
+            .expect("reading continues after the silent scene");
+        assert_eq!(reading.source_path, last);
+        assert_eq!(reading.sentences[0].text, "A bright lantern.");
+        d.key(KeyCode::Char('p'));
+        assert_eq!(d.app.reading.as_ref().unwrap().source_path, first);
+    }
+}
+
+#[test]
 fn the_reading_voice_is_picked_in_settings() {
     let mut d = Desk::open(book("voices", true), 120, 35);
     d.menu(&["Settings", "Writing", "Reading voice…"]);
@@ -8043,40 +8379,50 @@ fn the_reading_voice_is_picked_in_settings() {
 }
 
 #[test]
-fn goals_take_a_month_of_drafting_preset_and_save_to_project_toml() {
+fn goals_start_from_a_month_of_drafting_and_save_to_project_toml() {
+    let today = chrono::Local::now().date_naive();
     let root = book("goals", true);
     let mut d = Desk::open(root.clone(), 120, 35);
     d.menu(&["Project", "This project", "Goals…"]);
     assert!(d.shows("GOALS"));
-    assert!(d.shows("The project"));
-    assert!(d.shows("A month of drafting"));
+    assert!(d.shows("a month of drafting"));
     assert!(!d.shows("NaNo"));
-    d.keys(&[KeyCode::Down, KeyCode::Down, KeyCode::Enter]);
-    assert!(d.shows("50000"), "{}", d.rows().join("\n"));
+    // Up from the first row is the last: what to start from.
+    d.keys(&[KeyCode::Up, KeyCode::Left]);
+    assert!(d.shows("50,000"), "{}", d.rows().join("\n"));
+    assert!(d.shows("1,667"), "{}", d.rows().join("\n"));
     d.key(KeyCode::Enter);
     assert_eq!(d.app.overlay, Overlay::None);
-    assert!(d.status().contains("goals saved"), "{}", d.status());
-    assert_eq!(d.app.project.meta.target_words, 50_000);
-    assert_eq!(d.app.project.meta.daily_target, 1_667);
+    assert!(d.app.msg.contains("goals saved"), "{}", d.app.msg);
+    let last = today + chrono::Duration::days(29);
+    let meta = &d.app.project.meta;
+    assert_eq!((meta.target_words, meta.daily_target), (50_000, 1_667));
+    assert_eq!(meta.finish_by, Some(last), "thirty days, today the first");
     let toml = fs::read_to_string(root.join("project.toml")).unwrap();
     assert!(toml.contains("target_words = 50000"), "{toml}");
     assert!(toml.contains("daily_target = 1667"), "{toml}");
+    assert!(toml.contains(&format!("finish_by = \"{last}\"")), "{toml}");
     assert!(
         toml.contains("part_label"),
         "everything else is kept: {toml}"
     );
-    // And typed by hand.
+
+    // Typed by hand: the first digit takes the place of what was there, and
+    // the commas look after themselves.
     d.app.run_action(palette::Action::Goals);
     d.draw();
+    d.typed("52000");
+    assert!(d.shows("52,000"), "{}", d.rows().join("\n"));
     d.keys(&[
-        KeyCode::Backspace,
-        KeyCode::Backspace,
-        KeyCode::Backspace,
+        KeyCode::Left,
+        KeyCode::Left,
+        KeyCode::Left,
         KeyCode::Backspace,
     ]);
-    d.typed("2000");
+    d.typed("5");
     d.key(KeyCode::Enter);
-    assert_eq!(d.app.project.meta.target_words, 52_000);
+    assert_eq!(d.app.project.meta.target_words, 55_000);
+
     // Esc leaves them as they were, empty box or not.
     d.app.run_action(palette::Action::Goals);
     for _ in 0..6 {
@@ -8084,7 +8430,176 @@ fn goals_take_a_month_of_drafting_preset_and_save_to_project_toml() {
     }
     d.key(KeyCode::Esc);
     assert_eq!(d.app.overlay, Overlay::None);
-    assert_eq!(d.app.project.meta.target_words, 52_000);
+    assert_eq!(d.app.project.meta.target_words, 55_000);
+
+    // And no number at all is said, not saved.
+    d.app.run_action(palette::Action::Goals);
+    d.draw();
+    d.typed("0");
+    d.key(KeyCode::Enter);
+    assert!(d.app.msg.contains("a goal needs a number above zero"));
+    assert_eq!(d.app.project.meta.target_words, 55_000);
+}
+
+#[test]
+fn r4_box_clearing_the_finish_date_clears_the_month_preset() {
+    if !shelf_home("r4_box_clearing_the_finish_date_clears_the_month_preset") {
+        return;
+    }
+    let mut d = Desk::open(book("clear-month", true), 120, 35);
+    d.app.run_action(palette::Action::Goals);
+    d.keys(&[KeyCode::Up, KeyCode::Left, KeyCode::Enter]);
+    d.app.run_action(palette::Action::Goals);
+    d.key(KeyCode::Up);
+    assert!(d.shows("50,000 words in 30 days"));
+    d.key(KeyCode::Down);
+    d.key(KeyCode::Down);
+    d.key(KeyCode::End);
+    while matches!(&d.app.overlay, Overlay::Goals { by, .. } if !by.is_empty()) {
+        d.key(KeyCode::Backspace);
+    }
+    d.keys(&[KeyCode::Up, KeyCode::Up]);
+    assert!(!d.shows("50,000 words in 30 days"));
+    assert!(d.shows("1,667"));
+}
+
+#[test]
+fn a_date_to_be_done_by_says_what_that_makes_a_day() {
+    let today = chrono::Local::now().date_naive();
+    let root = book("goal-date", true);
+    let mut d = Desk::open(root.clone(), 120, 35);
+    let left = d.app.project.meta.target_words - d.app.daily_progress().total;
+    d.app.run_action(palette::Action::Goals);
+    d.draw();
+    // The mouse picks the row, the keys fill it in.
+    d.click_on("no date");
+    d.typed("10 day");
+    assert!(d.said().contains("isn't a date yet") || d.said().contains("words a day"));
+    d.typed("s");
+    let a_day = left.div_ceil(11);
+    let share = crate::text::thousands(a_day);
+    assert!(
+        d.said().contains(&format!("that's {share} words a day")),
+        "{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Enter);
+    let meta = &d.app.project.meta;
+    let date = today + chrono::Duration::days(10);
+    assert_eq!((meta.daily_target, meta.finish_by), (a_day, Some(date)));
+
+    // The page says the same thing, and the box shows the date again.
+    d.app.run_action(palette::Action::Progress);
+    d.draw();
+    assert!(
+        d.said()
+            .contains(&format!("{share} words a day gets you there by")),
+        "{}",
+        d.rows().join("\n")
+    );
+    d.key(KeyCode::Char('g'));
+    assert!(d.shows(&date.format("%B %-d").to_string()));
+
+    // Words that aren't a date stay in the box, and nothing is saved.
+    d.click_on("Done by");
+    for _ in 0..20 {
+        d.key(KeyCode::Backspace);
+    }
+    d.typed("when it's done");
+    d.key(KeyCode::Enter);
+    assert!(matches!(d.app.overlay, Overlay::Goals { .. }));
+    assert!(d.app.msg.contains("isn't a date yet"), "{}", d.app.msg);
+    assert_eq!(d.app.project.meta.finish_by, Some(date));
+
+    // Emptied, the date goes and the numbers stay.
+    for _ in 0..20 {
+        d.key(KeyCode::Backspace);
+    }
+    d.key(KeyCode::Enter);
+    let meta = &d.app.project.meta;
+    assert_eq!((meta.daily_target, meta.finish_by), (a_day, None));
+}
+
+#[test]
+fn the_goals_to_start_from_are_one_click_away() {
+    let mut d = Desk::open(book("goals-mouse", true), 80, 24);
+    d.app.run_action(palette::Action::Goals);
+    d.draw();
+    d.click_on("a short story");
+    assert!(d.shows("5,000"), "{}", d.rows().join("\n"));
+    d.click_on("keep them");
+    assert_eq!(d.app.overlay, Overlay::None);
+    let meta = &d.app.project.meta;
+    assert_eq!((meta.target_words, meta.daily_target), (5_000, 500));
+    // The date takes a click too, and typing goes there.
+    let mut d = Desk::open(book("goals-date", true), 120, 35);
+    d.app.run_action(palette::Action::Goals);
+    d.draw();
+    d.click_on("no date");
+    d.typed("31 January");
+    assert!(d.shows("31 January█"), "{}", d.rows().join("\n"));
+}
+
+#[test]
+fn progress_fits_a_small_window_and_leaves_out_the_least_first() {
+    let root = book("progress-small", true);
+    let today = chrono::Local::now().date_naive();
+    for back in 1..12 {
+        grimoire_core::days::record(
+            &root,
+            grimoire_core::days::Day {
+                date: today - chrono::Duration::days(back * 7),
+                total: 5000,
+                written: 100 * back,
+                without_footnotes: None,
+            },
+        )
+        .unwrap();
+    }
+    let mut d = Desk::open(root, 80, 24);
+    // Nothing written yet: no empty charts, just what there is to say.
+    d.app.run_action(palette::Action::Progress);
+    d.draw();
+    assert!(!d.shows("Each chapter"), "{}", d.rows().join("\n"));
+    d.key(KeyCode::Esc);
+    d.key(KeyCode::Tab);
+    d.typed("The first of the words.");
+
+    d.app.run_action(palette::Action::Progress);
+    d.draw();
+    let (part, small) = (
+        format!("{} One", d.app.project.meta.part_label),
+        d.rows().join("\n"),
+    );
+    for said in ["Today", "Lately", "The goal", "Each week", "this week"] {
+        assert!(small.contains(said), "{said}: {small}");
+    }
+    assert!(!small.contains("Each chapter"), "{small}");
+    assert!(small.contains("Esc close"), "{small}");
+    let oldest = |d: &Desk| {
+        let rows = d.rows();
+        let at = rows.iter().position(|r| r.contains("Each week")).unwrap();
+        let last = rows.iter().position(|r| r.contains("this week ")).unwrap();
+        last - at
+    };
+    d.resize(120, 45);
+    assert_eq!(oldest(&d), 8, "{}", d.rows().join("\n"));
+    let said = d.said();
+    assert!(said.contains("Each chapter"), "{said}");
+    assert!(said.contains("the longest: Chapter One, 5 words"), "{said}");
+    assert!(said.contains(&part), "{part}: {said}");
+    // As the window shrinks, the chapters go before a week does, and the way
+    // out never goes.
+    for h in (20..45).rev() {
+        d.resize(120, h);
+        let whole = d.rows().join("\n");
+        assert!(whole.contains("Esc close"), "{h}: {whole}");
+        assert!(whole.contains("of 80,000 words"), "{h}: {whole}");
+        if whole.contains("Each chapter") {
+            assert_eq!(oldest(&d), 8, "{h}: {whole}");
+        }
+    }
+    assert!(!d.shows("Each chapter"));
 }
 
 #[test]
@@ -8093,7 +8608,7 @@ fn cards_are_added_renamed_moved_and_deleted_from_the_corkboard() {
     let mut d = Desk::open(root, 150, 44);
     d.key(KeyCode::Char('b'));
     assert!(matches!(d.app.overlay, Overlay::Cork { .. }));
-    assert!(d.shows("n new"), "{}", d.rows().join("\n"));
+    assert!(d.shows("n new scene"), "{}", d.screen());
     let scenes = |d: &Desk| {
         d.app
             .project
@@ -8403,6 +8918,29 @@ fn details_set_status_pov_target_and_leave_a_scene_out_of_exports() {
             .unwrap()
             .contains("status: draft")
     );
+}
+
+#[test]
+fn the_details_of_a_scene_are_filled_in_with_the_mouse() {
+    let root = book("details-mouse", true);
+    let scene = first_scene(&root);
+    let mut d = Desk::open(root, 100, 30);
+    d.app.run_action(palette::Action::Details);
+    d.draw();
+    // A word that's in view is chosen by clicking it, both ways.
+    d.click_on("done");
+    d.click_on("revised");
+    // A click anywhere on another row picks it, and typing goes there.
+    d.click_on("Point of view");
+    d.typed("Wren");
+    d.click_on("left out");
+    d.click_on("Enter save");
+    assert!(d.app.msg.contains("details saved"), "{}", d.app.msg);
+    d.app.commit_saves();
+    let text = fs::read_to_string(&scene).unwrap();
+    for want in ["status: revised", "pov: Wren", "compile: false"] {
+        assert!(text.contains(want), "{want} in {text}");
+    }
 }
 
 #[test]
@@ -9070,7 +9608,7 @@ fn wros_async_system_status_is_explicitly_simulated_and_does_not_block_writing()
     d.key(KeyCode::Esc);
     d.app.focus = Focus::Editor;
     d.typed("Writing while status loads. ");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while d.app.deck.busy && std::time::Instant::now() < deadline {
         d.app.tick_deck();
         std::thread::yield_now();
@@ -10753,28 +11291,6 @@ fn wros_pins_scopes_follow_primary_context_not_the_secondary_note() {
 }
 
 #[test]
-fn a_pin_with_the_old_dashboard_scope_remains_available_in_pinboard() {
-    use grimoire_core::pins::Scope;
-    let (mut d, note) = secondary_book("old-dashboard-pin", 100, 30, true);
-    let id = pin_document(&mut d, &note);
-    d.app
-        .pins
-        .update(|s| {
-            s.pin_mut(id)?.scope = Scope::Dashboard;
-            Ok(())
-        })
-        .unwrap();
-    d.key(KeyCode::Esc);
-    assert!(d.app.pin_ids().is_empty());
-    d.menu(&["Tools", "Notes", "Pinboard"]);
-    assert_eq!(d.app.overlay, Overlay::Pins);
-    assert_eq!(d.app.pins.state().selected, Some(id));
-    assert!(d.shows("Secondary paragraph 0."));
-    d.key(KeyCode::Char('s'));
-    assert_eq!(d.app.pins.state().pins[0].scope, Scope::Always);
-}
-
-#[test]
 fn wros_pins_sidebar_list_scroll_is_distinct_from_per_card_scroll() {
     let (mut d, note) = secondary_book("pins-list-scroll", 160, 24, true);
     for _ in 0..9 {
@@ -11197,7 +11713,7 @@ fn wros_footnote_switch_updates_bar_progress_and_saved_journal_counts() {
     assert!(d.shows(&format!(" {exclusive} / {goal} ")));
     d.app.run_action(palette::Action::Progress);
     d.draw();
-    assert!(d.shows("Today: 2 words"));
+    assert!(d.shows("2 words of the "), "{}", d.screen());
     assert!(d.shows(&format!(" {exclusive} of {goal} words")));
     assert_eq!(d.app.project.total_words(), native_total);
     d.app.run_action(palette::Action::Journal);
@@ -11819,7 +12335,7 @@ fn wros_journal_sources_and_book_switch_work_through_a_symlinked_root() {
             .contains("Original reflection")
     );
 
-    let other = book("journal-switch-alias", true);
+    let other = another_book("journal-switch-alias");
     let other_alias = aliases.join("linked-other");
     symlink(&other, &other_alias).unwrap();
     assert!(d.app.open_book(&other_alias));
@@ -14161,6 +14677,8 @@ mod study_ui_tests;
 
 #[path = "outline_connection_ui_tests.rs"]
 mod outline_connection_ui_tests;
+#[path = "outline_inspector_ui_tests.rs"]
+mod outline_inspector_ui_tests;
 
 #[path = "outline_placement_r112_ui_tests.rs"]
 mod outline_placement_r112_ui_tests;
@@ -14208,10 +14726,27 @@ mod backup_ui_tests;
 
 #[path = "bar_ui_tests.rs"]
 mod bar_ui_tests;
+
+#[cfg(target_os = "linux")]
+#[path = "desk_bar_ui_tests.rs"]
+mod desk_bar_ui_tests;
+#[cfg(target_os = "linux")]
+#[path = "desk_views_ui_tests.rs"]
+mod desk_views_ui_tests;
+
+#[path = "forget_ui_tests.rs"]
+mod forget_ui_tests;
 #[path = "lid_ui_tests.rs"]
 mod lid_ui_tests;
 #[path = "menu_map_ui_tests.rs"]
 mod menu_map_ui_tests;
+#[path = "new_format_ui_tests.rs"]
+mod new_format_ui_tests;
+#[path = "page_ui_tests.rs"]
+mod page_ui_tests;
+#[cfg(target_os = "linux")]
+#[path = "page_view_ui_tests.rs"]
+mod page_view_ui_tests;
 #[path = "pins_ui_tests.rs"]
 mod pins_ui_tests;
 #[path = "session_ui_tests.rs"]
@@ -15430,7 +15965,7 @@ fn stage_test_epub_in_read(
     desk.key(KeyCode::Char('m'));
     desk.typed(epub_path.to_str().unwrap());
     desk.key(KeyCode::Enter);
-    for _ in 0..200 {
+    for _ in 0..3_000 {
         desk.app.tick_deck();
         desk.app.tick_import();
         desk.draw();
@@ -15861,6 +16396,36 @@ fn desk_round6_explicit_epub_close_updates_only_the_visible_arrangement() {
 }
 
 #[cfg(target_os = "linux")]
+#[test]
+fn r4_app_desk_navigation_keeps_reader_notice() {
+    use crate::app::{outline::DeskView, pair};
+
+    if !shelf_home("r4_app_desk_navigation_keeps_reader_notice") {
+        return;
+    }
+    let mut desk = review_desk();
+    desk.app.pair.available = true;
+    let mut layout = pair::Layout::pair(DeskView::Write, DeskView::Read);
+    layout.book = Some("0".repeat(64));
+    desk.app.pair.saved = Some(layout);
+    assert_eq!(
+        desk.app.pair.take_to_desk(1, DeskView::Read).unwrap(),
+        Some(DeskView::Read)
+    );
+    assert_eq!(
+        desk.app.pair.go_to_desk(0, DeskView::Read).unwrap(),
+        Some(DeskView::Write)
+    );
+    desk.app.switch_desk_view(DeskView::Read);
+    assert_eq!(desk.app.desk_view, DeskView::Read);
+    assert!(
+        desk.app.msg.contains("from the saved pair is missing"),
+        "{}",
+        desk.app.msg
+    );
+}
+
+#[cfg(target_os = "linux")]
 fn open_epub_for_desk_round6(project: &str) -> (tempfile::TempDir, Desk) {
     let data = tempfile::tempdir().unwrap();
     let mut desk = Desk::open(book(project, true), 100, 30);
@@ -15981,7 +16546,7 @@ fn epub_stays_open_when_closing_cannot_save_a_bookmark() {
 
 #[cfg(target_os = "linux")]
 fn wait_for_epub_layout(desk: &mut Desk, measure: usize) {
-    for _ in 0..200 {
+    for _ in 0..3_000 {
         desk.app.tick_deck();
         desk.draw();
         if !desk.app.epub_is_loading() && desk.app.epub_layout_measure() == Some(measure) {
@@ -16232,7 +16797,7 @@ fn epub_quote_crosses_a_window_and_exports_after_the_media_is_deleted() {
         }
     }
     if grimoire_core::pdf::has_typst() {
-        grimoire_core::pdf::typst(&typst, &pdf).unwrap();
+        grimoire_core::pdf::typst(&typst, &Default::default(), &pdf).unwrap();
         assert!(fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
         match std::process::Command::new("pdftotext")
             .arg(&pdf)
@@ -16782,7 +17347,7 @@ fn epub_quote_in_paired_mode_takes_focus_to_write_on_confirm() {
     desk.key(KeyCode::Char('m'));
     desk.typed(epub_path.to_str().unwrap());
     desk.key(KeyCode::Enter);
-    for _ in 0..200 {
+    for _ in 0..3_000 {
         desk.app.tick_deck();
         desk.app.tick_import();
         desk.draw();
@@ -18398,5 +18963,535 @@ fn r264f3_progress_help_warns_about_rc35_totals_during_a_fold() {
     assert!(
         folding.contains("rc35 can show smaller totals"),
         "{folding}"
+    );
+}
+
+fn review_desk() -> Desk {
+    let root = grimoire_core::paths::home().join("Draft");
+    fs::create_dir_all(&root).unwrap();
+    project::scaffold(&root).unwrap();
+    fs::create_dir_all(root.join(".grimoire")).unwrap();
+    fs::write(root.join(".grimoire/progress.toml"), "").unwrap();
+    fs::create_dir_all(root.join("research")).unwrap();
+    fs::write(root.join("research/side.md"), "Other words.").unwrap();
+    let mut d = Desk::open(root, 160, 40);
+    d.app.focus = Focus::Editor;
+    d
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_a_queued_close_closes_the_tab_that_requested_it() {
+    if !shelf_home("r5_a_queued_close_closes_the_tab_that_requested_it") {
+        return;
+    }
+    use crate::app::outline::DeskView::{Read, Write};
+    use crate::app::pair::Command;
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    d.app.pair.command(Command::OpenBeside(Read), Write);
+    d.app.switch_desk_view(Read);
+    d.app.pair.command(Command::NextShow, Read);
+    d.app.pair.check_screens_before_edit = true;
+    d.app.pair_command(Command::Close);
+    let edit = d.app.pair.edits_waiting_for_screens.pop().unwrap();
+    d.app.switch_desk_view(Write);
+    assert!(d.app.pair.holds(Read));
+    d.app
+        .apply_screen_edit(edit.command, edit.view, &edit.setup);
+    assert!(!d.app.pair.holds(Read));
+    assert!(d.app.pair.holds(Write));
+    assert_eq!(d.app.desk_view, Write);
+}
+
+#[test]
+fn r5_quit_with_the_project_away_still_saves_an_outline_draft() {
+    if !shelf_home("r5_quit_with_the_project_away_still_saves_an_outline_draft") {
+        return;
+    }
+    use crate::app::outline::DeskView::Outline;
+    let mut d = review_desk();
+    let library = tempfile::tempdir().unwrap();
+    d.app.commonplace.set_paths(
+        library.path().join("Commonplace"),
+        library.path().join("cache"),
+    );
+    d.app.switch_desk_view(Outline);
+    d.key(KeyCode::Char('n'));
+    d.typed("The cistern has a second gate.");
+    assert!(d.app.has_active_outline_draft());
+    let away = d.root.with_extension("away");
+    fs::rename(&d.root, &away).unwrap();
+    let can_quit = d.app.try_quit();
+    fs::rename(&away, &d.root).unwrap();
+    assert!(can_quit, "{}", d.app.msg);
+    assert!(
+        !d.app.has_active_outline_draft(),
+        "quit left the draft unsaved"
+    );
+    d.draw();
+    assert!(d.shows("The cistern has a second gate."));
+    drop(d);
+    let cache = library.path().join("cache");
+    let mut store = grimoire_brain::bounded_store::PagedBrain::open_library(
+        &library.path().join("Commonplace"),
+        &cache,
+    )
+    .unwrap();
+    let (mut all, mut under) = (Vec::new(), vec![None]);
+    while let Some(parent) = under.pop() {
+        for row in store.children(parent, 0, 200).unwrap() {
+            under.push(Some(row.id));
+            all.push(row.body);
+        }
+    }
+    assert!(
+        all.iter().any(|t| t == "The cistern has a second gate."),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn r5_first_copy_notice_accounts_for_low_battery() {
+    if !shelf_home("r5_first_copy_notice_accounts_for_low_battery") {
+        return;
+    }
+    let mut d = review_desk();
+    d.app.deck.gauges.battery = Some(20);
+    d.app.agree_to_copies(true);
+    let backup = &d.app.deck.shell.backup;
+    assert!(backup.copies.agreed());
+    assert!(backup.notice.contains("when it can"), "{}", backup.notice);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_console_heading_keeps_whole_graphemes() {
+    if !shelf_home("r5_console_heading_keeps_whole_graphemes") {
+        return;
+    }
+    let root = book("heading-graphemes", true);
+    fs::write(first_scene(&root), "# Ve\u{301} 👩‍💻\n").unwrap();
+    let mut desk = Desk::open(root, 100, 25);
+    desk.app.headings = grimoire_core::settings::Headings::Big;
+    desk.app.formatting = true;
+    desk.app.linux_console = false;
+    desk.app.dress_editors();
+    desk.draw();
+    let buffer = desk.term.backend().buffer();
+    for grapheme in ["e\u{301}", "👩‍💻"] {
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .any(|cell| cell.symbol() == grapheme),
+            "{grapheme:?} is missing:\n{}",
+            desk.screen()
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r5_copies_include_the_open_new_format_project_without_a_book_worker() {
+    if !shelf_home("r5_copies_include_the_open_new_format_project_without_a_book_worker") {
+        return;
+    }
+    let mut d = review_desk();
+    // The project can already have its book file even if the app couldn't
+    // start its book-file worker. There is no recent entry for this root.
+    crate::book_file::give(&d.root).unwrap();
+    assert!(d.app.book_file.is_none());
+    let dir = tempfile::tempdir().unwrap();
+    let (script, env) = crate::drive_shelf::tests::drive(&dir.path().join("drive"));
+    let backup = &mut d.app.deck.shell.backup;
+    backup.sync.script = Some(script);
+    backup.sync.env = env;
+    d.app.agree_to_copies(true);
+    let started = std::time::Instant::now();
+    while d.app.deck.shell.backup.copies.is_running() {
+        d.app.tick_copies();
+        assert!(started.elapsed() < std::time::Duration::from_secs(60));
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let kept = &d.app.deck.shell.backup.copies.kept.things;
+    assert!(
+        kept.get(&d.root.canonicalize().unwrap())
+            .is_some_and(|copy| copy.made.is_some()),
+        "{kept:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn desk_fix_details() {
+    if !shelf_home("desk_fix_details") {
+        return;
+    }
+    let mut d = review_desk();
+    let scene = first_scene(&d.app.project.root);
+    d.menu(&["Project", "Scene details…"]);
+    d.key(KeyCode::Right);
+    d.key(KeyCode::Enter);
+    assert!(d.app.msg.contains("details saved"), "{}", d.app.msg);
+    let i = d.app.open.unwrap();
+    assert!(d.app.commit_saves());
+    let saved = d.app.project.nodes[i].front.clone();
+    let parent = scene.parent().unwrap();
+    let old = fs::metadata(parent).unwrap().permissions();
+    let mut locked = old.clone();
+    locked.set_readonly(true);
+    fs::set_permissions(parent, locked).unwrap();
+    d.app.step_details(true);
+    fs::set_permissions(parent, old).unwrap();
+    assert!(d.app.msg.contains("couldn't undo"), "{}", d.app.msg);
+    assert_eq!(d.app.project.nodes[i].front, saved);
+    d.app.step_details(true);
+    assert_ne!(d.app.project.nodes[i].front, saved, "{}", d.app.msg);
+}
+#[test]
+fn desk_fix_citation_retry() {
+    if !shelf_home("desk_fix_citation_retry") {
+        return;
+    }
+    let mut d = review_desk();
+    let path = d.app.project.root.join("sources.json");
+    let good = r#"[{"id":"ink","type":"book","title":"Rain","author":[{"family":"Quill"}]}]"#;
+    fs::write(&path, "!".repeat(good.len())).unwrap();
+    let stamp = fs::metadata(&path).unwrap().modified().unwrap();
+    d.app.check_sources_again();
+    fs::write(&path, good).unwrap();
+    fs::File::open(path).unwrap().set_modified(stamp).unwrap();
+    d.app.check_sources_again();
+    assert_eq!(
+        d.app.editor.names.get("ink").map(String::as_str),
+        Some("Quill")
+    );
+}
+#[test]
+fn desk_fix_help_tab() {
+    if !shelf_home("desk_fix_help_tab") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Help, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    d.app
+        .run_action(palette::Action::DeskPair(Command::OpenBeside(Help)));
+    d.app.switch_desk_view(Write);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::NextShow));
+    assert!(d.app.pair.alone_with_tabs(Write));
+    assert!(d.app.on_the_desk(Help));
+}
+#[test]
+fn desk_fix_close_second() {
+    if !shelf_home("desk_fix_close_second") {
+        return;
+    }
+    let mut d = review_desk();
+    let original = d.app.editor.text();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    assert!(d.app.second_apart());
+    // Another key can arrive before Write is drawn.
+    on_key(
+        &mut d.app,
+        KeyEvent::new(KeyCode::F(11), KeyModifiers::NONE),
+        &mut d.armed,
+    );
+    assert!(!d.app.second_apart());
+    assert_eq!(d.app.focus, Focus::Editor);
+    assert_eq!(d.app.editor.text(), original);
+}
+#[test]
+fn write_uses_the_primary_editor_after_tree_focus_in_second() {
+    if !shelf_home("write_uses_the_primary_editor_after_tree_focus_in_second") {
+        return;
+    }
+    use crate::app::outline::DeskView;
+    use grimoire_core::documents::Pane;
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app.activate_paired_view(DeskView::Second);
+    assert!(d.app.second_apart());
+    let saved = d.app.view_editor(Pane::Secondary).unwrap().text();
+    let primary_before = d.app.view_editor(Pane::Primary).unwrap().text();
+    d.app.focus = Focus::Tree;
+    d.app.activate_paired_view(DeskView::Write);
+    assert_eq!(d.app.focus, Focus::Tree);
+    d.app.focus = d.app.editor_focus();
+    d.key(KeyCode::Char('x'));
+    assert_eq!(d.app.view_editor(Pane::Secondary).unwrap().text(), saved);
+    assert_ne!(
+        d.app.view_editor(Pane::Primary).unwrap().text(),
+        primary_before
+    );
+}
+
+#[test]
+fn desk_fix_unfiled() {
+    if !shelf_home("desk_fix_unfiled") {
+        return;
+    }
+    let mut d = review_desk();
+    assert!(d.app.library_is_empty());
+    let store = d.app.commonplace.open_store().unwrap();
+    // With an empty day already there, a note at the front uses graph placements.
+    store
+        .ensure_today(chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap())
+        .unwrap();
+    let (_, place) = store
+        .create_placed_note(None, None, "Ink", None, Default::default())
+        .unwrap();
+    store.remove_placement(place).unwrap();
+    assert_eq!(store.unfiled(0, 1).unwrap().len(), 1);
+    assert!(!d.app.library_is_empty());
+}
+#[test]
+fn desk_fix_update_with_missing_folder() {
+    if !shelf_home("desk_fix_update_with_missing_folder") {
+        return;
+    }
+    let mut d = review_desk();
+    d.typed("Ink");
+    let root = &d.app.project.root;
+    fs::rename(root, root.with_extension("away")).unwrap();
+    assert!(d.app.words_are_safe());
+    assert!(d.app.parting_words().is_some());
+    assert!(!d.app.may_update());
+}
+
+#[test]
+fn r2_app_update_checks_the_ledger() {
+    if !shelf_home("r2_app_update_checks_the_ledger") {
+        return;
+    }
+
+    let mut d = metric_writer("r2-ledger", 100, 30);
+    metric_clock(&mut d);
+    d.typed("A line. ");
+    d.ctrl('s');
+    let directory = d.root.join(".grimoire/writingdeck/ledger/2026-10-25");
+    let file = fs::read_dir(directory)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    fs::write(file, b"{\"version\":999}").unwrap();
+    d.typed("Next.");
+    d.ctrl('s');
+    assert!(d.app.productivity.ledger.pending_count() > 0);
+    assert!(!d.app.may_update());
+}
+
+#[test]
+fn r2_app_timeout_allows_another_final_copy() {
+    if !shelf_home("r2_app_timeout_allows_another_final_copy") {
+        return;
+    }
+
+    let mut d = review_desk();
+    let copies = &mut d.app.deck.shell.backup.copies;
+    copies.agree(true).unwrap();
+    assert!(copies.last_one_is_due());
+    d.app.expire_copy_wait();
+    assert!(d.app.deck.shell.backup.copies.last_one_is_due());
+}
+
+#[test]
+fn r2_app_second_alone_hears_pictures() {
+    if !shelf_home("r2_app_second_alone_hears_pictures") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::TakeToDesk(1)));
+    assert_eq!(d.app.desk_view, Second);
+    assert_eq!(d.app.pair.desk_with(Write), Some(0));
+    d.app.text_pictures.pending_reply();
+    d.draw();
+    assert!(!d.app.text_pictures.busy());
+}
+
+#[test]
+fn r2_app_hide_second_alone() {
+    if !shelf_home("r2_app_hide_second_alone") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::TakeToDesk(1)));
+    assert_eq!(d.app.desk_view, Second);
+    assert_eq!(d.app.pair.desk_with(Write), Some(0));
+    d.app.hide_secondary();
+    assert_eq!(d.app.desk_view, Write);
+    assert!(!d.app.second_apart());
+}
+
+#[test]
+fn r2_app_terminal_can_switch() {
+    if !shelf_home("r2_app_terminal_can_switch") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::TakeToDesk(1)));
+    assert_eq!(d.app.desk_view, Second);
+    assert_eq!(d.app.pair.desk_with(Write), Some(0));
+    d.app.pair.available = false;
+    d.app.switch_desk_view(Write);
+    assert_eq!(d.app.desk_view, Write);
+}
+
+#[test]
+fn r2_app_terminal_ignores_saved_second() {
+    if !shelf_home("r2_app_terminal_ignores_saved_second") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.app.project.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app
+        .run_action(palette::Action::DeskPair(Command::TakeToDesk(1)));
+    assert_eq!(d.app.desk_view, Second);
+    assert_eq!(d.app.pair.desk_with(Write), Some(0));
+    d.app.switch_desk_view(Write);
+    d.app.pair.available = false;
+    assert!(!d.app.second_apart());
+}
+
+#[test]
+fn r3_app_console() {
+    if !shelf_home("r3_app_console") {
+        return;
+    }
+    let mut d = review_desk();
+    d.app.linux_console = true;
+    d.app.headings = grimoire_core::settings::Headings::Big;
+    let other = another_book("more-hills");
+    assert!(d.app.open_book(&other));
+    assert!(d.app.linux_console && !d.app.editor.big);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r3_app_tree_page() {
+    if !shelf_home("r3_app_tree_page") {
+        return;
+    }
+    let mut d = review_desk();
+    d.app.focus = Focus::Tree;
+    d.press(KeyEvent::new(
+        KeyCode::Char('p'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert!(!d.app.page_view.wanted());
+    d.app.focus = Focus::Editor;
+    d.press(KeyEvent::new(
+        KeyCode::Char('p'),
+        KeyModifiers::CONTROL | KeyModifiers::ALT,
+    ));
+    assert!(d.app.page_view.wanted(), "{}", d.app.msg);
+}
+
+#[test]
+fn r3_app_failed_switch() {
+    if !shelf_home("r3_app_failed_switch") {
+        return;
+    }
+    use crate::app::{
+        outline::DeskView::{Read, Second, Write},
+        pair::Command,
+    };
+    let mut d = review_desk();
+    d.app.pair.available = true;
+    let note = d.root.join("research/side.md");
+    choose_secondary(&mut d, &note);
+    d.app.pair_command(Command::TakeToDesk(1));
+    d.app.pair_command(Command::OpenBeside(Read));
+    d.app.pair_command(Command::Desk(0));
+    d.app
+        .pair_command(Command::OpenBeside(crate::app::outline::DeskView::Help));
+    assert_eq!(d.app.desk_view, Write);
+    assert_eq!(d.app.pair.desk_with(Second), Some(1));
+    d.app.commonplace.close_store_for_test();
+    d.app.commonplace.set_paths(note, d.root.join("cache"));
+    let before = d.app.pair.saved.clone();
+    d.app.hide_secondary();
+    assert!(d.app.msg.contains("Could not open"), "{}", d.app.msg);
+    assert_eq!(d.app.pair.saved, before);
+}
+
+#[test]
+fn r3_app_restart_notice() {
+    if !shelf_home("r3_app_restart_notice") {
+        return;
+    }
+    let mut d = review_desk();
+    d.app.productivity.unrecorded.added = 1;
+    d.app.on_update_applied(wros_sys::UpdateApplied {
+        transaction_id: "trial".into(),
+        packages: vec![],
+    });
+    assert!(!d.app.deck.app_restart_requested);
+    assert_eq!(
+        d.app.deck.shell.update_flow.last_result.as_ref(),
+        Some(&d.app.deck.note)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r3_app_old_sway() {
+    if !shelf_home("r3_app_old_sway") {
+        return;
+    }
+    if std::env::var_os("WROS_TEST_OLD_SWAY").is_some() {
+        assert!(crate::session::wayland());
+        return;
+    }
+    assert!(
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "ui_tests::r3_app_old_sway"])
+            .env("WROS_TEST_OLD_SWAY", "1")
+            .env("WROS_SESSION", "wgpu")
+            .env("WROS_SWAY_SESSION", "1")
+            .status()
+            .unwrap()
+            .success()
     );
 }

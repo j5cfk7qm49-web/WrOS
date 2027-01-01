@@ -38,6 +38,8 @@ pub const TILES_LIT: [[char; 2]; 4] = [
     ['\u{E134}', '\u{E135}'],
     ['\u{E136}', '\u{E137}'],
 ];
+/// The first of the logo's large tiles: 24 one-cell symbols for each letter, 6 columns by 4 rows.
+pub const LARGE_TILES: u32 = 0xE200;
 /// The power tile, in the same frame, and lit (its menu open).
 pub const TILE_POWER: [char; 2] = ['\u{E128}', '\u{E129}'];
 pub const TILE_POWER_LIT: [char; 2] = ['\u{E138}', '\u{E139}'];
@@ -360,6 +362,29 @@ mod tests {
             1 | 14 => 0x7FFE,
             2..=13 => 0x4002,
             _ => 0,
+        }
+    }
+
+    #[test]
+    fn large_tiles_are_the_small_ones_three_times_the_size_over_a_bar() {
+        for (n, small) in (0u32..).zip(TILES) {
+            let small = slot(small);
+            let at = |x: usize, y: usize| {
+                let cell = LARGE_TILES + n * 24 + u32::try_from(y / 16 * 6 + x / 8).unwrap();
+                let cell = glyph(char::from_u32(cell).unwrap()).unwrap();
+                assert!(!cell.wide);
+                cell.pixel(x % 8, y % 16)
+            };
+            for y in 0..64 {
+                for x in 0..48 {
+                    // Three pixels clear on each side, so neighbours stand six apart.
+                    let tile = (3..45).contains(&x)
+                        && (3..45).contains(&y)
+                        && small[(y - 3) / 3 + 1] & (0x4000 >> ((x - 3) / 3)) != 0;
+                    let bar = (6..42).contains(&x) && (55..61).contains(&y);
+                    assert_eq!(at(x, y), tile || bar, "tile {n}, pixel {x},{y}");
+                }
+            }
         }
     }
 
