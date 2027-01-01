@@ -2580,6 +2580,17 @@ impl App {
         node.title = grimoire_core::project::display_title(&node.path, node.front.as_deref());
     }
 
+    /// Is there something done in the tree to take back (`back`), or to do
+    /// again? That goes without an open scene too.
+    pub(crate) fn has_tree_step(&self, back: bool) -> bool {
+        let steps = if back {
+            &self.tree_undo
+        } else {
+            &self.tree_redo
+        };
+        !steps.is_empty()
+    }
+
     pub fn undo(&mut self) {
         if !self.focus.is_editor() || self.open.is_none() || self.replace_undoable {
             self.tree_step(true);

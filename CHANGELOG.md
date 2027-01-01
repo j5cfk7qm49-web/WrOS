@@ -10,6 +10,7 @@
 - A new chapter beside scenes that are in no chapter goes into your project. Before, it could land outside it, where the outline doesn't show it.
 - If the power went while a file in the library was moving, the library could refuse to open after the restart. It opens now and finishes the move.
 - On the graphical desk, a keyboard layout you try in *Settings* works at once. Before, the keys changed only at your next sign-in.
+- Delete the scene you have open, and *Edit › Undo* brings it back, just like `Ctrl-Z`. Before, it asked you to open a scene first.
 - In Outline, *Edit › Undo* takes back your last change to the list, just like `Ctrl-Z`. Before, it asked you to open a note first.
 - If another program changes a scene right before you press `Ctrl-Z`, WrOS tells you that the change is still there. Before, it said "undid".
 - Empty headings no longer add scene breaks to an export.

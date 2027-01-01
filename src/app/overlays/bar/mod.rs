@@ -173,9 +173,9 @@ impl App {
             Title::Edit => {
                 let mut rows = vec![
                     BarRow::new("Undo", format!("{m}Z"), Action::Undo)
-                        .dim_unless(writing, WRITE_FIRST),
+                        .dim_unless(writing || self.has_tree_step(true), WRITE_FIRST),
                     BarRow::new("Redo", format!("{m}Y"), Action::Redo)
-                        .dim_unless(writing, WRITE_FIRST),
+                        .dim_unless(writing || self.has_tree_step(false), WRITE_FIRST),
                     BarRow::new("Cut", format!("{m}X"), Action::Cut)
                         .dim_unless(writing, WRITE_FIRST),
                     BarRow::new("Copy", format!("{m}C"), Action::Copy)

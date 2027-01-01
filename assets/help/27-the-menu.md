@@ -38,7 +38,7 @@ The mouse works everywhere on the bar: click a view tile to switch views, click 
 
 ## Edit
 
-- **Undo** (`Ctrl-Z`), **Redo** (`Ctrl-Y`), **Cut** (`Ctrl-X`), **Copy** (`Ctrl-C`), **Paste** (`Ctrl-V`) and **Select all** (`Ctrl-A`): in the page you're writing. In Outline, **Undo** takes back the last change to the list or to a note's connections.
+- **Undo** (`Ctrl-Z`), **Redo** (`Ctrl-Y`), **Cut** (`Ctrl-X`), **Copy** (`Ctrl-C`), **Paste** (`Ctrl-V`) and **Select all** (`Ctrl-A`): in the page you're writing. With no scene open, **Undo** and **Redo** work on the project's list of scenes: that's how a scene you just deleted comes back. In Outline, **Undo** takes back the last change to the list or to a note's connections.
 - **Find and replace…** (`Ctrl-F`): in this scene; press it again for the whole project.
 - **Search the whole project…** (`/`): a word or phrase in every scene and note, with replace. See *Find & replace*.
 - **Italic** (`Ctrl-I`) and **Bold** (`Ctrl-B`): on the selection or the word at the cursor, and off again.
