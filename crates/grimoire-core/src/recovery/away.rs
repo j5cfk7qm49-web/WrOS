@@ -915,6 +915,14 @@ mod tests {
             let said = format!("{:#}", said.unwrap_err());
             assert!(said.contains(&*hidden.to_string_lossy()), "{said}");
         }
+        // Nor if the note about whose words they are is damaged.
+        let note = fs::read(&record).unwrap();
+        for damaged in [&note[..note.len() / 2], b"project = \"\xff\""] {
+            fs::write(&record, damaged).unwrap();
+            let said = format!("{:#}", bring_home(&p).unwrap_err());
+            assert!(said.contains(&*record.to_string_lossy()), "{said}");
+        }
+        fs::write(&record, &note).unwrap();
         bring_home(&Project::load(&root).unwrap()).unwrap();
         fs::remove_dir_all(&root).unwrap();
     }

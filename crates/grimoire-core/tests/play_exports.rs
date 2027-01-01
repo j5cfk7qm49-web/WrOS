@@ -66,6 +66,35 @@ fn bare(words: &str) -> String {
     out
 }
 
+/// The same with the spaces between words, each as one. A dash goes out with
+/// none around it.
+fn spaced(words: &str) -> String {
+    let words: Vec<String> = words.split_whitespace().map(bare).collect();
+    let words: Vec<&str> = (words.iter().map(String::as_str))
+        .filter(|word| !word.is_empty())
+        .collect();
+    words.join(" ").replace(" -", "-").replace("- ", "-")
+}
+
+/// No two words of `want` became one.
+fn apart(there: &str, want: &[String], at: &str) -> Result<(), Fault> {
+    let there = spaced(there);
+    match want.iter().find(|words| !there.contains(&spaced(words))) {
+        Some(words) => fault(
+            &format!("words run into each other in {at}"),
+            format!("{}\nshould be in\n{there}\n", spaced(words)),
+        ),
+        None => Ok(()),
+    }
+}
+
+#[test]
+fn two_words_that_became_one_are_a_fault() {
+    let want = ["the red lamp".to_string()];
+    assert!(apart("So the red\nlamp went out.", &want, "a test").is_ok());
+    assert!(apart("So the redlamp went out.", &want, "a test").is_err());
+}
+
 /// The words of a scene, paragraph by paragraph, and those of its footnotes.
 /// Comments stay at home. `signs`: with the number of an item before it.
 fn prose(text: &Text, signs: bool) -> (Vec<String>, Vec<String>) {
@@ -82,8 +111,7 @@ fn prose(text: &Text, signs: bool) -> (Vec<String>, Vec<String>) {
                 words.push(l.c);
             }
         }
-        let words = bare(&words);
-        if !words.is_empty() {
+        if !bare(&words).is_empty() {
             if note { &mut notes } else { &mut body }.push(words);
         }
     }
@@ -455,6 +483,9 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
         notes.extend(note);
     }
     round.log.push(said);
+    let written = want;
+    let want: Vec<String> = written.iter().map(|words| bare(words)).collect();
+    notes = notes.iter().map(|words| bare(words)).collect();
     // The longest first, so none is found in another.
     notes.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let about = |f: Fault| f;
@@ -498,6 +529,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
     };
     let (word, below) = word_text(&file("docx"));
     in_order(&word, &want, &titles, "Word").map_err(about)?;
+    apart(&word, &written, "Word")?;
     let below = bare(&below);
     if let Some(note) = notes.iter().find(|n| !below.contains(n.as_str())) {
         return fault("a footnote isn't in Word", format!("{note}\n{below}"));
@@ -515,9 +547,11 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
         }
     }
     in_order(&plain, &want, &titles, "the EPUB")?;
+    apart(&epub, &written, "the EPUB")?;
     round.did("goes out as EPUB", String::new());
     let raw = std::fs::read_to_string(file("md")).unwrap();
-    let mut plain = bare(&markdown_text(&raw));
+    let marked = markdown_text(&raw);
+    let mut plain = bare(&marked);
     for note in &notes {
         if let Some(k) = plain.rfind(note.as_str()) {
             plain.replace_range(k..k + note.len(), "");
@@ -529,6 +563,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
         detail: format!("{}\n{raw}", f.detail),
         ..f
     })?;
+    apart(&marked, &written, "Markdown")?;
     round.did("goes out as Markdown", String::new());
 
     for ext in ["docx", "md"] {
@@ -558,7 +593,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
             if *scene {
                 let page = read_afresh(body.trim_matches('\n'));
                 there += &prose(&page, true).0.join("\n");
-                below.extend(prose(&page, true).1);
+                below.extend(prose(&page, true).1.iter().map(|words| bare(words)));
             }
         }
         for note in &notes {
@@ -576,6 +611,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
             detail: format!("{}\nThe new project:\n{there}", f.detail),
             ..f
         })?;
+        apart(&there, &written, what)?;
         round.did(what, String::new());
     }
     let _ = std::fs::remove_dir_all(&base);

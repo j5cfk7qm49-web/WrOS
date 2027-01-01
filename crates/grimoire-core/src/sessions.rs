@@ -2234,6 +2234,25 @@ pub(crate) mod tests {
         assert_eq!(found, None);
     }
 
+    /// The copy was there before the scene went, so it isn't the scene.
+    #[test]
+    fn a_deleted_scene_is_not_its_copy() {
+        let Some(d) = book("deleted-copy") else { return };
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        write(&d, "manuscript/Copy.md", &scene(60));
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        fs::remove_file(d.join(native_path(A1))).unwrap();
+        let now = || where_now(&d, &then, &native_path(A1)).unwrap();
+        let before = now();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let after = now();
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+        assert_eq!((before, after), (None, None));
+    }
+
     #[test]
     fn a_scene_in_the_trash_of_a_timeline_is_gone() {
         let Some(d) = book("where-trash") else { return };

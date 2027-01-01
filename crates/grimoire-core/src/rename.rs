@@ -565,6 +565,32 @@ mod tests {
         assert_eq!(fs::read_to_string(note).unwrap(), "Other words.");
     }
 
+    /// Another program gives it a title just as its file gets the new name.
+    #[cfg(unix)]
+    #[test]
+    fn going_back_finds_the_title_that_was_written_over() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        fs::create_dir(r.join("manuscript")).unwrap();
+        fs::write(r.join("project.toml"), "title = 'Tide'\n").unwrap();
+        let scene = r.join("manuscript/Lamp.md");
+        fs::write(&scene, "---\ntitle: Lamp\n---\n\nLight.").unwrap();
+        let back = drive::that_cant(drive::Cant {
+            claim: true,
+            ..Default::default()
+        });
+        let theirs = "---\ntitle: Lantern # theirs\n---\n\nLight.";
+        drive::when_claimed(|to| {
+            fs::write(to, "---\ntitle: Lantern # theirs\n---\n\nLight.").unwrap();
+        });
+        let done = rename_with_dictionary(&scene, "Tower", &|_| false).unwrap();
+        drop(back);
+        let now = fs::read_to_string(&done.to).unwrap();
+        assert!(now.contains("Tower") && !now.contains("title: Lantern"));
+        rename_back(&done, &|_| false).unwrap();
+        assert_eq!(fs::read_to_string(&scene).unwrap(), theirs);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_scene_that_cant_be_read_isnt_called_renamed() {

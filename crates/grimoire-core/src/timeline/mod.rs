@@ -573,14 +573,14 @@ mod tests {
         // The old recursive removal could fail either before or after it
         // removed the owner, depending on directory order. Put the failure
         // after the owner to exercise the case that used to lose the claim.
-        for n in 0..64 {
-            fs::create_dir(repo.join(format!("blocked-{n}"))).unwrap();
-        }
-        let blocked = fs::read_dir(&repo)
-            .unwrap()
-            .map(|entry| entry.unwrap())
-            .skip_while(|entry| entry.file_name() != "grimoire-book")
-            .find(|entry| entry.file_name().to_string_lossy().starts_with("blocked-"))
+        // Where a new folder comes in that order is the disk's own affair.
+        let blocked = (0..10_000)
+            .find_map(|n| {
+                fs::create_dir(repo.join(format!("blocked-{n}"))).unwrap();
+                let all = fs::read_dir(&repo).unwrap().map(|entry| entry.unwrap());
+                all.skip_while(|entry| entry.file_name() != "grimoire-book")
+                    .find(|entry| entry.file_name().to_string_lossy().starts_with("blocked-"))
+            })
             .expect("a directory coming after the owner")
             .path();
         fs::write(blocked.join("words"), "Words from before.").unwrap();

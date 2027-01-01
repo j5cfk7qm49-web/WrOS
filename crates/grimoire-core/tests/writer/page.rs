@@ -876,8 +876,12 @@ impl<H: Hands> Page<'_, H> {
         };
         // As it was typed and as it was read again from its file are two, and
         // differ only in the line break at the end.
-        let bare = |text: &str| text.trim_end_matches('\n').to_string();
-        let same = |&i: &usize| bare(&past[i].0) == bare(&raw);
+        let same = |&i: &usize| {
+            let then = &past[i].0;
+            *then == raw
+                || then.strip_suffix('\n') == Some(&raw)
+                || raw.strip_suffix('\n') == Some(then)
+        };
         // The nearer one is meant, also when a further one has the same end.
         let nearer = match found {
             Some(found) if back => (found + 1..=at).any(|i| same(&i)),

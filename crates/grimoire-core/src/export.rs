@@ -4724,6 +4724,30 @@ mod tests {
         }
     }
 
+    /// On the page a space before the number makes them words, and a scene
+    /// loses its first spaces on the way out.
+    #[test]
+    fn a_number_behind_a_space_at_the_start_of_a_scene_stays_a_word() {
+        for end in ["", "\n\nMore.[^a]\n\n[^a]: A note."] {
+            for (words, item) in [("1. Low tide", false), ("1. Low tide", true)] {
+                let space = if item { "\n" } else { "\n  " };
+                let source = format!("{space}{words}{end}");
+                let tag = format!("space-number-{}-{item}", end.len());
+                let d = flat_book(&tag, &[("First", &source)]);
+                let (word, ..) = docx_of(&d, &all_options());
+                let p = Project::load(&d).unwrap();
+                let md = markdown(&book(&p, None, Scope::Whole).unwrap());
+                fs::remove_dir_all(d).unwrap();
+                let (_, style) = (word.iter())
+                    .map(|(style, said)| (said.replace('\t', " "), style))
+                    .find(|(said, _)| said == words)
+                    .unwrap_or_else(|| panic!("{word:?}"));
+                assert_eq!(style == "ListItem", item, "{word:?}");
+                assert_eq!(!md.contains("1\\. Low tide"), item, "{md}");
+            }
+        }
+    }
+
     #[test]
     fn lists_sides_and_lines_are_read_from_a_scene() {
         assert_eq!(

@@ -318,8 +318,9 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             }
         }
         // A dot that was in the middle of a line, and now stands at its start,
-        // is the sign of a list. A number there stays a number.
-        if touch[i] != Touch::No
+        // is the sign of a list. A number there stays a number, and so does a
+        // dot that was pasted there or left there by a cut.
+        if !matches!(touch[i], Touch::No | Touch::Kept)
             && w.block == Block::Text
             && p.block == Block::Bullet
             && w.words().starts_with("• ")
@@ -354,7 +355,11 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         // A line of nothing but signs is read as a scene break, and shows them.
         let signs = format!("{}{}", w.block.sign(), w.words());
         let bare = |s: &str| s.replace(['\\', '*'], "");
-        if p.block == Block::Text && all_signs(&signs) && bare(&p.words()) == bare(&signs) {
+        if p.block == Block::Text
+            && all_signs(&signs)
+            && bare(&p.words()) == bare(&signs)
+            && (touch[i] != Touch::No || !p.words().is_empty())
+        {
             w.letters = p.letters.clone();
             w.block = Block::Text;
             w.goes_on = p.goes_on;
@@ -822,13 +827,10 @@ impl Edit {
         let alone = k == old.letters.len();
         old.goes_on |= std::mem::take(&mut self.broke) && !whole;
         // The desk receives plain text from either clipboard. A dash starts
-        // an item only when the pasted line stands on its own, and an empty
-        // line in the middle of a paragraph doesn't.
-        let middle = end == 0 && old.goes_on && y > 0 && self.text[y - 1].goes_on;
+        // an item only when the pasted line stands on its own.
         let mut lines = lines.to_vec();
         for (i, (line, _)) in lines.iter_mut().enumerate() {
-            if !middle
-                && (i != 0 || k == 0 && old.block == Block::Text && old.side == Side::Left)
+            if (i != 0 || k == 0 && old.block == Block::Text && old.side == Side::Left)
                 && (i != end || alone)
                 && line.block == Block::Text
                 && line.words().starts_with("- ")

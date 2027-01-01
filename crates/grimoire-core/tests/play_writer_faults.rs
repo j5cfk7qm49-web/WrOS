@@ -250,6 +250,47 @@ fn no_words_become_a_sign_when_those_before_them_go() {
     }
 }
 
+/// Nor when they get a line of their own.
+#[test]
+fn no_words_become_a_sign_when_a_line_begins_before_them() {
+    for left in [
+        "• two",
+        "• **two**",
+        "**• two**",
+        "# two",
+        "> two",
+        "1. two",
+    ] {
+        for soft in [false, true] {
+            let mut e = page(&format!("one {left}"));
+            go(&mut e, 0, 4);
+            if soft {
+                e.line_break()
+            } else {
+                e.newline()
+            };
+            let words = left.replace('*', "");
+            assert_eq!(shown(&e)[1], text(&words), "{left} {soft}: {:?}", e.text());
+            let mut e = page(&format!("one {left}"));
+            choose(&mut e, (0, 0), (0, 4));
+            e.delete_selection();
+            let was = shown(&e);
+            go(&mut e, 0, 0);
+            if soft {
+                e.line_break()
+            } else {
+                e.newline()
+            };
+            assert_eq!(
+                shown(&e),
+                [text(""), was[0].clone()],
+                "{left} {soft}: {:?}",
+                e.text()
+            );
+        }
+    }
+}
+
 /// The first line of an address or a verse is written anew.
 #[test]
 fn a_line_break_stays_when_all_the_words_before_it_are_replaced() {
@@ -507,6 +548,7 @@ fn a_line_pasted_on_an_empty_line_inside_a_paragraph_keeps_its_sign() {
         ("### The tower", Block::Heading(3)),
         ("> The tower", Block::Quote),
         ("• The tower", Block::Bullet),
+        ("- The tower", Block::Bullet),
     ] {
         let mut e = page("The lamp\\\n\\\nwent out.");
         go(&mut e, 1, 0);
@@ -526,10 +568,10 @@ fn a_line_pasted_on_an_empty_line_inside_a_paragraph_keeps_its_sign() {
     }
 }
 
-/// These have no sign to keep, and stay the words they are.
+/// Plain words have no sign to keep, and a number never starts a list there.
 #[test]
 fn words_pasted_on_an_empty_line_inside_a_paragraph_stay_words() {
-    for put in ["The tower", "1. The tower", "- The tower"] {
+    for put in ["The tower", "1. The tower"] {
         let mut e = page("The lamp\\\n\\\nwent out.");
         go(&mut e, 1, 0);
         e.insert_str(put);

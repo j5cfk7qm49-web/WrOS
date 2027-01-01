@@ -119,7 +119,7 @@ fn all_of<A: Clone + Sync>(
     let one = number("WROS_PLAY_SEED");
     let from = one.unwrap_or(number("WROS_PLAY_FROM").unwrap_or(0));
     let runs = one.map_or(number("WROS_PLAY_RUNS").unwrap_or(runs), |n| n + 1);
-    let all = number("WROS_PLAY_ALL").is_some();
+    let all = number("WROS_PLAY_ALL") == Some(1);
     let threads = number("WROS_PLAY_THREADS").map_or(threads, |n| n as usize);
     assert!(threads > 0, "nobody would play");
     let next = AtomicU64::new(from);

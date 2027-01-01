@@ -6135,12 +6135,36 @@ mod tests {
         assert_eq!(kept, ["One two three four.\n"]);
     }
 
+    /// Nobody looked at the file between the two, as when a sync reads the
+    /// project again.
+    #[test]
+    fn a_scene_emptied_just_before_a_reload_keeps_its_words() {
+        crate::sessions::tests::own_data();
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().canonicalize().unwrap();
+        let file = root.join("manuscript/01.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "One two three.\n").unwrap();
+        let old = Project::load(&root).unwrap();
+        fs::write(&file, "").unwrap();
+        let mut next = Project::load(&root).unwrap();
+        old.hand_over(&mut next);
+        let scene = next.nodes.iter().find(|n| n.path == file).unwrap();
+        assert!(scene.body.contains("One two three."));
+        assert_eq!(scene.disk.unavailable, Some(Unavailable::empty()));
+        let kept = history::versions(&root, &file);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].text, "One two three.\n");
+    }
+
     #[test]
     fn words_taken_out_of_a_link_before_a_reload_are_in_the_history() {
         crate::sessions::tests::own_data();
         for (was, now, kept) in [
             ("[[Wren|the old harbour]]", "[[Wren|harbour]]", true),
             ("[[Wren|harbour]]", "[[Wren Hill|harbour]]", false),
+            // Without words of its own a link shows the name.
+            ("[[Wren]]", "[[Hale]]", true),
         ] {
             let d = tempfile::tempdir().unwrap();
             let root = d.path().canonicalize().unwrap();
