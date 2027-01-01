@@ -830,6 +830,21 @@ fn a_scene_break_shows_no_backslash() {
     assert!(!shown(&e)[0].1.contains('\\'), "{:?}", shown(&e));
 }
 
+/// A list counts 1, 2, 3. "02." is a word of the writer's, like a date, and the
+/// page would show "2." for it.
+#[test]
+fn a_number_with_a_nought_before_it_is_no_item() {
+    let e = page("1. One\n02. May\n2. Two\n03. June");
+    let item = |n, words: &str| (Block::Number(n), words.to_string());
+    let all = [
+        item(1, "One"),
+        text("02. May"),
+        item(2, "Two"),
+        text("03. June"),
+    ];
+    assert_eq!(shown(&e), all);
+}
+
 /// The dot and the bar are drawn in the empty columns before the words. A line
 /// that goes on after `Shift-Enter` had none, so its sign wasn't seen at all.
 #[test]

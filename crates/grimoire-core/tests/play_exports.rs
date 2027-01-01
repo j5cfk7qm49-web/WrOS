@@ -164,20 +164,17 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
             continue;
         }
         // "1." and "1.1" are "1.1.1" together: the second isn't where it is
-        // first found, if the short one has no room before it then.
+        // first found, if the short one has no room before it then. A title
+        // can stand between them too.
         let places = || there[from..].match_indices(words.as_str()).map(|(k, _)| k);
         let fits = |k: &usize| {
             lost(&there[from..from + k], i).is_ok() && stray(&there[from..from + k], i).is_none()
-        };
-        let overlaps = |k: &usize| {
-            let first = places().next().unwrap_or(0);
-            *k < first + words.len() + 2
         };
         let later = there[from..]
             .char_indices()
             .map(|(k, _)| k)
             .filter(|k| there[from + k..].starts_with(words.as_str()))
-            .take_while(overlaps)
+            .take(20)
             .find(fits);
         let Some(k) = later.or_else(|| places().next()) else {
             let here: String = there[from..].chars().take(300).collect();
@@ -373,8 +370,16 @@ fn known(text: &Text) -> bool {
         let heading = matches!(p.block, Block::Heading(_)) && words.trim_end().ends_with('#');
         heading || p.block != Block::Text && [". >", ". #", ". •"].iter().any(|s| words.contains(s))
     };
+    // The same for a heading of more than one line.
+    let long_heading = |at: usize| {
+        let more = text[at..].iter().take_while(|p| p.goes_on).count();
+        let last = text.get(at + more);
+        matches!(text[at].block, Block::Heading(_))
+            && last.is_some_and(|p| p.words().trim_end().ends_with('#'))
+    };
     text.windows(2)
         .any(|two| below(two) || two[0].goes_on && blank(&two[1]))
+        || (0..text.len()).any(long_heading)
         || text.iter().any(inner)
         || text.iter().any(|p| hollow(p) && p.block != Block::Text)
         || text.iter().any(|p| p.words().ends_with("  "))

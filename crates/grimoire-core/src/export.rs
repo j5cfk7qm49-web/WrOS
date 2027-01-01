@@ -5435,6 +5435,24 @@ mod tests {
         );
     }
 
+    /// A space and `Shift-Enter`: the page shows an empty line there, and no sign.
+    #[test]
+    fn an_empty_first_line_of_a_paragraph_prints_no_backslash() {
+        let all = blocks(" \\\n1. The lamp\nOut");
+        assert!(
+            matches!(
+                &all[..],
+                [Block::Para("\\\n1. The lamp"), Block::Para("Out")]
+            ),
+            "{all:?}"
+        );
+        // Alone in a paragraph it is what was typed.
+        assert!(matches!(
+            &blocks("\\\nOut")[..],
+            [Block::Para("\\"), Block::Para("Out")]
+        ));
+    }
+
     /// The page reads a sign behind a number as words, so the line stays whole.
     #[test]
     fn a_line_with_a_number_and_another_sign_is_not_parted_in_markdown() {
