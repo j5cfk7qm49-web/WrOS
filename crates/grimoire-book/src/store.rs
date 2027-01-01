@@ -147,8 +147,25 @@ struct Storage {
     path: PathBuf,
     _lock: Alone,
     #[cfg(target_os = "linux")]
-    _local: LocalWriter,
+    local: LocalWriter,
     _directory: File,
+}
+
+impl Storage {
+    /// Is this the storage folder of the project at `root`?
+    fn is_at(&self, root: &Path) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let now = root.join(DIR).symlink_metadata();
+            now.is_ok_and(|now| (now.dev(), now.ino()) == self.local.0)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = root;
+            true
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -524,17 +541,28 @@ impl Store {
         &self.root
     }
 
+    /// Is the project's own folder there? Another project can have come to
+    /// stand in its place since this one was opened.
+    fn check_there(&self) -> Result<()> {
+        if !is_there(&self.root) || !self.storage.is_at(&self.root) {
+            bail!("{AWAY}");
+        }
+        Ok(())
+    }
+
     /// What the folder holds. A folder that went away while it was read, or
     /// before, says nothing: its words were not deleted.
     fn look(&mut self) -> Result<Working> {
-        let there = |root: &Path| is_there(root) && root.join("manuscript").is_dir();
-        if !there(&self.root) {
-            bail!("{AWAY}");
-        }
+        let there = |store: &Self| {
+            store.check_there()?;
+            if !store.root.join("manuscript").is_dir() {
+                bail!("{AWAY}");
+            }
+            Ok(())
+        };
+        there(self)?;
         let now = self.reader.read(&self.root)?;
-        if !there(&self.root) {
-            bail!("{AWAY}");
-        }
+        there(self)?;
         Ok(now)
     }
 
@@ -695,6 +723,7 @@ impl Store {
 
     /// Does the folder hold what it held when the book was last saved?
     pub fn is_current(&mut self) -> Result<bool> {
+        self.check_there()?;
         let now = self.reader.read(&self.root)?;
         let marks = now
             .prose()
@@ -760,9 +789,7 @@ impl Store {
         mut write: impl FnMut(&Path, Option<&str>, Option<&str>) -> Result<()>,
     ) -> Result<Vec<String>> {
         // A folder with only the book file in it gets the whole project.
-        if !is_there(&self.root) {
-            bail!("{AWAY}");
-        }
+        self.check_there()?;
         let there = self.reader.read(&self.root)?;
         let intended = working(&self.book.state());
         let want = &intended;
@@ -936,6 +963,7 @@ impl Store {
     }
 
     fn check_offer(&self, edited: &Edited) -> Result<()> {
+        self.check_there()?;
         no_copy_link(&self.root, &edited.file)?;
         let state = self.book.state();
         let same_text = self.seen.copy_texts.get(&edited.file) == Some(&edited.text)
@@ -1169,7 +1197,7 @@ fn lock(root: &Path) -> Result<Storage> {
             _directory: directory,
             _lock: Alone(file),
             #[cfg(target_os = "linux")]
-            _local: local,
+            local,
         }),
     }
 }
