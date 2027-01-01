@@ -862,6 +862,15 @@ pub(crate) fn which(path: &Path) -> Option<Which> {
     path.symlink_metadata().ok()?.created().ok()
 }
 
+/// Is it the same one, maybe after a restart? The disk can have another number
+/// by then. Nothing moves from one disk to another here.
+pub(crate) fn same_which(one: Which, other: Which) -> bool {
+    #[cfg(unix)]
+    return one.1 == other.1;
+    #[cfg(not(unix))]
+    return one == other;
+}
+
 fn make_way(root: &Path, moves: &[(&Path, &Path)], under_way: &UnderWay) -> Result<()> {
     let folders = set_aside_folders(root).context("looking for words kept for these scenes")?;
     for folder in &folders {

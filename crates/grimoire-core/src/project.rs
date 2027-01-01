@@ -535,6 +535,16 @@ impl Unavailable {
         }
     }
 
+    /// Another program took words out of it, and they can't go into its history.
+    /// Here is the only place where they still are.
+    fn no_room() -> Unavailable {
+        Unavailable {
+            tag: "disk full",
+            why: "another program took words out of it, and the disk is too full to keep them in its history"
+                .into(),
+        }
+    }
+
     /// Empty on disk where there were words: an online-only placeholder
     /// showing its size as nothing. Never taken for a scene cut to nothing.
     pub fn empty() -> Unavailable {
@@ -1496,7 +1506,9 @@ impl Project {
             self.nodes[i].take_bytes(bytes, Some(stat));
             return Ok(DiskChange::Parked(copy));
         }
-        self.keep_replaced(i, words_in(&bytes));
+        if !self.keep_replaced(i, words_in(&bytes)) {
+            return Ok(self.mark_unavailable(i, Unavailable::no_room()));
+        }
         self.nodes[i].take_bytes(bytes, Some(stat));
         Ok(if first_read || was_unavailable {
             DiskChange::Available
@@ -1509,13 +1521,21 @@ impl Project {
     /// what's here is in no file any more: it goes into the scene's history.
     /// Always when there are fewer words `now`; now and then ([`history::GAP`])
     /// while it only grows, as it does when it's written in another editor.
-    fn keep_replaced(&self, i: usize, now: usize) {
+    /// False when words went and there's no room for them on the disk.
+    fn keep_replaced(&self, i: usize, now: usize) -> bool {
         let n = &self.nodes[i];
         if n.read_only || n.body.trim().is_empty() {
-            return;
+            return true;
         }
         let gap = (now >= n.words()).then_some(history::GAP);
-        let _ = history::snapshot(&self.root, &n.path, &n.file_text(), gap);
+        let kept = history::snapshot(&self.root, &n.path, &n.file_text(), gap);
+        let full = |e: &anyhow::Error| {
+            use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+            (e.chain())
+                .filter_map(|e| e.downcast_ref::<std::io::Error>())
+                .any(|e| matches!(e.kind(), StorageFull | QuotaExceeded))
+        };
+        gap.is_some() || !kept.is_err_and(|e| full(&e))
     }
 
     /// `next` is this book, read again. Where another program took the words
@@ -1534,21 +1554,24 @@ impl Project {
             if old.dirty || old.kind != Kind::Scene || new.seen == old.seen {
                 continue;
             }
-            let emptied = old.disk.unavailable == Some(Unavailable::empty());
-            if emptied && new.front.is_none() && hollow(new.body.trim_matches('\n').as_bytes()) {
+            let stay = |new: &mut Node, why: Unavailable| {
                 new.put_front(old.front.clone());
                 new.body = old.body.clone();
                 new.seen = old.seen;
                 new.read_only = old.read_only;
                 new.stat = None;
-                new.disk.unavailable = old.disk.unavailable.clone();
+                new.disk.unavailable = Some(why);
+            };
+            let emptied = old.disk.unavailable == Some(Unavailable::empty());
+            if emptied && new.front.is_none() && hollow(new.body.trim_matches('\n').as_bytes()) {
+                stay(new, Unavailable::empty());
                 continue;
             }
             let now = if new.read_only { 0 } else { new.words() };
             // Grimoire's own hand only changes the names in links.
             let other = but_for_links(&old.body) != but_for_links(&new.body);
-            if old.disk.pending.is_some() || other {
-                self.keep_replaced(i, now);
+            if (old.disk.pending.is_some() || other) && !self.keep_replaced(i, now) {
+                stay(new, Unavailable::no_room());
             }
         }
     }
@@ -4608,7 +4631,7 @@ fn moving_host() -> String {
     if host.is_empty() { "here".into() } else { host }
 }
 
-/// The words without the names in links.
+/// The words without the names in links. What a link shows instead is a word.
 fn but_for_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
@@ -4617,7 +4640,10 @@ fn but_for_links(text: &str) -> String {
             && let Some((_, after)) = link.split_once("]]")
         {
             out.push_str(before);
-            out.push_str("[[]]");
+            out.push_str("[[");
+            let inside = &link[..link.len() - after.len() - 2];
+            out.push_str(inside.split_once('|').map_or("", |(_, shown)| shown));
+            out.push_str("]]");
             rest = after;
         }
         out.push_str(rest);

@@ -23,6 +23,8 @@ Older plain Markdown copies in `.grimoire/history/` appear below the timeline. A
 
 If a dated copy can't be put in its place, WrOS tells you where it kept the words.
 
+When another program takes words out of a scene, WrOS keeps them in the history and shows you the new version. If the disk is full, WrOS can't do that. It tells you, goes on showing the words you had, and saves nothing over the file. Once there's room again it keeps them and shows the new version.
+
 ## Forget history
 
 Maybe a deleted sentence is nobody's business, not even in the past of your project. *Project › This project › Forget history…* clears what the project said before. What it says now stays, word for word. The project's history begins again from there. Backups and sync wait until this finishes. Undo cannot bring the old words back, even if WrOS has trouble reopening the project.

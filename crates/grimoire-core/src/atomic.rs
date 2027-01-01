@@ -487,7 +487,8 @@ fn no_wider(source: &fs::File, copy: &fs::File) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     copy_access_list(source, copy)?;
-    copy.set_permissions(fs::Permissions::from_mode(old.mode() & 0o666))
+    // This writer has just read it, and the copy is theirs.
+    copy.set_permissions(fs::Permissions::from_mode(old.mode() & 0o666 | 0o400))
 }
 
 #[cfg(unix)]

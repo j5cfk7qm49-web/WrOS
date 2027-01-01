@@ -376,7 +376,7 @@ fn no_power() -> bool {
 
 /// Give what one of the two has in `from` the folder `to`.
 fn carry(from: &Path, to: &Path, scene: bool) {
-    if no_power() {
+    if from == to || no_power() {
         return;
     }
     let (own, all) = own(from, scene);
@@ -410,10 +410,14 @@ pub(crate) fn while_moving<T>(
     let moves: Vec<_> = (renames.iter())
         .map(|(from, to)| (from.clone(), to.clone(), crate::recovery::which(from)))
         .collect();
-    if !carried(&root, renames).is_empty() {
+    // The note about histories that wait for room stays. Without one of its own
+    // this move is only less safe from a power cut.
+    if still_waiting(&root).is_empty() && !carried(&root, renames).is_empty() {
         let rel = |path: &Path| path.strip_prefix(&root).unwrap_or(path).to_path_buf();
         let moves = moves.iter().map(|(from, to, is)| (rel(from), rel(to), *is));
-        note(&root, &Moving::Scenes(moves.collect()));
+        if !note(&root, &Moving::Scenes(moves.collect())) {
+            drop_note(&root);
+        }
     }
     let done = files();
     if done.is_ok() {
@@ -428,9 +432,10 @@ pub(crate) fn while_moving<T>(
 fn have_moved(
     moves: Vec<(PathBuf, PathBuf, Option<crate::recovery::Which>)>,
 ) -> Vec<(PathBuf, PathBuf)> {
-    let moved = |from: &Path, to: &Path, is| {
+    let moved = |from: &Path, to: &Path, is: Option<crate::recovery::Which>| {
         let now = crate::recovery::which(to);
-        from != to && now.is_some() && (now == is || from.symlink_metadata().is_err())
+        let same = now.is_some_and(|now| is.is_some_and(|is| crate::recovery::same_which(now, is)));
+        from != to && now.is_some() && (same || from.symlink_metadata().is_err())
     };
     (moves.into_iter())
         .filter(|(from, to, is)| moved(from, to, *is))
@@ -438,21 +443,41 @@ fn have_moved(
         .collect()
 }
 
-/// Without this note the move is only less safe from a power cut.
-fn note(root: &Path, moving: &Moving) {
+/// Without this note the move is only less safe from a power cut. False when it
+/// couldn't be written. An older one is still there then, and after a power cut
+/// it could give a scene the history of another.
+fn note(root: &Path, moving: &Moving) -> bool {
     if no_power() {
-        return;
+        return true;
     }
+    let log = root.join(".grimoire/history").join(MOVING);
     #[cfg(test)]
     if let Some(left) = ROOM.get() {
         ROOM.set(Some(left.saturating_sub(1)));
         if left == 0 {
-            return;
+            return false;
         }
     }
-    if let Ok(bytes) = serde_json::to_vec(moving) {
-        let _ = crate::atomic::write(&root.join(".grimoire/history").join(MOVING), &bytes);
+    serde_json::to_vec(moving).is_ok_and(|bytes| crate::atomic::write(&log, &bytes).is_ok())
+}
+
+fn drop_note(root: &Path) {
+    if !no_power() {
+        let log = root.join(".grimoire/history").join(MOVING);
+        let _ = fs::remove_file(&log);
+        crate::atomic::sync_parent(&log);
     }
+}
+
+/// Histories that found no room where they go, the last time.
+fn still_waiting(root: &Path) -> Vec<Carried> {
+    let log = root.join(".grimoire/history").join(MOVING);
+    let bytes = crate::atomic::read_ordinary(&log).unwrap_or_default();
+    let Ok(Moving::Histories(mut all, true)) = serde_json::from_slice(&bytes) else {
+        return Vec::new();
+    };
+    all.retain(|one| !own(&root.join(&one.over), one.scene).0.is_empty());
+    all
 }
 
 /// If the power went while scenes were moving, their histories follow now.
@@ -488,7 +513,33 @@ fn finish(root: &Path) {
 /// Several at once (a swap) go through temporary names, so two histories
 /// trading places can't land on each other.
 pub(crate) fn follow_all(root: &Path, renames: &[(PathBuf, PathBuf)]) {
-    carry_all(root, carried(root, renames), false);
+    let mut all = carried(root, renames);
+    // One that still waits goes where its scene is now.
+    let mut waiting = still_waiting(root);
+    if !waiting.is_empty() {
+        let rel = |path: &Path| {
+            let dir = dir_for(root, path);
+            dir.strip_prefix(root).unwrap_or(&dir).to_path_buf()
+        };
+        let mut moves: Vec<_> = (renames.iter())
+            .map(|(from, to)| (rel(from), rel(to), is_scene(from)))
+            .collect();
+        moves.sort_by_key(|(from, ..)| std::cmp::Reverse(from.components().count()));
+        for one in &mut waiting {
+            one.from = one.over.clone();
+            one.to = (moves.iter())
+                .find_map(|(from, to, scene)| {
+                    let inside = one.to.strip_prefix(from).ok()?;
+                    if inside.as_os_str().is_empty() {
+                        return (*scene == one.scene).then(|| to.clone());
+                    }
+                    (!scene).then(|| to.join(inside))
+                })
+                .unwrap_or(std::mem::take(&mut one.to));
+        }
+        all.append(&mut waiting);
+    }
+    carry_all(root, all, false);
 }
 
 fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
@@ -524,24 +575,44 @@ fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
 fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
     let at = |path: &Path| root.join(path);
     if !waiting && !carried.is_empty() {
-        note(root, &Moving::Histories(carried.clone(), false));
+        let waited = !still_waiting(root).is_empty();
+        let noted = note(root, &Moving::Histories(carried.clone(), false));
+        if !noted && waited {
+            drop_note(root);
+        }
         for one in &carried {
             carry(&at(&one.from), &at(&one.over), one.scene);
+        }
+        // The one about the scenes is right until here.
+        if !noted && !waited {
+            drop_note(root);
         }
         // History already waiting at the new path belongs to something that
         // was there once and isn't now: set it aside, so this scene's own
         // history isn't stranded under a temporary name or mixed with it.
-        for one in &carried {
+        for one in carried.iter().filter(|one| one.from != one.over) {
             set_aside_dir(&at(&one.to), one.scene);
         }
-        note(root, &Moving::Histories(carried.clone(), true));
+        if !note(root, &Moving::Histories(carried.clone(), true)) {
+            drop_note(root);
+        }
     }
     for one in &carried {
         carry(&at(&one.over), &at(&one.to), one.scene);
     }
-    if !no_power() {
-        let _ = fs::remove_file(root.join(".grimoire/history").join(MOVING));
+    // No room where one goes, say on a full disk. The note brings it there
+    // later. Without a note it goes back, unless another is there by now.
+    let log = root.join(".grimoire/history").join(MOVING);
+    let has = |dir: &Path, one: &Carried| !own(&at(dir), one.scene).0.is_empty();
+    if carried.iter().any(|one| has(&one.over, one)) && log.symlink_metadata().is_ok() {
+        return;
     }
+    for one in &carried {
+        if has(&one.over, one) && !has(&one.from, one) {
+            carry(&at(&one.over), &at(&one.from), one.scene);
+        }
+    }
+    drop_note(root);
 }
 
 /// A new scene is starting at `scene`: any history left there by one that

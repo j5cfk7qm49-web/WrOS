@@ -600,15 +600,30 @@ impl Record {
     }
 }
 
-/// The folders inside `d`, never through a link.
-fn folders_in(d: &Path) -> Vec<PathBuf> {
-    fs::read_dir(d)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .map(|e| e.path())
-        .collect()
+/// The folders inside `d`, never through a link. What can't be looked at goes
+/// into `all` as an error.
+fn folders_in(d: &Path, all: &mut Result<()>) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    match fs::read_dir(d) {
+        Ok(list) => {
+            for entry in list {
+                match entry.and_then(|e| Ok((e.file_type()?, e.path()))) {
+                    Ok((kind, path)) if kind.is_dir() => found.push(path),
+                    Ok(_) => {}
+                    Err(e) => cant_look(e, d, all),
+                }
+            }
+        }
+        Err(e) => cant_look(e, d, all),
+    }
+    found
+}
+
+/// The first error stays. What isn't there is none.
+fn cant_look(e: std::io::Error, at: &Path, all: &mut Result<()>) {
+    if e.kind() != std::io::ErrorKind::NotFound && all.is_ok() {
+        *all = Err(e).with_context(|| format!("looking in {}", at.display()));
+    }
 }
 
 /// Is another window still using what's in this run's folder?
@@ -653,21 +668,26 @@ pub fn bring_home(p: &Project) -> Result<()> {
         }
         selected().insert(p.root.clone(), at);
     }
-    let kept: Vec<PathBuf> = folders_in(&on_this_computer())
-        .into_iter()
-        .filter(|d| Record::read(d).is_some_and(|r| r.is_of(p)))
-        .collect();
+    let mut all = Ok(());
+    let mut kept = folders_in(&on_this_computer(), &mut all);
+    kept.retain(|d| {
+        // Whose words they are is in there.
+        let record = d.join(Record::FILE);
+        if let Err(e) = crate::atomic::read_ordinary(&record) {
+            cant_look(e, &record, &mut all);
+        }
+        Record::read(d).is_some_and(|r| r.is_of(p))
+    });
     if kept.is_empty() {
-        return Ok(());
+        return all;
     }
     let _turn = take_turn(&p.root)?;
-    let mut all = Ok(());
     let now = looks(p);
     for from in kept {
         let Some(record) = Record::read(&from).filter(|r| r.is_of(p)) else {
             continue;
         };
-        for run in folders_in(&from) {
+        for run in folders_in(&from, &mut all) {
             if still_open(&run) {
                 continue;
             }
