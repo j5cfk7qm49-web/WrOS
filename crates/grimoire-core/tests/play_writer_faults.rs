@@ -839,3 +839,77 @@ fn a_chapter_keeps_its_title_when_its_old_folder_name_is_reused() {
         |n| n.path.is_file() && fs::read_to_string(&n.path).unwrap() == "The lamp stayed lit."
     ));
 }
+
+/// Words in italics that begin with a typed dot. Ctrl-I did nothing there,
+/// because without the italics the dot would begin a list.
+#[test]
+fn r8_italics_go_off_again_behind_a_typed_dot() {
+    for raw in ["*• 2. w31*", "*1\\. w31*", "*> w31*"] {
+        let mut e = page(raw);
+        let words = shown(&e);
+        e.select((0, 0), (0, raw.chars().count()));
+        e.toggle_wrap("*");
+        assert_eq!(shown(&e), words, "{:?}", e.lines);
+        assert!(looks(&e).iter().all(|l| !l.1[0]), "{:?}", e.lines);
+    }
+}
+
+/// The same line in bold, and a few letters of it. They came without the dot.
+#[test]
+fn r8_a_typed_dot_is_copied_with_the_words_behind_it() {
+    let mut e = page("**• 2 3 w4**");
+    choose(&mut e, (0, 0), (0, 3));
+    let cut = e.selected_text_for_cut().unwrap();
+    assert_eq!(shown(&page(&cut)), [text("• 2")], "{cut:?}");
+}
+
+/// A heading whose words begin with a dash, and its end is cut together with
+/// what's below. What was left looked like a scene break for a moment, and the
+/// heading was gone.
+#[test]
+fn r8_a_heading_that_begins_with_a_dash_stays_one() {
+    let mut e = page("## - w1\n4. w5");
+    choose(&mut e, (0, 2), (1, 0));
+    e.delete_selection();
+    assert_eq!(
+        shown(&e),
+        [(Block::Heading(2), "- 4. w5".into())],
+        "{:?}",
+        e.lines
+    );
+}
+
+/// What a cut leaves of an item can be nothing but stars, which shows as a scene
+/// break. What's typed or pasted there comes before all of it.
+#[test]
+fn r8_words_pasted_over_an_item_come_before_the_stars_it_leaves() {
+    let mut e = page("ab\n• 10 * *");
+    choose(&mut e, (0, 0), (1, 2));
+    e.delete_selection();
+    assert_eq!((e.cy, e.cx), (0, 0), "{:?}", e.lines);
+}
+
+/// Italics next to bold, parted behind a quote that opens.
+#[test]
+fn r8_parting_a_line_behind_an_open_quote_keeps_its_looks() {
+    let mut e = page("*a **b“c***");
+    go(&mut e, 0, 4);
+    e.newline();
+    assert_eq!(shown(&e), [text("a b“"), text("c")]);
+    let want = [
+        ('a', [true, false]),
+        ('b', [true, true]),
+        ('c', [true, true]),
+    ];
+    assert_eq!(looks(&e), want, "{:?}", e.lines);
+}
+
+/// An item that begins with a typed dot, and the words behind it in italics are
+/// rubbed out. The stars showed.
+#[test]
+fn r8_a_typed_dot_alone_in_italics_shows_no_stars() {
+    let mut e = page("• *\\• 3*");
+    go(&mut e, 0, 3);
+    e.backspace();
+    assert_eq!(shown(&e), [(Block::Bullet, "• ".into())], "{:?}", e.lines);
+}
