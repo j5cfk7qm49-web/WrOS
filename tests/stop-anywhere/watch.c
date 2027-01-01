@@ -13,6 +13,9 @@
  * file a second name, as on many USB sticks. `nfs`: swap two files, or stop a
  * rename at a taken name. `plain`: none of the three, as on some network drives.
  *
+ * With KEEP_FLUSHED=FOLDER each file that was flushed is copied there, named
+ * after its inode: what a power cut leaves of it, whatever is written next.
+ *
  * With ONLY_CALLS="rename /state.toml" only calls count whose name starts with
  * the first word and that have the second one in a path.
  *
@@ -30,6 +33,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ptrace.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/user.h>
@@ -55,7 +59,7 @@ static const struct call { long nr; const char *name, *args; int room; } CALLS[]
     {SYS_access, "access", "p", 0},
 };
 
-struct thread { pid_t tid; int inside, fail, end; };
+struct thread { pid_t tid; int inside, fail, end, flushes; };
 static struct thread threads[4096];
 static int many;
 static pid_t pid;
@@ -65,7 +69,7 @@ static struct thread *of(pid_t tid) {
     for (int i = 0; i < many; i++)
         if (threads[i].tid == tid) return &threads[i];
     if (many == 4096) exit(3);
-    threads[many] = (struct thread){tid, 0, 0, 0};
+    threads[many] = (struct thread){tid, 0, 0, 0, -1};
     return &threads[many++];
 }
 
@@ -106,12 +110,44 @@ static void path_at(int dirfd, long where, char *out) {
     snprintf(out, PATH_MAX, "%.2000s%.2000s", dir, rest);
 }
 
+static const char *keep;
+
+static void kept_at(ino_t inode, char *out) { snprintf(out, PATH_MAX, "%s/%lu", keep, (unsigned long)inode); }
+
+/* The file behind a descriptor has reached the disk as it is. */
+static void flushed(int fd) {
+    char from[64], to[PATH_MAX], some[65536];
+    snprintf(from, sizeof from, "/proc/%d/fd/%d", pid, fd);
+    struct stat is;
+    if (stat(from, &is) != 0 || !S_ISREG(is.st_mode)) return;
+    kept_at(is.st_ino, to);
+    FILE *in = fopen(from, "r"), *out = fopen(to, "w");
+    if (!in || !out) {
+        fprintf(stderr, "can't keep %s: %s\n", to, strerror(errno));
+        exit(5);
+    }
+    for (size_t n; (n = fread(some, 1, sizeof some, in)) > 0;)
+        if (fwrite(some, 1, n, out) != n) exit(5);
+    fclose(in);
+    if (fclose(out) != 0) exit(5);
+}
+
+/* This name goes. If it was the file's only one, its number can go to another. */
+static void forget(const char *path) {
+    struct stat is;
+    char at[PATH_MAX];
+    if (lstat(path, &is) != 0 || is.st_nlink > 1) return;
+    kept_at(is.st_ino, at);
+    unlink(at);
+}
+
 static int missing(const char *path) { return access(path, F_OK) != 0; }
 
 int main(int argc, char **argv) {
     if (argc != 4 && argc != 6) return 2;
     pid = atoi(argv[1]);
     FILE *log = fopen(argv[2], "w");
+    keep = getenv("KEEP_FLUSHED");
     folder = argv[3];
     const char *how = argc == 6 ? argv[4] : "";
     long at = argc == 6 ? atol(argv[5]) : -1, n = 0;
@@ -147,6 +183,10 @@ int main(int argc, char **argv) {
         }
         if (d) closedir(d);
     }
+    if (!many) {
+        fprintf(stderr, "can't watch %d: %s\n", pid, strerror(errno));
+        return 4;
+    }
     /* Each of them has to stand still once, so that no call of it is missed. */
     for (int i = 0; i < many; i++) {
         int s;
@@ -174,6 +214,8 @@ int main(int argc, char **argv) {
         struct __ptrace_syscall_info info;
         ptrace(PTRACE_GET_SYSCALL_INFO, tid, sizeof info, &info);
         if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
+            if (t->flushes >= 0 && !t->fail && r.rax == 0) flushed(t->flushes);
+            t->flushes = -1;
             if (t->fail) {
                 r.rax = -t->fail;
                 ptrace(PTRACE_SETREGS, tid, 0, &r);
@@ -240,6 +282,11 @@ int main(int argc, char **argv) {
             if (t->fail) {
                 r.orig_rax = -1;
                 ptrace(PTRACE_SETREGS, tid, 0, &r);
+            }
+            if (keep && !end && !t->fail) {
+                if (c->nr == SYS_fsync || c->nr == SYS_fdatasync) t->flushes = (int)arg(&r, 0);
+                if (c->nr == SYS_unlink || c->nr == SYS_unlinkat) forget(paths[0]);
+                if (!strncmp(name, "rename", 6)) forget(paths[1]);
             }
             fprintf(log, "%d\t%s\t%d\t%s\t%s\t%s\n", tid, name, room, did, paths[0], paths[1]);
             fflush(log);

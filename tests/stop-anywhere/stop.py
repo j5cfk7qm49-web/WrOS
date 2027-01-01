@@ -13,8 +13,8 @@ For each call that changes a file, a flush or a name:
 
   kill    WrOS ends right before it, which gives every state between two calls
   torn    WrOS ends in the middle of it: half of what it writes is there
-  power   like kill, and what was written without a flush is gone too: Linux
-          still writes it after a kill, a power cut doesn't
+  power   like kill, and each file is as it was flushed last: Linux still
+          writes the rest after a kill, a power cut doesn't
   cut     a real power cut, as near as Linux comes to one: the laptop is on an
           ext4 disk in a file, and WrOS starts again on what had reached that
           file when it was stopped, not on what Linux had yet to write
@@ -34,6 +34,7 @@ import concurrent.futures
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -67,6 +68,7 @@ class Slot:
         self.kept = self.top / "kept"
         self.log = self.top / "calls.log"
         self.gate = self.top / "gate"
+        self.flushed = self.top / "flushed"
 
     def env(self, part, **more):
         env = {k: v for k, v in os.environ.items() if k in ("PATH", "LANG", "LD_LIBRARY_PATH", "TZ")}
@@ -86,9 +88,10 @@ class Slot:
         p = subprocess.Popen(cmd, env=self.env(part, WROS_STOP_GATE=str(self.gate), **more),
                              stdin=subprocess.DEVNULL, cwd="/", stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, start_new_session=True)
-        watch = self.watch(p, how, at) if part == "work" else None
+        end = time.monotonic() + self.args.timeout
+        watch, trouble = self.watch(p, how, at, end) if part == "work" else (None, None)
         try:
-            out, _ = p.communicate(timeout=self.args.timeout)
+            out, _ = p.communicate(timeout=0.1 if trouble else max(0.1, end - time.monotonic()))
             code = p.returncode
         except subprocess.TimeoutExpired:
             code = "timeout"
@@ -100,24 +103,37 @@ class Slot:
         if code == "timeout":
             out, _ = p.communicate()
         if watch:
-            watch.wait()
+            if watch.wait() != 0:
+                trouble = trouble or f"it ended with {watch.returncode}"
             watch.stdout.close()
+        if trouble:
+            # Nobody stopped or counted anything, so this says nothing.
+            raise RuntimeError(f"the watcher failed: {trouble}")
         return code, out.decode("utf-8", "replace")
 
-    def watch(self, p, how, at):
+    def watch(self, p, how, at, end):
         """The watching begins once WrOS has started, so it counts from the
         first step of the work."""
         while not (self.gate / "ready").exists() and p.poll() is None:
+            if time.monotonic() > end:
+                return None, None
             time.sleep(0.002)
         watch = None
         if how and p.poll() is None:
-            what = [] if at is None else [{"enospc": "28", "eio": "5"}.get(how, how), str(at)]
+            what = [] if at is None else [{"enospc": "28", "eio": "5", "power": "kill"}.get(how, how), str(at)]
             env = {**os.environ, "DISK_LIKE": self.args.like}
+            if how == "power":
+                shutil.rmtree(self.flushed, ignore_errors=True)
+                self.flushed.mkdir()
+                env["KEEP_FLUSHED"] = str(self.flushed)
             watch = subprocess.Popen([str(self.args.watch), str(p.pid), str(self.log), str(self.base), *what],
                                      env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-            watch.stdout.readline()
+            there, _, _ = select.select([watch.stdout], [], [], max(0.1, end - time.monotonic()))
+            if not there or watch.stdout.readline() != b"ready\n":
+                watch.kill()
+                return watch, "it never said that it's ready"
         (self.gate / "go").touch()
-        return watch
+        return watch, None
 
     def clear(self):
         shutil.rmtree(self.base, ignore_errors=True)
@@ -251,6 +267,26 @@ def words(text):
     return WORD.findall(text or "")
 
 
+def on_drive(look):
+    """The newest copy of each thing on Drive, by its title."""
+    newest = {}
+    for one in (look.get("drive") or {}).get("found") or []:
+        about = one["copy"]
+        if about["number"] >= newest.get(about["title"], {"copy": about})["copy"]["number"]:
+            newest[about["title"]] = one
+    return newest
+
+
+def copied(look):
+    """What each of them says: {title: Counter(words)}."""
+    out = {f"Drive: {title}": collections.Counter() for title in on_drive(look)}
+    for w, there in places(look).items():
+        for (name, *_), n in there.items():
+            if name in out:
+                out[name][w] += n
+    return out
+
+
 def places(look):
     """Where each word is: {word: Counter({(project, area, folder, title): n})}."""
     out = collections.defaultdict(collections.Counter)
@@ -269,13 +305,7 @@ def places(look):
         for note in what.get("notes") or []:
             for w in words(note):
                 out[w][name, "notes", None, None] += 1
-    drive = look.get("drive") or {}
-    newest = {}
-    for one in drive.get("found") or []:
-        about = one["copy"]
-        if about["number"] >= newest.get(about["title"], {"copy": about})["copy"]["number"]:
-            newest[about["title"]] = one
-    for title, one in newest.items():
+    for title, one in on_drive(look).items():
         name = f"Drive: {title}"
         scenes(name, one["what"].get("scenes") or [])
         got = one["what"].get("notes") or {}
@@ -315,6 +345,15 @@ def troubles(look):
     drive = look.get("drive") or {}
     if "error" in drive:
         out.append(f"Drive can't be read: {drive['error']}")
+    for one in drive.get("found") or []:
+        name, what = f"Drive: {one['copy']['title']} {one['copy']['number']}", one["what"]
+        got = what.get("notes")
+        for bad in (what, got if isinstance(got, dict) else {}):
+            if "error" in bad:
+                out.append(f"{name} doesn't come back: {bad['error']}")
+        for s in what.get("scenes") or []:
+            if s["unreadable"]:
+                out.append(f"{name}: {s['title']} can't be read: {s['unreadable']}")
     return out
 
 
@@ -398,6 +437,14 @@ def judge(look, before, after, said, work, again=False):
     for name in before["exports"]:
         if name not in look["exports"]:
             out.append(f"the export {name} is gone")
+    # Whether the words are on the laptop says nothing about the copy.
+    old, whole, there = copied(before), copied(after), copied(look)
+    done = again or any(s.strip() == "said/copied" for _, s in said)
+    for name in sorted(set(old) | set(whole) | set(there)):
+        fine = [whole.get(name)] + ([] if done else [old.get(name)])
+        if there.get(name) not in fine:
+            lacks = (whole.get(name) or collections.Counter()) - (there.get(name) or collections.Counter())
+            out.append(f"{name} isn't the old copy and not the new one, and lacks {sorted(lacks)}")
     roots = {before["open"]["root"], after["open"]["root"]}
     if look["open"]["root"] not in roots:
         out.append(f"another project opens: {look['open']['root']}")
@@ -476,12 +523,12 @@ class Tool:
         how, target = job
         slot = self.slot()
         slot.fresh()
-        code, out = slot.work("kill" if how == "power" else how, target["n"])
+        code, out = slot.work(how, target["n"])
         if how == "power":
             for f in map(Path, unflushed(slot.log)[0][-1]):
-                old = slot.kept / f.relative_to(slot.base)
                 if f.is_file():
-                    f.write_bytes(old.read_bytes() if old.is_file() else b"")
+                    some = [slot.flushed / str(f.stat().st_ino), slot.kept / f.relative_to(slot.base)]
+                    f.write_bytes(next((old.read_bytes() for old in some if old.is_file()), b""))
         return self.record(how, target["n"], slot, code, out)
 
     def disk(self, pages):
@@ -603,6 +650,9 @@ def main():
     p.add_argument("--count", action="store_true", help="only count the calls")
     p.add_argument("--report", action="store_true", help="only show the results that are there")
     args = p.parse_args()
+    # WrOS starts in another folder.
+    args.dir = str(Path(args.dir).resolve())
+    args.bin = args.bin and args.bin.resolve()
     args.watch = Path(args.dir) / args.work / "watch"
     if args.report:
         return report(Path(args.out) / args.work / "results.jsonl")
