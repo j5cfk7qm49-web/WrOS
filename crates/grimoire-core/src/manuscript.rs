@@ -576,6 +576,20 @@ mod tests {
     }
 
     #[test]
+    fn a_chapter_in_a_part_may_be_called_part_of_something() {
+        let d = book("nested-part");
+        project::create(
+            &d.join("manuscript/01-part-one"),
+            "Part of the Family",
+            true,
+        )
+        .unwrap();
+        let p = Project::load(&d).unwrap();
+        assert_eq!(level(&p, "Part of the Family"), Section::Chapter);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn an_empty_folder_takes_the_level_of_its_neighbours() {
         let d = book("beside-parts");
         project::create(&d.join("manuscript"), "Book Two", true).unwrap();

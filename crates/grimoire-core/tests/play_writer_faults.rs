@@ -1106,3 +1106,46 @@ fn italics_that_go_off_leave_all_the_words_selected() {
         }
     }
 }
+
+/// Whatever comes with its own fences becomes part of the note it's put in.
+#[test]
+fn a_note_pasted_on_an_empty_line_of_a_note_stays_private() {
+    for put in ["%%private%%", "private", "%%private"] {
+        let mut e = page("%%first\n\nlast%%");
+        e.place(1, 0);
+        e.replace_selection_with(put);
+        let all = e.lines.join("\n");
+        let public = grimoire_core::notes::strip_notes(&all);
+        assert_eq!(public.trim(), "", "{put:?} made {all:?}");
+        assert!(all.contains("private"), "{all:?}");
+    }
+}
+
+/// What is typed in another window never leaves the cursor in half a letter.
+#[test]
+fn the_cursor_stays_out_of_a_letter_that_changed_elsewhere() {
+    let mut e = page("e\u{301} one");
+    e.follow("a\u{301} one");
+    e.insert('b');
+    assert_eq!(e.lines, ["a\u{301}b one"]);
+
+    let mut e = page("one");
+    e.place(0, 1);
+    e.set_text("e\u{301}ne");
+    e.insert('b');
+    assert_eq!(e.lines, ["e\u{301}bne"]);
+}
+
+/// A cut that reaches into a heading brings it back when it's pasted there.
+#[test]
+fn a_cut_over_two_paragraphs_can_be_put_back() {
+    for raw in ["one\n# Two", "one\n> Two", "one\n1. Two"] {
+        let mut e = page(raw);
+        choose(&mut e, (0, 2), (1, 2));
+        let cut = e.selected_text_for_cut().unwrap();
+        e.delete_selection();
+        assert_eq!(e.lines, ["ono"]);
+        e.replace_selection_with(&cut);
+        assert_eq!(e.lines.join("\n"), raw);
+    }
+}
