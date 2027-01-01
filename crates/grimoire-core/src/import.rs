@@ -3000,11 +3000,11 @@ mod tests {
     #[test]
     fn a_backslash_at_the_end_of_a_line_from_word_stays() {
         let bold = "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t>Then D:\\</w:t></w:r></w:p>";
-        let body = [wp("Use C:\\"), bold.into(), wp("Or E:\\\\"), wp("The end.")].concat();
+        let body = [wp("Use C:\\"), bold.into(), wp("Or E:\\\\"), wp("No more.")].concat();
         let d = word("backslash-at-the-end", &body);
         let said = all_text(&d);
         let lines: Vec<&str> = said.lines().filter(|l| !l.is_empty()).collect();
-        let ends = ["Use C:\\", "Then D:\\", "Or E:\\\\", "The end."];
+        let ends = ["Use C:\\", "Then D:\\", "Or E:\\\\", "No more."];
         assert_eq!(lines.len(), ends.len(), "{said}");
         for (line, end) in lines.iter().zip(ends) {
             let face = crate::clean::Line::read(line, crate::clean::At::default());
