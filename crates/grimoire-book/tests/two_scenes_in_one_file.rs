@@ -82,12 +82,15 @@ fn the_folder_gets_every_word_of_the_book() {
     both(&mut one, &early);
     // A paragraph stands before the first scene now. It gets a file of its own, and
     // with the next word somebody types, a scene of its own.
+    let mut typed = 0;
     change(&mut one, |w| {
         let found = w.folders.iter_mut().flat_map(|f| &mut f.scenes);
         for page in found.filter(|p| p.details.file.starts_with("99-Found")) {
             page.typst.push_str(" typed");
+            typed += 1;
         }
     });
+    assert!(typed > 0, "no scene of its own");
     both(&mut one, &late);
 
     let state = one.state();

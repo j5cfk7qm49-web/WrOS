@@ -2321,6 +2321,59 @@ mod tests {
         );
     }
 
+    /// What a note says further down is the note's, whatever it looks like.
+    #[test]
+    fn a_note_keeps_its_lines_that_look_like_something_else() {
+        for more in [
+            "    Chapter Two\n    More of it.",
+            "    ***\n    More of it.",
+            "    More of it.\n    ---\n    And more.",
+            "\n    # Not a chapter\n\n    More of it.",
+            "\n    Part One\n\n    More of it.",
+        ] {
+            let note = format!("[^n]: Context for this note.\n{more}");
+            let text = format!("# One\n\nThe tide[^n].\n\n{note}\n\n# Two\n\nIt rained.\n");
+            let d = md_file("notes-lines", &text);
+            assert_eq!(
+                chapters_of(&d),
+                [
+                    ("One", vec![&*format!("The tide[^n].\n\n{note}")]),
+                    ("Two", vec!["It rained."]),
+                ],
+                "{more}"
+            );
+        }
+    }
+
+    /// A note that goes to another chapter takes the notes it mentions along,
+    /// and not the ones with the same number there.
+    #[test]
+    fn a_note_that_moves_still_mentions_its_own_notes() {
+        let d = md_file(
+            "notes-own",
+            "# One\n\nBo[^out] and Wren[^1].\n\n[^1]: First.\n\n\
+             # Two\n\nAnn[^1].\n\n[^out]: Context.[^1]\n\n    And so on.[^1]\n\n[^1]: Second.[^out]\n",
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [
+                (
+                    "One",
+                    vec![
+                        "Bo[^out] and Wren[^1].\n\n[^1]: First.\n\n\
+                         [^out]: Context.[^1-2]\n\n    And so on.[^1-2]\n\n[^1-2]: Second.[^out]"
+                    ]
+                ),
+                (
+                    "Two",
+                    vec![
+                        "Ann[^1].\n\n[^out]: Context.[^1]\n\n    And so on.[^1]\n\n[^1]: Second.[^out]"
+                    ]
+                ),
+            ]
+        );
+    }
+
     #[test]
     fn a_note_on_a_markdown_heading_stands_under_it() {
         let d = md_file(
@@ -2350,6 +2403,18 @@ mod tests {
         let first = chapters_of(&d)[0].1[0].to_string();
         assert!(
             first.ends_with("burned.\n\n[^1]: A low one.\n\n[^2]: The old one, of brass."),
+            "{first}"
+        );
+        // And what a note says in a paragraph of its own stays the note's.
+        let d = md_file(
+            "notes-wrapped-more",
+            &format!(
+                "# One\n\n{long}[^1]\n{long}\n{long}\n{long}\n{long}\n{long}\nburned.\n\n[^1]: A low one.\n\n    So said\n    Bo.\n"
+            ),
+        );
+        let first = chapters_of(&d)[0].1[0].to_string();
+        assert!(
+            first.ends_with("burned.\n\n[^1]: A low one.\n\n    So said Bo."),
             "{first}"
         );
     }
@@ -2977,6 +3042,29 @@ mod tests {
         let body = item(9, "Loose handle.") + &item(8, "Steady flame.");
         let d = word_with("list-level", &body, &[("word/numbering.xml", lists)]);
         assert_eq!(chapters_of(&d)[0].1, ["Loose handle.\n\n12. Steady flame."]);
+    }
+
+    /// Not every program numbers them as Word does.
+    #[test]
+    fn word_notes_without_a_number_keep_their_own_words() {
+        let note = |id: &str, t: &str| format!("<w:footnote w:id='{id}'>{}</w:footnote>", wp(t));
+        let notes = note("a", "Blue wick.") + &note("b", "Clay rim.");
+        let mark = |id: &str| format!("<w:r><w:footnoteReference w:id='{id}'/></w:r>");
+        let body = format!(
+            "{}<w:p><w:r><w:t>It was dark.</w:t></w:r>{}{}{}</w:p>",
+            wp("Chapter One"),
+            mark("a"),
+            mark("b"),
+            mark("a"),
+        );
+        let d = word_with("odd-notes", &body, &[("word/footnotes.xml", &notes)]);
+        assert_eq!(
+            chapters_of(&d)[0].1,
+            [
+                "It was dark.[^docx-unknown][^docx-unknown-2][^docx-unknown]\n\n\
+              [^docx-unknown]: Blue wick.\n\n[^docx-unknown-2]: Clay rim."
+            ]
+        );
     }
 
     #[test]

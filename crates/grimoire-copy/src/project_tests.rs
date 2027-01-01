@@ -2,7 +2,7 @@
 
 use crate::stand_in::StandIn;
 use crate::*;
-use grimoire_book::store::{DIR, Store};
+use grimoire_book::store::{BOOK, DIR, Store};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -341,6 +341,40 @@ fn r7_a_failed_second_read_does_not_lose_the_committed_book_copy() {
         fs::read_to_string(into.join(SCENE)).unwrap(),
         fs::read_to_string(scene).unwrap()
     );
+}
+
+/// One scene can't be read just then, and another is newer than the book. The
+/// copy names both, and can still be brought back.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_new_scene_beside_one_that_cant_be_read_waits_too() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for new in ["manuscript/01-The-Harbour/03-New.md", "notes/New.md"] {
+        let mut red = Laptop::new();
+        red.store.take_in(true).unwrap();
+        let scene = red.root().join(SCENE);
+        put(red.root(), new, "New.\n");
+        fs::set_permissions(&scene, fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(fs::read(&scene).is_err());
+        let made = tempfile::tempdir().unwrap();
+        let result = project(&red.store, made.path(), "2026-12-25");
+        fs::set_permissions(&scene, fs::Permissions::from_mode(0o600)).unwrap();
+        let what = result.unwrap();
+        for file in &what.files {
+            if let What::File(from) = &file.what
+                && file.name != BOOK
+            {
+                let to = made.path().join(&file.name);
+                fs::create_dir_all(to.parent().unwrap()).unwrap();
+                fs::copy(from, to).unwrap();
+            }
+        }
+        let into = made.path().join("back");
+        unfold(made.path(), &into).unwrap();
+        assert!(into.join(SCENE).is_file() && !into.join(new).exists());
+        assert!(into.join("exports/The Lamp.pdf").is_file());
+        assert!(what.left.iter().any(|item| item.name == new), "{new}");
+    }
 }
 
 /// Files as if they had been fetched.

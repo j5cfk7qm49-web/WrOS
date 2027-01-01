@@ -521,3 +521,40 @@ fn typst_prints_the_picture() {
     }
     fs::remove_dir_all(&d).unwrap();
 }
+
+/// A scene with a footnote is written by other code, which shows a picture in a
+/// quotation. It has to be looked for there too.
+#[test]
+fn a_picture_in_a_quotation_is_shown_beside_a_footnote() {
+    let text = "Before[^a].\n\n> ![Mill](pictures/mill.png)\n\nAfter.\n\n[^a]: Note.";
+    let d = with_pictures("quoted-noted", text);
+    let p = Project::load(&d).unwrap();
+    let out = export(&p, &all_options()).unwrap();
+    fs::remove_file(d.join("pictures/mill.png")).unwrap();
+    let gone = export(&p, &all_options()).unwrap_err().to_string();
+    let files = unzip_bytes(&made(&out, "docx"));
+    bytes_of(&files, "word/media/picture-1.png");
+    let files = unzip_bytes(&made(&out, "epub"));
+    assert!(files.iter().any(|(name, _)| name.ends_with(".png")));
+    fs::remove_dir_all(&d).unwrap();
+    assert!(gone.contains("pictures/mill.png"), "{gone}");
+}
+
+/// In italics that go on over the line, a dot is one of the words.
+#[test]
+fn a_dot_inside_italics_is_no_item_in_an_epub_with_footnotes() {
+    for (text, item) in [
+        ("*First line\n• Second* line[^a].\n\n[^a]: Note.", false),
+        ("First line\n• Second line[^a].\n\n[^a]: Note.", true),
+    ] {
+        let d = flat_book("dot-in-italics", &[("Chapter-One", text)]);
+        let out = export(&Project::load(&d).unwrap(), &all_options()).unwrap();
+        let files = unzip_bytes(&made(&out, "epub"));
+        fs::remove_dir_all(&d).unwrap();
+        let pages = files.iter().filter(|(name, _)| name.ends_with(".xhtml"));
+        let mut pages = pages.map(|(_, b)| std::str::from_utf8(b).unwrap());
+        let page = pages.find(|page| page.contains("Second")).unwrap();
+        assert_eq!(page.contains("<p class=\"item\">"), item, "{page}");
+        assert_eq!(page.contains("<em>• Second</em>"), !item, "{page}");
+    }
+}

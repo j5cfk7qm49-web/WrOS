@@ -910,6 +910,31 @@ mod tests {
         assert!(!c.typst.contains("item(\"24.\")["));
     }
 
+    /// As in the book: after a quotation, an item, a line set to a side and a
+    /// picture too, the next paragraph begins at the margin.
+    #[test]
+    fn a_paragraph_after_anything_else_begins_at_the_margin() {
+        let text = "> A quotation.\nNext.\n• An item\nNext.\n{.center} The End\nNext.\n\
+                    ![Mill](pictures/mill.png)\nNext.\n# Stop\nNext.\nLast.\n\
+                    # Stop\n```\ncode\n```\nLast.";
+        for flush in [false, true] {
+            let (root, mut p) = book("margins", &[text]);
+            if flush {
+                p.meta.manuscript.first_paragraph = FirstParagraph::Flush;
+            }
+            let c = laid(&p, 0, text, 0);
+            std::fs::remove_dir_all(root).unwrap();
+            let how = |words: &str| -> Vec<String> {
+                let all = c.typst.lines().filter(|l| l.contains(words));
+                all.map(|l| l.split('[').next().unwrap().to_string())
+                    .collect()
+            };
+            let next = if flush { "#flush" } else { "#words" };
+            assert_eq!(how("Next."), [next; 5], "{}", c.typst);
+            assert_eq!(how("Last."), ["#words"; 2]);
+        }
+    }
+
     /// Any of them could have its end further on.
     #[test]
     fn thousands_of_open_fences_do_not_stop_the_page_view() {

@@ -353,6 +353,9 @@ mod tests {
         let lost = "warning: some text was ignored";
         assert_eq!(left_out(&format!("warning: unrelated\n{lost}")), Some(lost));
         assert_eq!(left_out("warning: unrelated"), None);
+        // The writer's own words, in the line that Typst shows with a warning.
+        let shown = "warning: unknown font family: missing\n  1 │ #\"It was ignored.\"";
+        assert_eq!(left_out(shown), None);
     }
 
     #[cfg(target_os = "linux")]

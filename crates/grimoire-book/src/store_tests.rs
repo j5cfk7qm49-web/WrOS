@@ -368,6 +368,56 @@ fn a_copy_changed_outside_is_offered_and_never_written_over() {
     assert!(!store.edited_copies().unwrap().is_empty(), "still offered");
 }
 
+/// A copy with changes in two scenes stops after the first. It's asked about
+/// again with both, and what was written since stays.
+#[test]
+fn a_changed_copy_that_stops_between_two_scenes_is_offered_whole() {
+    for written_since in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        change(&root, HARBOUR, "Nobody came.", "Everybody came.");
+        change(&root, HARBOUR, "went out", "burned");
+        let edited = store.edited_copies().unwrap().remove(0);
+        let before = own(&root);
+        let mut wrote = 0;
+        let stopped = store.take_copy(&edited, |path, text| {
+            wrote += 1;
+            anyhow::ensure!(wrote < 2, "the disk is full");
+            guarded(path, text)
+        });
+        assert!(stopped.is_err());
+        assert_eq!(wrote, 2);
+        drop(store);
+        let day = own(&root).into_iter().find(|(at, b)| before[at] != *b);
+        let (first, _) = day.unwrap();
+        if written_since {
+            let mut words = fs::read_to_string(root.join(&first)).unwrap();
+            words.push_str("\nWritten since.\n");
+            fs::write(root.join(&first), words).unwrap();
+        }
+        let mut store = Store::open(&root).unwrap();
+        if !written_since {
+            assert_eq!(own(&root), before);
+        }
+        store.take_in(true).unwrap();
+        let again = store.edited_copies().unwrap().remove(0);
+        assert_eq!(again.typst, edited.typst);
+        let now = fs::read_to_string(root.join(&first)).unwrap();
+        assert_eq!(now.contains("Written since."), written_since);
+        if !written_since {
+            store.take_copy(&again, guarded).unwrap();
+            let all = own(&root);
+            let has = |words: &str| {
+                let words = words.as_bytes();
+                all.values()
+                    .any(|b| b.windows(words.len()).any(|w| w == words))
+            };
+            assert!(has("Everybody came.") && has("burned"));
+        }
+    }
+}
+
 #[test]
 fn a_changed_copy_must_still_match_what_was_offered() {
     for take in [false, true] {
@@ -567,6 +617,7 @@ fn a_copy_changed_while_a_new_one_is_written_is_offered() {
         all.any(|e| atomic::is_temp(&e.path()))
     };
     let pause = |ms| std::thread::sleep(std::time::Duration::from_millis(ms));
+    let begun = std::time::Instant::now();
     let editor = || {
         loop {
             if ready() {
@@ -575,7 +626,9 @@ fn a_copy_changed_while_a_new_one_is_written_is_offered() {
                     break;
                 }
             }
-            if done.load(Ordering::Relaxed) {
+            // The save would wait for ever if it made nothing before its turn.
+            if done.load(Ordering::Relaxed) || begun.elapsed().as_secs() > 60 {
+                turn.unlock().unwrap();
                 return false;
             }
             pause(1);
