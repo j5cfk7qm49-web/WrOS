@@ -753,6 +753,15 @@ fn parse_u64_at(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
     (idx > begin).then_some((value, idx))
 }
 
+/// A whole number that may have a plus in front of it. Only object numbers can't.
+fn parse_length_at(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
+    let at = skip_pdf_ws(bytes, start);
+    match bytes.get(at..)? {
+        [b'+', digit, ..] if digit.is_ascii_digit() => parse_u64_at(bytes, at + 1),
+        _ => parse_u64_at(bytes, at),
+    }
+}
+
 fn is_pdf_delimiter(b: u8) -> bool {
     matches!(
         b,
@@ -1179,7 +1188,7 @@ fn parse_stream_length(
     let Some(val_start) = find_top_level_dict_value(dict, b"/Length") else {
         return Ok(None);
     };
-    let (obj, i1) = parse_u64_at(dict, val_start).ok_or(())?;
+    let (obj, i1) = parse_length_at(dict, val_start).ok_or(())?;
     let i1_ws = skip_pdf_ws_and_comments(dict, i1);
     if let Some((gen_num, i2)) = parse_u64_at(dict, i1_ws) {
         let i3 = skip_pdf_ws_and_comments(dict, i2);
@@ -1274,7 +1283,7 @@ fn read_active_catalog_xmp(
     let Ok(declared) = parse_stream_length(dict, |id| {
         let raw = read_indirect_object(source, &offsets, id, 256)?;
         let (found, after) = object_header(&raw, skip_pdf_ws(&raw, 0))?;
-        let (len, end) = parse_u64_at(&raw, after)?;
+        let (len, end) = parse_length_at(&raw, after)?;
         if found != id || !pdf_keyword(&raw, skip_pdf_ws(&raw, end), b"endobj") {
             return None;
         }
