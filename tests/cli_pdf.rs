@@ -1,8 +1,21 @@
-use std::{fs, process::Command};
+use std::{fs, path::Path, process::Command};
 
 #[cfg(unix)]
 #[path = "support/program.rs"]
 mod program;
+
+/// WrOS looks after the projects in Documents first, whatever it's asked. So
+/// it gets a home of its own, and not the one of whoever runs the tests.
+fn at_home_in(root: &Path) -> Command {
+    let home = root.join("home");
+    fs::create_dir_all(home.join("Documents")).unwrap();
+    let mut wros = Command::new(env!("CARGO_BIN_EXE_grimoire"));
+    wros.env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
+        .env("XDG_DATA_HOME", home.join(".local/share"));
+    wros
+}
 
 #[test]
 fn review_missing_pdf_is_a_cli_failure() {
@@ -12,7 +25,7 @@ fn review_missing_pdf_is_a_cli_failure() {
     fs::write(root.join("manuscript/01-Scene.md"), "a complete sentence").unwrap();
     // A broken converter isolates this check from any installed office program.
     fs::write(root.join("soffice"), "").unwrap();
-    let result = Command::new(env!("CARGO_BIN_EXE_grimoire"))
+    let result = at_home_in(root)
         .args(["export", "--pdf"])
         .arg(root)
         .env("PATH", root)
@@ -48,7 +61,7 @@ fn a_pdf_with_comments_in_it_stays_beside_the_new_one() {
     );
     program::write(&office, script);
     let export = || {
-        let result = Command::new(env!("CARGO_BIN_EXE_grimoire"))
+        let result = at_home_in(root)
             .args(["export", "--pdf", "--paperback"])
             .arg(root)
             .env("PATH", root)

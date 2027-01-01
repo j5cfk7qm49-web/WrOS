@@ -231,6 +231,8 @@ def unflushed(log):
             spoken.append((len(before), a, sorted(dirty), sorted(p for some in names.values() for p in some)))
             continue
         before.append(sorted(dirty))
+        if did == "denied":
+            continue
         if did:
             break
         if call in WRITES:
@@ -391,7 +393,8 @@ def judge(look, before, after, said, work, again=False):
     due = set()
     spoken = [s for _, s in said if s.startswith("said/")]
     for i, some in enumerate(NEW.get(work, [])):
-        if i < len(spoken) and re.search(r"said/(saved|all saved)", spoken[i]):
+        # A save takes along what an earlier one couldn't.
+        if any(re.search(r"said/(saved|all saved)", s) for s in spoken[i:]):
             due.update(some)
     if again:
         due = new
@@ -498,12 +501,12 @@ class Tool:
 
     def record(self, how, n, slot, code, out):
         did, said = calls(slot.log, slot.base)
-        hit = [c["key"] for c in did if c["did"]]
+        hit = [c["key"] for c in did if c["did"] not in ("", "denied")]
         look = slot.look()
         verdicts = judge(look, self.before, self.after, said, self.args.work)
         if code == "timeout":
             verdicts.append("the work hangs")
-        elif how not in ("kill", "torn", "power", "cut") and code != 0:
+        elif code != 0 and not (hit and how in ("kill", "torn", "power", "cut") and code == -signal.SIGKILL):
             verdicts.append("the work ends in a panic: " + " ".join(out.split())[-300:])
         again = []
         if self.args.again and "failed" not in look:
@@ -523,12 +526,16 @@ class Tool:
         how, target = job
         slot = self.slot()
         slot.fresh()
+        # A file made during the work has nothing on the disk until it's flushed.
+        start = {f.stat().st_ino: slot.kept / f.relative_to(slot.base)
+                 for f in slot.base.rglob("*") if how == "power" and f.is_file()}
         code, out = slot.work(how, target["n"])
         if how == "power":
             for f in map(Path, unflushed(slot.log)[0][-1]):
                 if f.is_file():
-                    some = [slot.flushed / str(f.stat().st_ino), slot.kept / f.relative_to(slot.base)]
-                    f.write_bytes(next((old.read_bytes() for old in some if old.is_file()), b""))
+                    inode = f.stat().st_ino
+                    some = [slot.flushed / str(inode), start.get(inode)]
+                    f.write_bytes(next((old.read_bytes() for old in some if old and old.is_file()), b""))
         return self.record(how, target["n"], slot, code, out)
 
     def disk(self, pages):

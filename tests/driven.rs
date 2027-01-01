@@ -980,12 +980,14 @@ fn the_wayland_window_draws_and_saves_unicode_without_a_terminal_reader() {
     }
     drop(keys.stdin.take());
     assert!(keys.wait().unwrap().success());
-    /// The saved scene, from the words the driver typed.
+    const ALL: &str = "Window Café Ω. colemak é ";
+    /// The saved scene, from the words the driver typed. The history has an
+    /// earlier copy of it that says less.
     fn typed(dir: &Path) -> Option<String> {
         std::fs::read_dir(dir)
             .unwrap()
             .filter_map(Result::ok)
-            .find_map(|entry| {
+            .filter_map(|entry| {
                 let path = entry.path();
                 if path.is_dir() {
                     return typed(&path);
@@ -995,15 +997,16 @@ fn the_wayland_window_draws_and_saves_unicode_without_a_terminal_reader() {
                     .is_some_and(|e| e == "md")
                     .then(|| std::fs::read_to_string(path).unwrap())?;
                 let start = text.find("Window Café Ω. ")?;
-                Some(text[start..].chars().take(40).collect())
+                Some(text[start..].chars().take(40).collect::<String>())
             })
+            .max_by_key(|t| t.starts_with(ALL))
     }
     let deadline = Instant::now() + WAIT;
     loop {
         let typed = typed(&home.dir.join("book"));
         if typed
             .as_ref()
-            .is_some_and(|t| t.starts_with("Window Café Ω. colemak é "))
+            .is_some_and(|t| t.starts_with(ALL))
         {
             break;
         }

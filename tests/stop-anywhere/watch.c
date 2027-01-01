@@ -5,7 +5,7 @@
  *
  *     watch PID LOG FOLDER            only write the calls down
  *     watch PID LOG FOLDER kill N     end it right before call N
- *     watch PID LOG FOLDER torn N     call N writes only half, then it ends
+ *     watch PID LOG FOLDER torn N     call N writes only half, then it ends (only a plain write can)
  *     watch PID LOG FOLDER full N     no room on the disk from call N on
  *     watch PID LOG FOLDER ERRNO N    call N alone fails with this number
  *
@@ -59,7 +59,8 @@ static const struct call { long nr; const char *name, *args; int room; } CALLS[]
     {SYS_access, "access", "p", 0},
 };
 
-struct thread { pid_t tid; int inside, fail, end, flushes; };
+/* gone: the inode that loses its last name, if the call it is in works. */
+struct thread { pid_t tid; int inside, fail, end, flushes; ino_t gone; };
 static struct thread threads[4096];
 static int many;
 static pid_t pid;
@@ -69,7 +70,7 @@ static struct thread *of(pid_t tid) {
     for (int i = 0; i < many; i++)
         if (threads[i].tid == tid) return &threads[i];
     if (many == 4096) exit(3);
-    threads[many] = (struct thread){tid, 0, 0, 0, -1};
+    threads[many] = (struct thread){tid, 0, 0, 0, -1, 0};
     return &threads[many++];
 }
 
@@ -121,6 +122,9 @@ static void flushed(int fd) {
     struct stat is;
     if (stat(from, &is) != 0 || !S_ISREG(is.st_mode)) return;
     kept_at(is.st_ino, to);
+    /* The number is another file's already. */
+    for (int i = 0; i < many; i++)
+        if (threads[i].gone == is.st_ino) threads[i].gone = 0;
     FILE *in = fopen(from, "r"), *out = fopen(to, "w");
     if (!in || !out) {
         fprintf(stderr, "can't keep %s: %s\n", to, strerror(errno));
@@ -133,12 +137,22 @@ static void flushed(int fd) {
 }
 
 /* This name goes. If it was the file's only one, its number can go to another. */
-static void forget(const char *path) {
+static ino_t only_name(const char *path) {
     struct stat is;
+    return lstat(path, &is) != 0 || is.st_nlink > 1 ? 0 : is.st_ino;
+}
+
+static void forget(ino_t inode) {
     char at[PATH_MAX];
-    if (lstat(path, &is) != 0 || is.st_nlink > 1) return;
-    kept_at(is.st_ino, at);
+    kept_at(inode, at);
     unlink(at);
+}
+
+/* Half a log would look like work that was never done. */
+static void written(FILE *log) {
+    if (fflush(log) == 0 && !ferror(log)) return;
+    fprintf(stderr, "can't write the log: %s\n", strerror(errno));
+    exit(5);
 }
 
 static int missing(const char *path) { return access(path, F_OK) != 0; }
@@ -216,6 +230,8 @@ int main(int argc, char **argv) {
         if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
             if (t->flushes >= 0 && !t->fail && r.rax == 0) flushed(t->flushes);
             t->flushes = -1;
+            if (t->gone && !t->fail && r.rax == 0) forget(t->gone);
+            t->gone = 0;
             if (t->fail) {
                 r.rax = -t->fail;
                 ptrace(PTRACE_SETREGS, tid, 0, &r);
@@ -245,7 +261,7 @@ int main(int argc, char **argv) {
             if (!strncmp(paths[0], "/stop-anywhere/", 15)) {
                 on = strcmp(paths[0] + 15, "begin") == 0 ? 1 : strcmp(paths[0] + 15, "end") == 0 ? 0 : on;
                 fprintf(log, "%d\tmark\t0\t\t%s\t\n", tid, paths[0] + 15);
-                fflush(log);
+                written(log);
             }
             c = NULL;
         }
@@ -256,6 +272,7 @@ int main(int argc, char **argv) {
             if (c->nr == SYS_renameat2 && r.r8 && (plain || nfs || (exfat && r.r8 != 1))) t->fail = EINVAL;
             const char *name = c->nr == SYS_renameat2 && r.r8 & 2 ? "swap" : c->name;
             if ((plain || exfat) && (c->nr == SYS_link || c->nr == SYS_linkat)) t->fail = EPERM;
+            if (t->fail) did = "denied";
             int counts = !part || (!strncmp(c->name, only, strlen(only))
                                    && (strstr(paths[0], part) || strstr(paths[1], part)));
             n += counts;
@@ -263,12 +280,11 @@ int main(int argc, char **argv) {
             if (counts && n == at && !strcmp(how, "kill")) {
                 did = "killed";
                 end = 1;
-            } else if (counts && n == at && !strcmp(how, "torn")) {
+            } else if (counts && n == at && !strcmp(how, "torn")
+                       && (c->nr == SYS_write || c->nr == SYS_pwrite64)) {
                 did = "torn";
-                if ((c->nr == SYS_write || c->nr == SYS_pwrite64) && r.rdx > 1) {
-                    r.rdx /= 2;
-                    ptrace(PTRACE_SETREGS, tid, 0, &r);
-                }
+                r.rdx /= 2;
+                ptrace(PTRACE_SETREGS, tid, 0, &r);
                 t->end = 1;
             } else if (n >= at && at > 0 && !strcmp(how, "full")) {
                 if (room) {
@@ -285,11 +301,11 @@ int main(int argc, char **argv) {
             }
             if (keep && !end && !t->fail) {
                 if (c->nr == SYS_fsync || c->nr == SYS_fdatasync) t->flushes = (int)arg(&r, 0);
-                if (c->nr == SYS_unlink || c->nr == SYS_unlinkat) forget(paths[0]);
-                if (!strncmp(name, "rename", 6)) forget(paths[1]);
+                if (c->nr == SYS_unlink || c->nr == SYS_unlinkat) t->gone = only_name(paths[0]);
+                if (!strncmp(name, "rename", 6)) t->gone = only_name(paths[1]);
             }
             fprintf(log, "%d\t%s\t%d\t%s\t%s\t%s\n", tid, name, room, did, paths[0], paths[1]);
-            fflush(log);
+            written(log);
             if (end) {
                 kill(pid, SIGKILL);
                 break;
