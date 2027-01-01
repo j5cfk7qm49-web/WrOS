@@ -268,7 +268,8 @@
 - **Reading EPUBs and PDFs:** a second paragraph in a list item or a quote lines up with the first
   even in a narrow pane (#234). An edited PDF shows its newest title and author (#246). If WrOS
   can't read the new details, it leaves the old ones out.
-- **When you add a PDF**, WrOS skips titles and authors hidden in comments in the file.
+- **When you add a PDF**, WrOS skips titles and authors hidden in comments in the file. It no longer misses
+  them in the few PDFs that write their lengths with a plus sign.
 - **Your notes on a PDF stay safe.** If you edit a PDF just as LibreOffice finishes it,
   the next export keeps your changes in a separate file.
 - **A finished PDF shows up with the right export.** If you tried to export again while it was
