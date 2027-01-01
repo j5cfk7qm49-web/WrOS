@@ -723,9 +723,17 @@ impl Editor {
             if whole && kept.slot(to.1) == kept.cells.len() && line.side != Side::Left {
                 kept.side = line.side;
             }
-            if clean::protect(&kept, &mut now.line, a).is_some() {
+            if let Some(at) = clean::protect(&kept, &mut now.line, a) {
                 let before = if whole { 0 } else { line.slot(from.1) };
-                now.x = Line::read(&now.line, a).place(before);
+                let end = Line::read(last, b);
+                let behind = end.cells.len() - end.slot(to.1);
+                let read = Line::read(&now.line, a);
+                now.x = if read.cells.len() == before + behind {
+                    read.place(before)
+                } else {
+                    // Stars that are marks again aren't counted.
+                    now.x + usize::from(at < now.x)
+                };
             }
         }
         let was = Line::read(last, b).block;
@@ -793,12 +801,16 @@ impl Editor {
         }
         let (text, at) = (&self.lines[self.cy], self.at(self.cy));
         if self.clean
-            && let Some((lines, x)) = clean::paste_into_note(text, self.cx, parts, at)
+            && let Some((lines, x, before)) = clean::paste_into_note(text, self.cx, parts, at)
         {
             let (y, keep) = (self.cy, self.keep(self.cy));
             (self.cy, self.cx) = (y + lines.len() - 1, x);
-            let forms = std::iter::once(keep).chain(std::iter::repeat(Form::Read));
-            self.write_rows(y..y + 1, lines.into_iter().zip(forms).collect::<Vec<_>>());
+            let old = if before { lines.len() - 1 } else { 0 };
+            let form = |i| if i == old { keep } else { Form::Read };
+            let rows: Vec<_> = (lines.into_iter().enumerate())
+                .map(|(i, line)| (line, form(i)))
+                .collect();
+            self.write_rows(y..y + 1, rows);
             self.edited();
             self.hist.last = Some((Edit::Whole, Instant::now()));
             return true;
@@ -973,6 +985,8 @@ impl Editor {
                         // Too few words are left for the paragraph's own sign
                         // to be one, and it isn't copied.
                         line = line.chars().skip(face.front).collect();
+                        // Nor do its words become one.
+                        clean::protect(&Line::as_typed(""), &mut line, at);
                     }
                     if y == from.0 {
                         first = Line::read(&line, at).place(self.face(y).slot(from.1));
@@ -981,6 +995,8 @@ impl Editor {
                 let form = if inside {
                     let open = Line::read(&line, at).noted_at(first);
                     line = clean::split(&line, first, at).1;
+                    // What it begins with was a word, and stays one.
+                    clean::protect(&Line::as_typed(""), &mut line, At::for_block(Block::Text));
                     if open {
                         line.insert_str(0, "%%");
                     }

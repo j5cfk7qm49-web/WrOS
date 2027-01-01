@@ -97,23 +97,29 @@ impl Editor {
             }
             // Words are there again for the empty lines below to go on from.
             if y >= end && back > 0 {
-                let again = !source_here && scan.is_continued() && Side::of(text).1.is_empty();
+                let words = &Side::of(text).1[at.kind(text).1..];
+                let again = !source_here && scan.is_continued() && words.is_empty();
                 back = if again { back - 1 } else { 0 };
                 if again {
                     text.push('\\');
                 }
             }
-            // An empty line has only its sign to go on in the next one, and with
+            // An empty line or item has only its sign to go on in the next one, and with
             // nothing above to go on from it would be a backslash.
+            let was = match forms.get(y.wrapping_sub(start)) {
+                Some(Form::Read) => scan,
+                Some(Form::Keep(block, _)) => At::for_block(*block).scan,
+                Some(Form::Continue(n)) => Scan::for_block(Block::Number(*n)),
+                None => at.scan,
+            };
             if self.clean
-                && !fresh
                 && !source_here
-                && at.scan.is_continued()
+                && (fresh || at.scan.is_continued())
                 && !scan.is_continued()
-                && Side::of(text).1 == "\\"
+                && &Side::of(text).1[was.kind(text).1..] == "\\"
             {
                 text.pop();
-                left += 1;
+                left += usize::from(!fresh);
                 let end = text.chars().count();
                 if y == self.cy {
                     self.cx = self.cx.min(end);

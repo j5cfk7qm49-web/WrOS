@@ -598,6 +598,26 @@ impl Styled {
         let end = (near..self.chars.len())
             .find(|&k| self.chars[k].1 != style)
             .unwrap_or(self.chars.len());
+        // Marks can't open between a word and a dash, nor close between a dash
+        // and a word. The signs at the ends do without.
+        let first = (start..end).find(|&k| letter(self.chars[k].0));
+        let last = (start..end).rev().find(|&k| letter(self.chars[k].0));
+        if let (Some(first), Some(last)) = (first, last) {
+            let (before, after) = (start.checked_sub(1), Some(end));
+            let mut done = false;
+            for (signs, beside) in [(start..first, before), (last + 1..end, after)] {
+                let beside = beside.and_then(|k| self.chars.get(k));
+                let beside = beside.map_or(PLAIN, |c| c.1);
+                let less = [style[0] && beside[0], style[1] && beside[1]];
+                done |= !signs.is_empty() && less != style;
+                for c in &mut self.chars[signs] {
+                    c.1 = less;
+                }
+            }
+            if done {
+                return true;
+            }
+        }
         let gap = |c: &(char, Style)| !letter(c.0);
         let from = (0..start)
             .rev()

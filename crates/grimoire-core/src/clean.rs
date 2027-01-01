@@ -221,7 +221,7 @@ impl Scan {
 /// can carry on only when it is already inside the paragraph.
 pub(crate) fn goes_on(text: &str, continued: bool) -> bool {
     let slashes = text.bytes().rev().take_while(|&b| b == b'\\').count();
-    slashes % 2 == 1 && (continued || slashes < text.len())
+    slashes % 2 == 1 && (continued || text.len() > 1)
 }
 
 /// An existing continuation sign can be carried to an empty line only
@@ -832,6 +832,29 @@ fn same(a: &[Cell], b: &[Cell]) -> bool {
         })
 }
 
+/// Is `now` what `want` says, but for stars that are marks again? They show when
+/// what stands beside them takes them for a part of a word, as in
+/// `old*Mary Rose*`. Nobody typed them as signs.
+fn woken(now: &[Cell], want: &[Cell]) -> bool {
+    let star = |c: &Cell| c.kind == Kind::Word && c.to - c.from == 1 && matches!(c.c, '*' | '_');
+    let more = |now: Look, was: Look| now != was && now[0] >= was[0] && now[1] >= was[1];
+    let mut left = now.iter().peekable();
+    // Words that they mark, or else a pair has come apart.
+    let (mut gone, mut marked) = (false, false);
+    for w in want {
+        let it = left.next_if(|n| {
+            let look = n.look == w.look || !n.c.is_alphanumeric() || gone && more(n.look, w.look);
+            n.c == w.c && n.kind == w.kind && look
+        });
+        match it {
+            Some(n) => marked |= n.c.is_alphanumeric() && n.look != w.look,
+            None if star(w) => gone = true,
+            None => return false,
+        }
+    }
+    marked && left.next().is_none()
+}
+
 /// Some cells of a line that was read, in the order they're to stand in.
 struct Part<'a> {
     of: &'a Line,
@@ -1077,7 +1100,12 @@ pub(crate) fn insert(text: &str, x: usize, typed: &str, look: Look, at: At) -> C
         })
         .collect();
     let want: Vec<Cell> = [&line.cells[..k], &fresh, &line.cells[k..]].concat();
-    if same(&after.cells, &want) {
+    let typed_so = |cells: &[Cell]| {
+        let before = after.slot(cursor);
+        let new = &cells[before.saturating_sub(n)..before];
+        new.iter().all(|c| c.look == look || !c.c.is_alphanumeric())
+    };
+    if same(&after.cells, &want) || woken(&after.cells, &want) && typed_so(&after.cells) {
         return Changed::at(spliced, cursor, look, at);
     }
     let mut made = build(
@@ -1097,7 +1125,7 @@ pub(crate) fn insert(text: &str, x: usize, typed: &str, look: Look, at: At) -> C
         return Changed::at(made, read.cells[k + n - 1].to, look, at);
     }
     // No line says it. The marks show themselves until one does.
-    simply()
+    Changed::at(spliced, cursor, look, at)
 }
 
 /// The line without what stands between two places.
@@ -1161,8 +1189,9 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
         .filter(|(_, dropped)| !**dropped)
         .map(|(c, _)| c)
         .collect();
-    let stray = line.goes_on && simple == "\\" && !can_carry_break("", at.scan);
-    if !stray && same(&Line::read(&simple, kept).cells, &want) {
+    let stray = line.goes_on && want.is_empty() && !can_carry_break("", at.scan);
+    let read = Line::read(&simple, kept).cells;
+    if !stray && (same(&read, &want) || woken(&read, &want)) {
         let before = &drop[..first.from];
         let x = before.iter().filter(|dropped| !**dropped).count();
         return Changed::at(simple, x, look, kept);
@@ -1195,6 +1224,11 @@ pub(crate) fn shut_note(text: &str, words: usize) -> String {
 /// goes on in the second. That one has no sign in front of it: it's for the
 /// one who asked to say what it is.
 pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
+    split_as(text, x, at, false)
+}
+
+/// The same. With `wake`, stars that mark words again in one of the two do so.
+fn split_as(text: &str, x: usize, at: At, wake: bool) -> (String, String, Look) {
     let line = Line::read(text, at);
     let chars: Vec<char> = text.chars().collect();
     let (x, inside) = line.in_noted(x.clamp(line.front, chars.len()));
@@ -1215,7 +1249,7 @@ pub(crate) fn split(text: &str, x: usize, at: At) -> (String, String, Look) {
     let (one, two) = (raw(&chars, 0, x), unprotect(raw(&chars, x, chars.len())));
     let fits = |s: &str, want: &[Cell], at| {
         let read = Line::read(s, at);
-        same(&read.cells, want)
+        same(&read.cells, want) || wake && woken(&read.cells, want)
     };
     // A note that goes on does so in both, without a fence more.
     let on = at.noted.on;
@@ -1326,7 +1360,7 @@ pub(crate) fn split_sides(
     at: At,
     sides: Option<&(String, String)>,
 ) -> (String, String, Look) {
-    let (mut one, mut two, look) = split(text, x, at);
+    let (mut one, mut two, look) = split_as(text, x, at, true);
     if let Some((a, b)) = sides {
         for (now, was, at) in [(&mut one, a, at), (&mut two, b, At::for_words())] {
             if restyled(&Line::read(now, at).cells, &Line::read(was, at).cells) {
@@ -1428,13 +1462,13 @@ fn into_note(before: &[char], words: &str, after: &[char]) -> (String, usize) {
 }
 
 /// Lines pasted at `x`, when that's in a note: each is private too. None: it's
-/// not in one.
+/// not in one. True: they all stand before the line, which stays as it was.
 pub(crate) fn paste_into_note(
     text: &str,
     x: usize,
     parts: &[&str],
     at: At,
-) -> Option<(Vec<String>, usize)> {
+) -> Option<(Vec<String>, usize, bool)> {
     let line = Line::read(text, at);
     let chars: Vec<char> = text.chars().collect();
     let (note, goes_on) = note_at(&line, &chars, x)?;
@@ -1447,21 +1481,34 @@ pub(crate) fn paste_into_note(
         lines.extend_from_slice(middle);
         let (last, x) = into_note(&[], last, &chars[x..]);
         lines.push(last);
-        return Some((lines, x));
+        return Some((lines, x, false));
     }
-    // Each line gets fences of its own, as Enter has it.
+    // Each line gets fences of its own, as Enter has it, and the sign of a line
+    // break stands behind them.
     let fenced = |words: String| match words.trim() {
-        "" => words,
+        "" | "\\" => words,
+        said if self::goes_on(said, false) => {
+            let words = words.trim_end();
+            shut_note(&format!("%%{}", &words[..words.len() - 1]), 2) + "\\"
+        }
         _ => shut_note(&format!("%%{words}"), 2),
     };
+    if last.is_empty() && line.slot(x) == 0 {
+        let before = std::iter::once(first).chain(middle).cloned().map(fenced);
+        let lines = before.chain([text.to_string()]).collect();
+        return Some((lines, x, true));
+    }
     let first = into_note(&chars[note.open..x], first, &[]).0;
     let (last, x) = into_note(&[], last, &chars[x..note.close]);
-    let last = fenced(last);
+    let last = match last.trim() {
+        "" => last,
+        _ => shut_note(&format!("%%{last}"), 2),
+    };
     let x = if last.starts_with("%%") { x + 2 } else { x };
     let mut lines = vec![raw(&chars, 0, note.from) + &fenced(first)];
     lines.extend(middle.iter().cloned().map(fenced));
     lines.push(last + &raw(&chars, note.to, chars.len()));
-    Some((lines, x))
+    Some((lines, x, false))
 }
 
 /// Something pasted into a note or the words of a link, which stays one.
@@ -1753,9 +1800,14 @@ pub(crate) fn takes_second(one: &Line, two: &Line) -> bool {
 
 /// Does everything in these cells look like this already?
 pub fn all_look(line: &Line, cells: Range<usize>, which: usize) -> bool {
-    let mut words = line.cells[cells]
-        .iter()
-        .filter(|c| !c.kind.whole() && c.c.is_alphanumeric())
+    let words = || {
+        let all = line.cells[cells.clone()].iter();
+        all.filter(|c| !c.kind.whole() && c.c.is_alphanumeric())
+    };
+    // A note beside words in the text doesn't have to look like them.
+    let prose = words().any(|c| c.kind != Kind::Note);
+    let mut words = words()
+        .filter(|c| !prose || c.kind != Kind::Note)
         .peekable();
     words.peek().is_some() && words.all(|c| c.look[which])
 }
@@ -1778,31 +1830,44 @@ pub(crate) fn style(
     if cells.is_empty() {
         return as_it_was;
     }
-    let mut want = line.cells.clone();
     let chars: Vec<char> = text.chars().collect();
-    for c in &mut want[cells.clone()] {
-        c.look[which] = on;
-    }
-    let mut made = build(
-        &raw(&chars, 0, line.front),
-        &[Part {
-            of: &line,
-            chars: &chars,
-            cells: &want,
-        }],
-    );
-    if line.goes_on {
-        made.push('\\');
-    }
     let kept = At {
         noted: at.noted,
         ..At::for_block(line.block)
     };
-    protect(&line, &mut made, kept);
-    let read = Line::read(&made, kept);
-    if !same(&read.cells, &want) {
+    let styled = |some: Range<usize>| {
+        let mut want = line.cells.clone();
+        for c in &mut want[some] {
+            c.look[which] = on;
+        }
+        let mut made = build(
+            &raw(&chars, 0, line.front),
+            &[Part {
+                of: &line,
+                chars: &chars,
+                cells: &want,
+            }],
+        );
+        if line.goes_on {
+            made.push('\\');
+        }
+        protect(&line, &mut made, kept);
+        let read = Line::read(&made, kept);
+        same(&read.cells, &want).then_some((made, read))
+    };
+    // Marks can't always stand beside a dash or a note. The words can do
+    // without the ones at their ends.
+    let words = || {
+        let word = |k: &usize| {
+            let c = &line.cells[*k];
+            c.kind != Kind::Note && (c.kind.whole() || c.c.is_alphanumeric())
+        };
+        let (first, last) = (cells.clone().find(word)?, cells.clone().rev().find(word)?);
+        styled(first..last + 1)
+    };
+    let Some((made, read)) = styled(cells.clone()).or_else(words) else {
         return as_it_was;
-    }
+    };
     if text.contains("%%wros-locator v1 ") {
         // A citation's locator only counts when its note is still attached.
         let before = crate::citations::PreparedCitations::from_raw(text);
@@ -2174,17 +2239,23 @@ mod tests {
             let after = delete(&text, line.place(i), line.place(j));
             // What is left can be a break between scenes by itself.
             if !prose::is_scene_break(&after.line) {
-                assert_eq!(
-                    read(&after.line).letters(),
-                    left,
+                let now = read(&after.line);
+                let (from, to) = (line.place(i), line.place(j));
+                let mut want = line.cells.clone();
+                want.drain(line.between(from, to));
+                assert!(
+                    now.letters() == left || woken(&now.cells, &want),
                     "{text:?} without {i}..{j}: {after:?}"
                 );
             }
             let (a, b, _) = split(&text, line.place(i));
             if !prose::is_scene_break(&a) && !prose::is_scene_break(&b) {
-                let mut both = read(&a).letters();
-                both.extend(read(&b).letters());
-                assert_eq!(both, shown, "{text:?} at {i}: {a:?} {b:?}");
+                let both = [read(&a).cells, read(&b).cells].concat();
+                let letters: Vec<char> = both.iter().map(|c| c.c).collect();
+                assert!(
+                    letters == shown || woken(&both, &line.cells),
+                    "{text:?} at {i}: {a:?} {b:?}"
+                );
             }
             if n > 0 {
                 let (styled, _, _) = style(&text, i..j, round % 2, round % 3 == 0);
