@@ -137,6 +137,8 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
 thread_local! {
     /// How much was read to find code.
     static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How much was read to turn bytes into letters.
+    static LETTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Where the code in `text` stands, backticks included.
@@ -528,6 +530,8 @@ pub fn line_spans(lines: &[String]) -> Vec<Vec<(usize, usize, MarkKind)>> {
 
 /// Byte offset → char index within one line.
 fn char_at(line: &str, byte: usize) -> usize {
+    #[cfg(test)]
+    LETTERS.set(LETTERS.get() + byte);
     line[..byte.min(line.len())].chars().count()
 }
 
@@ -841,5 +845,15 @@ mod tests {
         assert!(READ.get() < 9 << 20, "{}", READ.get());
         assert!(!strip(&text).contains("secret"));
         assert_eq!(notes.len(), 1500);
+    }
+
+    #[test]
+    fn a_long_line_with_many_notes_is_counted_once() {
+        let line = "é %%n%% ".repeat(1000);
+        LETTERS.set(0);
+        let spans = line_spans(std::slice::from_ref(&line));
+        assert_eq!(spans[0].len(), 1000);
+        assert_eq!(spans[0][999], (999 * 8 + 2, 999 * 8 + 7, MarkKind::Note));
+        assert!(LETTERS.get() <= line.len(), "{}", LETTERS.get());
     }
 }
