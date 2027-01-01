@@ -248,6 +248,18 @@ impl Book {
 
 /// It's the text now, by something else than the keys.
 fn push(scene: &mut Scene, raw: &str) {
+    let since = match &scene.given {
+        Some(given) => scene.past.iter().position(|p| p.0 == *given).unwrap_or(0),
+        None => 0,
+    };
+    let since = since.min(scene.at);
+    let was = words_of(&scene.past[since].0);
+    if scene.past[since..=scene.at]
+        .iter()
+        .all(|p| words_of(&p.0) == was)
+    {
+        scene.given = Some(raw.to_string());
+    }
     scene.now = writer::model::read_afresh(raw);
     scene.past.truncate(scene.at + 1);
     scene.past.push((raw.to_string(), scene.now.clone()));

@@ -65,6 +65,9 @@ pub struct Scene {
     pub now: Text,
     pub past: Vec<(String, Text)>,
     pub at: usize,
+    /// Words changed from outside before anything was written here. A scene that
+    /// wasn't open then begins with them: its undo goes back no further.
+    pub given: Option<String>,
 }
 
 impl Scene {
@@ -74,6 +77,7 @@ impl Scene {
             past: vec![(raw.to_string(), now.clone())],
             now,
             at: 0,
+            given: None,
         }
     }
 
@@ -715,7 +719,8 @@ impl<H: Hands> Page<'_, H> {
                 let first = &self.scene.past[0].0;
                 // A file read again ends with a line break of its own.
                 let now = self.hands.editor().text();
-                if n < 300 && now.trim_matches('\n') != first.trim_matches('\n') {
+                let same = |a: &String| a.trim_matches('\n') == now.trim_matches('\n');
+                if n < 300 && !same(first) && !self.scene.given.as_ref().is_some_and(same) {
                     let said = format!(
                         "It began as:\n{first}\nIt is:\n{}\n",
                         self.hands.editor().text()
