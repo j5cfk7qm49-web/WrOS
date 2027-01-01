@@ -1,0 +1,136 @@
+//! Faults of the kinds round 7 found most, each in a place that was passed by.
+#![allow(clippy::unwrap_used)]
+
+use crate::project::{self, Kind, Project};
+use crate::{atomic, recovery};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// No program has this number, so what it began is a thing of the past.
+const GONE: &str = "999999999";
+
+fn book(scenes: &[(&str, &str)]) -> tempfile::TempDir {
+    let d = tempfile::tempdir().unwrap();
+    fs::write(d.path().join("project.toml"), "title = \"The Lamp\"\n").unwrap();
+    for (at, words) in scenes {
+        let path = d.path().join(at);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, words).unwrap();
+    }
+    d
+}
+
+/// Every scene's file and words, as the outline has them.
+fn outline(root: &Path) -> Vec<(String, String)> {
+    let p = Project::load(root).unwrap();
+    let scenes = p.nodes.iter().filter(|n| n.kind == Kind::Scene);
+    scenes
+        .map(|n| {
+            let at = n.path.strip_prefix(root).unwrap();
+            (at.to_string_lossy().into_owned(), n.body.clone())
+        })
+        .collect()
+}
+
+/// As the app does it when a project opens.
+fn open(root: &Path) -> Project {
+    project::restore_stranded(root);
+    let p = Project::load(root).unwrap();
+    recovery::adopt_interrupted_saves(&p);
+    Project::load(root).unwrap()
+}
+
+/// A receipt, as the program that was stopped left it.
+#[cfg(target_os = "linux")]
+fn left_behind(receipt: PathBuf) {
+    let name = receipt.file_name().unwrap().to_str().unwrap();
+    let name = name.replacen(&std::process::id().to_string(), GONE, 1);
+    fs::rename(&receipt, receipt.with_file_name(name)).unwrap();
+}
+
+/// exFAT and FAT have no numbers for their files. Linux makes them up each
+/// time the stick is plugged in, so nothing has the one it had.
+#[cfg(target_os = "linux")]
+fn plug_in_again(dir: &Path) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            plug_in_again(&path);
+        } else {
+            let new = path.with_extension("again");
+            fs::copy(&path, &new).unwrap();
+            fs::rename(new, path).unwrap();
+        }
+    }
+}
+
+/// The stick is pulled out while WrOS swaps the old words for the new by hand.
+#[cfg(target_os = "linux")]
+fn stopped_in_a_save(root: &Path) -> PathBuf {
+    let scene = root.join("manuscript/01-One/01-Tide.md");
+    let old = scene.with_file_name(format!(".~lock.01-Tide.md.{GONE}.1.tmp"));
+    let new = scene.with_file_name(format!(".~lock.01-Tide.md.{GONE}.0.tmp"));
+    fs::write(new, "The tide went out again.\n").unwrap();
+    left_behind(atomic::record_displacement(&scene, &old).unwrap().unwrap());
+    fs::rename(&scene, old).unwrap();
+    scene
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scene_is_in_its_chapter_once_the_stick_is_plugged_in_again() {
+    for again in [false, true] {
+        let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+        let scene = stopped_in_a_save(d.path());
+        if again {
+            plug_in_again(d.path());
+        }
+        let p = open(d.path());
+        assert!(
+            p.nodes.iter().any(|n| n.path == scene),
+            "plugged in again: {again}, and the outline has {:?}",
+            outline(d.path())
+        );
+    }
+}
+
+/// A drive with neither links nor a careful rename: the words are written into
+/// the new name, and the power goes halfway.
+#[cfg(target_os = "linux")]
+fn stopped_in_a_copy(root: &Path) -> PathBuf {
+    let scene = root.join("manuscript/01-One/01-Tide.md");
+    let whole = scene.with_file_name(format!(".~lock.01-Tide.md.{GONE}.0.tmp"));
+    fs::write(&whole, "The tide went out, and nobody came.\n").unwrap();
+    fs::write(&scene, "The tide went out").unwrap();
+    // `atomic::record_pour`'s own words.
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    let which = |p: &Path| fs::metadata(p).map(|m| (m.dev(), m.ino())).unwrap();
+    let receipt = serde_json::json!({
+        "from": whole.canonicalize().unwrap().as_os_str().as_bytes(),
+        "to": b"01-Tide.md",
+        "source": which(&whole),
+        "target": which(&scene),
+    });
+    let receipt = receipt.to_string();
+    let log = scene.with_file_name(format!(".wros-pouring-{GONE}-aB3dEf"));
+    fs::write(log, receipt).unwrap();
+    scene
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scene_is_whole_once_its_stick_is_plugged_in_again() {
+    for again in [false, true] {
+        let d = book(&[("manuscript/01-One/02-Wren.md", "Wren woke.\n")]);
+        let scene = stopped_in_a_copy(d.path());
+        if again {
+            plug_in_again(d.path());
+        }
+        open(d.path());
+        assert_eq!(
+            fs::read_to_string(scene).unwrap(),
+            "The tide went out, and nobody came.\n",
+            "plugged in again: {again}"
+        );
+    }
+}

@@ -57,6 +57,8 @@ pub mod recovery;
 mod rename;
 pub mod resume;
 pub mod revision;
+#[cfg(test)]
+mod same_mistakes_tests;
 pub mod search;
 pub mod sessions;
 pub mod settings;
