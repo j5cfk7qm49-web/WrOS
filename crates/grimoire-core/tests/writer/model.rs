@@ -815,10 +815,21 @@ impl Edit {
         } else {
             let mut one = old.clone();
             one.letters.truncate(k);
-            one.letters.extend(first.letters);
-            one.goes_on = first.goes_on;
-            // Nothing but signs shows them until there are words.
+            // Nothing but signs shows what keeps them words, too. With words
+            // behind them it's out of sight.
             let bare = old.block == Block::Text && all_signs(&old.words().replace('\\', ""));
+            let signs = one.words().replace('\\', "") + &first.words();
+            one.letters.extend(first.letters);
+            if bare && !all_signs(&signs) {
+                let keeps = |c: char| c.is_ascii_punctuation() || c == '•';
+                let next: Vec<char> = one.letters.iter().skip(1).map(|l| l.c).collect();
+                let mut i = 0;
+                one.letters.retain(|l| {
+                    i += 1;
+                    i > k || l.c != '\\' || !next.get(i - 1).is_some_and(|&c| keeps(c))
+                });
+            }
+            one.goes_on = first.goes_on;
             new[0] = (one, if bare { Touch::Either } else { Touch::Kept });
         }
         let at = new[end].0.letters.len();

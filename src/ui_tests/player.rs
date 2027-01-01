@@ -441,22 +441,23 @@ impl Player<'_> {
             Step::Page(act) => format!("{act:?}"),
             step => format!("{step:?}"),
         };
+        // What a comment in a comment is, or half of one, isn't said anywhere.
+        let halves = |l: &String| l.matches("%%").count() % 2 == 1 || l.matches("%%").count() > 2;
+        let half = self.desk.app.editor.lines.iter().any(halves);
         let done = self.one(step, dice).and_then(|()| self.look(dice));
         // The help: from the page if you haven't typed since. In any scene.
         let same = |all: &BTreeMap<usize, String>| {
-            let mut leaves = self.book.leaves.iter();
-            leaves.all(|(id, leaf)| {
-                all.get(id).map(|raw| words_of(raw)) == Some(words_of(leaf.scene.raw()))
+            all.iter().all(|(id, raw)| {
+                let leaf = self.book.leaves.get(id);
+                leaf.is_none_or(|leaf| words_of(raw) == words_of(leaf.scene.raw()))
             })
         };
         if !self.replaced.as_ref().is_some_and(same) {
             self.replaced = None;
         }
-        // What a comment in a comment is, or half of one, isn't said anywhere.
-        let halves = |l: &str| l.matches("%%").count() % 2 == 1 || l.matches("%%").count() > 2;
-        let lines = &self.desk.app.editor.lines;
+        let half = half || self.desk.app.editor.lines.iter().any(halves);
         let sure = |f: &Fault| f.kind == "a comment isn't one";
-        if done.as_ref().is_err_and(|f| !sure(f)) && detour() && lines.iter().any(|l| halves(l)) {
+        if done.as_ref().is_err_and(|f| !sure(f)) && detour() && half {
             return Err(Fault {
                 kind: UNSURE.into(),
                 detail: String::new(),
@@ -609,10 +610,11 @@ impl Player<'_> {
             let mut skip = false;
             for row in self.book.shape.book.iter().filter(|r| r.scene) {
                 let text = &self.book.leaves[&row.id].scene.now;
-                // Nor is it said what a comment in a comment is.
+                // Nor is it said what a comment in a comment is, or that one
+                // ends where the next begins, in the middle of a word.
                 let raw = self.book.leaves[&row.id].scene.raw();
-                let nested =
-                    raw.contains(&word) && raw.lines().any(|l| l.matches("%%").count() > 2);
+                let there = raw.contains(&word) || text.iter().any(|p| p.words().contains(&word));
+                let nested = there && raw.lines().any(|l| l.matches("%%").count() > 2);
                 // Apostrophes follow Find's contraction and possessive rules.
                 let beside = |c: char| "’'".contains(c);
                 let odd = text.iter().any(|p| {

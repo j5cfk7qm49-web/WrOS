@@ -799,13 +799,37 @@ impl<H: Hands> Page<'_, H> {
         } else {
             (at + 1..past.len()).find(|&i| past[i].0 == raw)
         };
+        // As it was typed and as it was read again from its file are two, and
+        // differ only in the line break at the end.
+        let bare = |text: &str| text.trim_end_matches('\n').to_string();
+        if found.is_none() {
+            let same = |&i: &usize| bare(&past[i].0) == bare(&raw);
+            let again = if back {
+                (0..=at).rev().find(same)
+            } else {
+                (at..past.len()).find(same)
+            };
+            if let Some(again) = again {
+                self.scene.at = again;
+                self.scene.now = seen(self.hands.editor());
+                self.scene.past[again] = (raw, self.scene.now.clone());
+                return Ok(());
+            }
+        }
         let Some(found) = found else {
             let kind = if back {
                 "undo gives a page that never was"
             } else {
                 "redo gives a page that never was"
             };
-            return fault(kind, format!("{raw}\nBefore it:\n{}", self.scene.raw()));
+            let past: Vec<&String> = past.iter().map(|p| &p.0).collect();
+            return fault(
+                kind,
+                format!(
+                    "{raw}\nBefore it, at {at}:\n{}\nAll: {past:?}",
+                    self.scene.raw()
+                ),
+            );
         };
         let page = seen(self.hands.editor());
         if page != past[found].1 {
