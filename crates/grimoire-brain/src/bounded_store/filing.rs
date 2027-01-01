@@ -4056,4 +4056,37 @@ mod tests {
         contents.sort();
         assert_eq!(contents, [b"later".to_vec(), b"outside".to_vec()]);
     }
+
+    #[test]
+    fn r12_damaged_backup_after_device_change_does_not_block_open() {
+        let temp = tempfile::tempdir().unwrap();
+        let library = temp.path().join("Commonplace");
+        let cache = temp.path().join("cache");
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        let staged = stage(&library, &write_pdf(temp.path(), "Ink.pdf", "ink"));
+        let media = staged.media().clone();
+        let path = backup_path(&media.sha256);
+        let backup = library.join(&path);
+        fs::create_dir_all(backup.parent().unwrap()).unwrap();
+        fs::write(&backup, b"damaged").unwrap();
+        let mut inode = Inode::of(&File::open(&backup).unwrap()).unwrap();
+        inode.device ^= 1;
+        let id = OpId {
+            clock: 9,
+            device: 7,
+        };
+        let intent = Intent {
+            key: EditionKey {
+                work: NodeId::Note(id),
+                edition: id,
+            },
+            before: None,
+            after: "a".repeat(64),
+            links: vec![Link { path, inode, media }],
+            moves: vec![],
+        };
+        write_intent(&Directory::open(&library).unwrap(), &intent).unwrap();
+        drop(PagedBrain::open_library(&library, &cache).unwrap());
+        assert_eq!(fs::read(backup).unwrap(), b"damaged");
+    }
 }
