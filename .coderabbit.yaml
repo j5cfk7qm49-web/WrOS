@@ -30,6 +30,7 @@ reviews:
         - WrOS says "project" where Grimoire, which it is a fork of, says "book".
         - Sway is the desk, and the plain console is the fallback. There is no other renderer.
         - Typst makes the PDFs and paperbacks. No PDF is made if Typst says it left words out.
+          LibreOffice stands in for it on systems without Typst.
         - An edit made elsewhere to a project's plain `.typ` copy is offered, never taken silently.
         - Moving a project to the new format keeps its old folder until the owner deletes it.
         - "Forget history" clears everything WrOS controls and lists what it can't reach.
@@ -42,6 +43,14 @@ reviews:
           before it. "1984. That was the year" is plain text.
         - With formatting shown, one line pasted alone on an empty line becomes a heading, list item
           or quotation. Typed signs, and lines pasted beside other words, stay as words.
+        - Chapters and parts can be renamed, moved, deleted and brought back on a network drive.
+          Where the drive can't refuse a taken name, WrOS looks right before it renames.
+        Also on purpose:
+        - "Forget history" keeps encrypted backups, as the last way back, and the help says so.
+        - Inside a paragraph with line breaks, "-" can begin a list and a number never does.
+        - Each name in Brain's Library is a hard link to one file, so they share a file system.
+        - Tests are run by an ordinary user, never by root.
+        - Files in docs/reviews are dated reports. They say what was true that day.
         What matters most, in this order: words a writer could lose, a book file or Drive copy that
         can't be opened again, a laptop that can't start, sign in, lock or sleep, then the rest.
     - path: "site/**"
