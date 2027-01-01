@@ -418,13 +418,15 @@ pub fn merge_into(
             ensure!(meta.is_dir(), "not a regular directory: {}", dir.display());
         } else {
             fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-            added.paths.push((dir, true));
+            added.paths.push((dir, None));
         }
     }
     for (i, (_, to)) in copies.iter().enumerate() {
         check_cancel(cancel, to)?;
-        rename_new(&staging.0.join(i.to_string()), to)?;
-        added.paths.push((to.clone(), false));
+        let staged = staging.0.join(i.to_string());
+        let what = fingerprint(&staged, cancel)?;
+        rename_new(&staged, to)?;
+        added.paths.push((to.clone(), Some(what)));
         #[cfg(test)]
         tests::ADDED.with(|change| {
             if let Some(change) = change.take() {
@@ -536,20 +538,28 @@ impl Drop for Staging {
     }
 }
 
+/// A file's length and the hash of its bytes.
+type Said = (u64, [u8; 32]);
+
 #[derive(Default)]
 struct Additions {
-    paths: Vec<(PathBuf, bool)>,
+    /// Every file with what was put in it, and the folders.
+    paths: Vec<(PathBuf, Option<Said>)>,
     committed: bool,
 }
 
 impl Drop for Additions {
     fn drop(&mut self) {
         if !self.committed {
-            for (path, directory) in self.paths.iter().rev() {
-                if *directory {
-                    let _ = fs::remove_dir(path);
-                } else {
-                    let _ = fs::remove_file(path);
+            let go_on = AtomicBool::new(false);
+            for (path, what) in self.paths.iter().rev() {
+                match what {
+                    None => _ = fs::remove_dir(path),
+                    // Somebody may have written in it by now.
+                    Some(what) if fingerprint(path, &go_on).is_ok_and(|now| now == *what) => {
+                        let _ = fs::remove_file(path);
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -561,6 +571,9 @@ struct Entry {
     path: PathBuf,
     directory: bool,
 }
+
+/// What an old project says that moved to the new format. A copy of it didn't.
+pub(crate) const MOVED: &str = ".grimoire/moved-to-new-format.json";
 
 fn is_sync_identity_path(path: &Path) -> bool {
     let mut parts = path.components();
@@ -598,7 +611,7 @@ fn collect(
             if skip_state && path == Path::new(".grimoire") {
                 continue;
             }
-            if skip_sync_identity && is_sync_identity_path(&path) {
+            if skip_sync_identity && (is_sync_identity_path(&path) || path == Path::new(MOVED)) {
                 continue;
             }
             let kind = entry

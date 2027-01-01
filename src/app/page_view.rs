@@ -990,7 +990,12 @@ pub(crate) fn draw(
         if typing {
             return false;
         }
-        let wait = Paragraph::new("Laying the page out…")
+        let words = if app.page_view.failed.is_some() && !app.page_view.busy() {
+            "This page can't be laid out. WrOS tries again when the text changes."
+        } else {
+            "Laying the page out…"
+        };
+        let wait = Paragraph::new(words)
             .style(Style::default().fg(t.dim))
             .wrap(Wrap { trim: true });
         f.render_widget(wait, area);

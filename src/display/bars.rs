@@ -272,6 +272,15 @@ impl Bars {
         }
     }
 
+    /// Is a menu or box open on another screen than the one a view covers?
+    pub(super) fn box_elsewhere(&self, app: &App) -> bool {
+        self.ready()
+            && self.other_screen
+            && self.front.is_some()
+            && self.front != self.focused
+            && app.box_over_the_desk()
+    }
+
     /// `shown` is false while a view covers the whole screen, bars and all.
     pub(super) fn draw(&mut self, app: &mut App, shown: bool, other_screen: bool) {
         self.other_screen = !shown && other_screen;
@@ -280,11 +289,7 @@ impl Bars {
             return;
         }
         if !shown {
-            app.bars_apart = self.ready()
-                && self.other_screen
-                && self.front.is_some()
-                && self.front != self.focused
-                && app.box_over_the_desk();
+            app.bars_apart = self.box_elsewhere(app);
             if !app.bars_apart {
                 self.close_over();
             }

@@ -296,7 +296,9 @@ where
     let mut entries = entries_of_with(root, read_dir)?;
     // A portable copy must not claim the original project's Drive folder.
     entries.retain(|(_, inside, _)| {
-        !inside.eq_ignore_ascii_case(".grimoire/sync.json") && inside != SOURCES
+        !inside.eq_ignore_ascii_case(".grimoire/sync.json")
+            && inside != crate::book_copy::MOVED
+            && inside != SOURCES
     });
     if entries.len() > MOST_ENTRIES {
         bail!("this project has too many files to save as a single copy (over 100,000)");

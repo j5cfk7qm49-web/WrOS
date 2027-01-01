@@ -48,6 +48,8 @@ pub struct Desk {
     retried_room: bool,
     /// Sway has done one that leaves room for the bars.
     between_bars: bool,
+    /// Sway has put a view over the whole of its screen. The others keep their bars.
+    over_one_screen: bool,
     screens_changed: bool,
     output_retry: Option<(PathBuf, u8, Instant)>,
 }
@@ -524,6 +526,8 @@ impl Desk {
                 self.on.clone_from(&tiles.on);
                 app.pair.on.clone_from(&tiles.on);
             }
+            self.over_one_screen =
+                result.is_ok() && self.asked_full == Some(true) && !self.on.is_empty();
             let expected_companions = flight
                 .layout
                 .as_ref()
@@ -1150,11 +1154,8 @@ impl Desk {
     }
 
     pub fn draw(&mut self, primary: &mut Terminal, app: &mut App) -> Option<io::Result<()>> {
-        self.bars.draw(
-            app,
-            !Self::covers_bars(app),
-            self.between_bars && self.full.is_some(),
-        );
+        self.bars
+            .draw(app, !Self::covers_bars(app), self.over_one_screen);
         if self.companions.is_empty() {
             return None;
         }
@@ -1374,8 +1375,16 @@ impl Desk {
         {
             return notice_input(app, true, input);
         }
-        let primary_grip = two_view_axis(&layout).map(|(ori, _)| ori);
+        if let Some(wide) = self.full {
+            // As it was drawn: a view on another screen stands between the bars there.
+            app.bars_apart = if slot == wide {
+                self.bars.box_elsewhere(app)
+            } else {
+                self.bars.ready() && self.between_bars
+            };
+        }
         let tiled = self.full.is_none();
+        let primary_grip = two_view_axis(&layout).filter(|_| tiled).map(|(ori, _)| ori);
         let window = if is_primary {
             Some(&*primary)
         } else {

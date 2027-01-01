@@ -378,6 +378,12 @@ impl Outline {
             {
                 title = name;
             }
+        } else if self.inspector.about != now {
+            // What's there is another note's.
+            self.inspector.about = now;
+            self.inspector.stale = true;
+            let words = "The details can't be read just now.".into();
+            self.inspector.rows = vec![Row::Words(words)];
         }
         self.inspector.draw(f, pane, &title, theme);
     }

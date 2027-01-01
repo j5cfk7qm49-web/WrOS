@@ -33,10 +33,12 @@ const PAST: [&str; 3] = [
     ".grimoire/merge-base",
 ];
 /// What the writer put away themselves.
-const DRAFTS: [&str; 3] = [
+const DRAFTS: [&str; 4] = [
     ".grimoire/trash",
     ".grimoire/writingdeck/milestones.json",
     ".grimoire/writingdeck/variants.json",
+    // Where they were before RC36.
+    ".grimoire/variants.json",
 ];
 /// Histories that were inside the project once are in the Trash.
 const MOVED_OUT: &str = ".git-moved-out-";

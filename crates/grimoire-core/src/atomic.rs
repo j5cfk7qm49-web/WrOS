@@ -931,19 +931,13 @@ fn claim_by_hand(from: &Path, to: &Path) -> io::Result<()> {
             "This drive cannot move a folder safely.",
         ));
     }
-    // A stopped outline move must be restored as a move, not as an
-    // interrupted save in Trash. Keep both stages identifiable.
+    // What had a name gets it back if this stops, and isn't taken for an
+    // interrupted save. That one never had a name.
     let waiting = temp_path(from);
-    let moving = [from, to].iter().any(|path| {
-        path.file_name().is_some_and(|n| {
-            n.as_encoded_bytes()
-                .starts_with(crate::project::MOVING.as_bytes())
-        })
-    });
-    let record = if moving {
-        record_displacement_to(from, &waiting, Some(to))?
-    } else {
+    let record = if is_staged_file(from) {
         None
+    } else {
+        record_displacement_to(from, &waiting, Some(to))?
     };
     if let Err(error) = displace_to(from, &waiting) {
         finish_displacement(record);
