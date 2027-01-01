@@ -487,11 +487,15 @@ impl Editor {
             ),
             block => (one, block),
         };
-        let two = if (line.goes_on || self.went_on()) && two == "\\" {
-            ""
+        let mut two = if (line.goes_on || self.went_on()) && two == "\\" {
+            String::new()
         } else {
-            &two
+            two
         };
+        // What it begins with was a word, and stays one.
+        if self.clean && block == Block::Text {
+            clean::protect(&Line::as_typed(""), &mut two, At::for_block(Block::Text));
+        }
         let two = format!("{}{}{two}", line.side.sign(), block.sign());
         let start = self.cy;
         self.cy += 1;
@@ -825,11 +829,7 @@ impl Editor {
                 && (line == "\\" && self.face(self.cy).goes_on
                     || line.is_empty() && self.went_on());
             if origin == Origin::Paste && (goes_on || line.is_empty()) {
-                let mut text = if goes_on && self.at(self.cy).scan.is_continued() {
-                    (*part).to_string()
-                } else {
-                    paste_paragraph(part)
-                };
+                let mut text = paste_paragraph(part);
                 self.cx = text.chars().count();
                 // A scene break stands alone.
                 if goes_on && !crate::prose::is_scene_break(part) {
@@ -963,6 +963,11 @@ impl Editor {
             if !stray {
                 let at = At::default().noted(false, self.at(y).noted.on);
                 (lines[last], x) = clean::beside(&lines[last], &two, at);
+                if self.clean && x == 0 {
+                    let words = At::for_block(Block::Text);
+                    let sign = clean::protect(&Line::as_typed(""), &mut lines[last], words);
+                    x = usize::from(sign == Some(0));
+                }
             }
         }
         if self.clean && origin == Origin::Paste {

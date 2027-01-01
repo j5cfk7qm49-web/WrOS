@@ -936,13 +936,27 @@ fn printable<'t>(p: &Project, body: &'t str) -> Cow<'t, str> {
     let noted = notes::strip_notes(body);
     match noted {
         Cow::Borrowed(b) => match without_links(b, |target| codex::link_name(p, target)) {
-            Cow::Borrowed(b) => Cow::Borrowed(b.trim()),
-            Cow::Owned(o) => Cow::Owned(o.trim().to_string()),
+            Cow::Borrowed(b) => Cow::Borrowed(trimmed(b)),
+            Cow::Owned(o) => Cow::Owned(trimmed(&o).to_string()),
         },
         Cow::Owned(o) => {
             let linked = without_links(&o, |target| codex::link_name(p, target));
-            Cow::Owned(linked.trim().to_string())
+            Cow::Owned(trimmed(&linked).to_string())
         }
+    }
+}
+
+/// `text` without the spaces and empty lines around it. A number or a dot
+/// behind a space is no sign of a list, so there one space stays.
+fn trimmed(text: &str) -> &str {
+    use crate::clean::{Block, Scan};
+    let text = text.trim_end();
+    let words = text.trim_start();
+    let start = text.len() - words.len();
+    let space = text[..start].chars().next_back().filter(|&c| c != '\n');
+    match Scan::default().kind(words).0 {
+        Block::Number(_) | Block::Bullet => &text[start - space.map_or(0, char::len_utf8)..],
+        _ => words,
     }
 }
 

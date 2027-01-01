@@ -1562,13 +1562,17 @@ impl Project {
                 new.stat = None;
                 new.disk.unavailable = Some(why);
             };
-            let emptied = old.disk.unavailable == Some(Unavailable::empty());
+            let known = old.disk.unavailable == Some(Unavailable::empty());
+            let emptied = known || new.disk.unavailable.is_none() && !old.body.trim().is_empty();
             if emptied && new.front.is_none() && hollow(new.body.trim_matches('\n').as_bytes()) {
+                if !known {
+                    self.keep_replaced(i, 0);
+                }
                 stay(new, Unavailable::empty());
                 continue;
             }
             let now = if new.read_only { 0 } else { new.words() };
-            // Grimoire's own hand only changes the names in links.
+            // Grimoire's own hand only changes the names behind links.
             let other = but_for_links(&old.body) != but_for_links(&new.body);
             if (old.disk.pending.is_some() || other) && !self.keep_replaced(i, now) {
                 stay(new, Unavailable::no_room());
@@ -4631,7 +4635,8 @@ fn moving_host() -> String {
     if host.is_empty() { "here".into() } else { host }
 }
 
-/// The words without the names in links. What a link shows instead is a word.
+/// The words without the names behind links. What a link shows is a word, and
+/// without words of its own it shows the name.
 fn but_for_links(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
@@ -4642,7 +4647,7 @@ fn but_for_links(text: &str) -> String {
             out.push_str(before);
             out.push_str("[[");
             let inside = &link[..link.len() - after.len() - 2];
-            out.push_str(inside.split_once('|').map_or("", |(_, shown)| shown));
+            out.push_str(inside.split_once('|').map_or(inside, |(_, shown)| shown));
             out.push_str("]]");
             rest = after;
         }

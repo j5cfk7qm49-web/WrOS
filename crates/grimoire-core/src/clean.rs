@@ -1209,6 +1209,8 @@ pub(crate) fn delete(text: &str, a: usize, b: usize, at: At) -> Changed {
     if line.goes_on && (!want.is_empty() || can_carry_break("", at.scan)) {
         made.push('\\');
     }
+    // What's left was words, and begins like a sign.
+    protect(&line, &mut made, kept);
     let read = Line::read(&made, kept);
     // With only signs left the page can show them all, and then there are more.
     let x = if read.cells.len() == want.len() {

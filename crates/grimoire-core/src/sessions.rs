@@ -638,7 +638,13 @@ pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>>
     if now.is_some() || at != was {
         return Ok(now);
     }
-    in_index(root, index.path(), &commit, &was)
+    let Some(now) = in_index(root, index.path(), &commit, &was)? else {
+        return Ok(None);
+    };
+    // One that the last session has already is a copy, and not this scene.
+    let known = [format!("HEAD:{}", git_path(&now)?)];
+    let known = cat_blobs(root, &known, None)?.into_iter().next().flatten();
+    Ok(known.is_none().then_some(now))
 }
 
 /// The name the last commit has for the file called `was` in `commit`, by the
@@ -2237,7 +2243,9 @@ pub(crate) mod tests {
     /// The copy was there before the scene went, so it isn't the scene.
     #[test]
     fn a_deleted_scene_is_not_its_copy() {
-        let Some(d) = book("deleted-copy") else { return };
+        let Some(d) = book("deleted-copy") else {
+            return;
+        };
         write(&d, A1, &scene(60));
         enable(&d).unwrap();
         let then = sessions(&d, 1).unwrap().remove(0).hash;

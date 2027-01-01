@@ -673,10 +673,18 @@ pub fn bring_home(p: &Project) -> Result<()> {
     kept.retain(|d| {
         // Whose words they are is in there.
         let record = d.join(Record::FILE);
-        if let Err(e) = crate::atomic::read_ordinary(&record) {
-            cant_look(e, &record, &mut all);
+        let known = Record::read(d);
+        match crate::atomic::read_ordinary(&record) {
+            Err(e) => cant_look(e, &record, &mut all),
+            Ok(_) if known.is_none() && all.is_ok() => {
+                all = Err(anyhow::anyhow!(
+                    "{} is damaged. Words that couldn't be saved may still be in its folder",
+                    record.display()
+                ));
+            }
+            Ok(_) => {}
         }
-        Record::read(d).is_some_and(|r| r.is_of(p))
+        known.is_some_and(|r| r.is_of(p))
     });
     if kept.is_empty() {
         return all;

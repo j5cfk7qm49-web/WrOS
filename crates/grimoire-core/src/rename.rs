@@ -92,7 +92,7 @@ fn change(
     let own = as_they_were
         .iter()
         .find(|f| now_at(&f.file, &moved) == target);
-    match put_title(target, folder, &title, own) {
+    match put_title(target, folder, &title, own, &mut done.title) {
         Ok(own) => done.links.extend(own),
         Err(e) => {
             // All or nothing: a full disk leaves the old name and title.
@@ -153,12 +153,14 @@ fn retitled(raw: &str, title: &Title) -> Option<String> {
 
 /// The title of what is at `path` now. `own` is the file itself before its own
 /// links followed: when nobody has written in it since, they go back in the
-/// same write, and it's given as [`put_back`] gives the others.
+/// same write, and it's given as [`put_back`] gives the others. `was` becomes the
+/// title that a file had until now.
 fn put_title(
     path: &Path,
     folder: bool,
     title: &Title,
     own: Option<&Followed>,
+    was: &mut Option<String>,
 ) -> Result<Option<Followed>> {
     if folder {
         if crate::titles::is_manuscript_folder(path) {
@@ -176,6 +178,7 @@ fn put_title(
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(None),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
+    *was = front::title_entry(&raw).map(str::to_owned);
     let read = Fingerprint::of(&raw);
     let own = own.filter(|own| own.after == read);
     let before = own.and_then(|own| own.before.as_ref());
