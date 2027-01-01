@@ -930,6 +930,21 @@ mod tests {
     }
 
     #[test]
+    fn a_name_with_an_ending_in_its_middle_is_looked_at_whole() {
+        let (d, p) = book_with("middle", "O're'lly ran. Rei'll'an's hat.", "Reillan");
+        let words: Vec<_> = (capitalised_words("O'Re'lly ran. O'Reilly's. Kaelan'd've."))
+            .into_iter()
+            .map(|(_, _, word)| word)
+            .collect();
+        assert_eq!(words, ["O'Re'lly", "O'Reilly", "Kaelan"]);
+        let parents = p.parents();
+        let found = drift(&p, &parents, &names(&p, &parents), &|_| false);
+        let found: Vec<_> = found.iter().map(|d| d.variant.as_str()).collect();
+        assert_eq!(found, ["Rei'll'an"]);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn ordinary_words_are_never_drift() {
         let (d, p) = book_with("ordinary", "The Peach tree.", "Ashen Reach");
         let parents = p.parents();

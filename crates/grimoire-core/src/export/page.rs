@@ -909,6 +909,19 @@ mod tests {
         assert!(!c.typst.contains("item(\"24.\")["));
     }
 
+    /// Any of them could have its end further on.
+    #[test]
+    fn thousands_of_open_fences_do_not_stop_the_page_view() {
+        let lines = 1000;
+        let text = "```a\n".repeat(lines);
+        let (root, p) = book("open-fences", &[&text]);
+        clean::PARAGRAPH_READS.set(0);
+        laid(&p, 0, &text, 0);
+        let reads = clean::PARAGRAPH_READS.get();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(reads < 60 * lines, "{reads}");
+    }
+
     /// Every piece is a string of the source, at the place it says.
     fn holds(c: &Chapter) {
         for piece in &c.pieces {

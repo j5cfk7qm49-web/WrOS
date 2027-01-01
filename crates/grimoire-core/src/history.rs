@@ -360,6 +360,8 @@ fn own(dir: &Path, scene: bool) -> (Vec<PathBuf>, bool) {
 thread_local! {
     /// How many more steps of a move there's power for.
     static POWER: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    /// How many more notes about a move there's room for on the disk.
+    static ROOM: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
 /// Has the power gone, in a test?
@@ -440,6 +442,13 @@ fn have_moved(
 fn note(root: &Path, moving: &Moving) {
     if no_power() {
         return;
+    }
+    #[cfg(test)]
+    if let Some(left) = ROOM.get() {
+        ROOM.set(Some(left.saturating_sub(1)));
+        if left == 0 {
+            return;
+        }
     }
     if let Ok(bytes) = serde_json::to_vec(moving) {
         let _ = crate::atomic::write(&root.join(".grimoire/history").join(MOVING), &bytes);
@@ -1178,6 +1187,111 @@ mod tests {
                 break;
             }
         }
+    }
+
+    /// The names of what each scene has of its history.
+    fn told(d: &Path, scene: &Path) -> Vec<String> {
+        versions(d, scene).into_iter().map(|v| v.text).collect()
+    }
+
+    /// The disk fills up in the middle of a move, so the next note about it can't
+    /// be written, and then the power goes. A scene can miss its history then. The
+    /// note from before never gives it another's.
+    #[test]
+    fn no_scene_gets_the_history_of_another_when_a_note_cant_be_written() {
+        for (room, steps) in (1..4).flat_map(|room| (1..14).map(move |steps| (room, steps))) {
+            let d = root("no-room");
+            let at = |name: &str| d.join("characters").join(name);
+            fs::create_dir_all(at("")).unwrap();
+            for name in ["Ada.md", "Bo.md"] {
+                fs::write(at(name), name).unwrap();
+                snapshot(&d, &at(name), name, None).unwrap();
+            }
+            let swap = [(at("Ada.md"), at("Bo.md")), (at("Bo.md"), at("Ada.md"))];
+            ROOM.set(Some(room));
+            POWER.set(Some(steps));
+            project::apply_moves(&d, &swap, false).unwrap();
+            let over = POWER.take() != Some(0);
+            ROOM.set(None);
+            project::restore_stranded(&d);
+            for name in ["Ada.md", "Bo.md"] {
+                let (scene, kept) = (fs::read_to_string(at(name)).unwrap(), told(&d, &at(name)));
+                let lost = kept.is_empty() && !over;
+                assert!(
+                    lost || kept == [scene],
+                    "{name}, {room} notes, {steps} steps: {kept:?}"
+                );
+            }
+        }
+    }
+
+    /// The disk can have another number after a restart.
+    #[cfg(unix)]
+    #[test]
+    fn histories_follow_after_a_restart_when_the_disk_has_another_number() {
+        let d = root("other-number");
+        let at = |name: &str| d.join("characters").join(name);
+        fs::create_dir_all(at("")).unwrap();
+        let mut moves = Vec::new();
+        for (name, to) in [("Ada.md", "Bo.md"), ("Bo.md", "Ada.md")] {
+            fs::write(at(name), name).unwrap();
+            snapshot(&d, &at(name), name, None).unwrap();
+            let (disk, own) = crate::recovery::which(&at(name)).unwrap();
+            let rel = |name: &str| Path::new("characters").join(name);
+            moves.push((rel(name), rel(to), Some((disk + 1, own))));
+        }
+        // They have traded places, and the power went before their histories did.
+        note(&d, &Moving::Scenes(moves));
+        fs::rename(at("Ada.md"), at("over")).unwrap();
+        fs::rename(at("Bo.md"), at("Ada.md")).unwrap();
+        fs::rename(at("over"), at("Bo.md")).unwrap();
+        project::restore_stranded(&d);
+        assert_eq!(told(&d, &at("Ada.md")), ["Bo.md"]);
+        assert_eq!(told(&d, &at("Bo.md")), ["Ada.md"]);
+    }
+
+    /// Something is in the way where a history goes, or there's no room. It gets
+    /// there later, also when the scene has moved on by then.
+    #[test]
+    fn a_history_that_finds_no_room_goes_to_its_scene_later() {
+        for again in [false, true] {
+            let d = root("in-the-way");
+            let at = |name: &str| d.join("characters").join(name);
+            fs::create_dir_all(at("Di")).unwrap();
+            for name in ["Ada.md", "Bo.md"] {
+                fs::write(at(name), name).unwrap();
+                snapshot(&d, &at(name), name, None).unwrap();
+            }
+            let wall = d.join(".grimoire/history/characters/Di");
+            fs::write(&wall, "").unwrap();
+            project::apply_moves(&d, &[(at("Ada.md"), at("Di/Ada.md"))], false).unwrap();
+            let mut now = at("Di/Ada.md");
+            if again {
+                project::apply_moves(&d, &[(at("Bo.md"), at("Cy.md"))], false).unwrap();
+                assert_eq!(told(&d, &at("Cy.md")), ["Bo.md"]);
+                project::apply_moves(&d, &[(at("Di"), at("Eve"))], false).unwrap();
+                now = at("Eve/Ada.md");
+            }
+            fs::remove_file(&wall).unwrap();
+            project::restore_stranded(&d);
+            assert_eq!(told(&d, &now), ["Ada.md"], "moved again: {again}");
+            assert!(!d.join(".grimoire/history").join(MOVING).exists());
+        }
+    }
+
+    /// Without a note nothing would bring it there later.
+    #[test]
+    fn a_history_without_room_or_note_stays_where_it_was() {
+        let d = root("no-note");
+        let at = |name: &str| d.join("characters").join(name);
+        fs::create_dir_all(at("Di")).unwrap();
+        fs::write(at("Ada.md"), "Ada").unwrap();
+        snapshot(&d, &at("Ada.md"), "Ada", None).unwrap();
+        fs::write(d.join(".grimoire/history/characters/Di"), "").unwrap();
+        ROOM.set(Some(0));
+        project::apply_moves(&d, &[(at("Ada.md"), at("Di/Ada.md"))], false).unwrap();
+        ROOM.set(None);
+        assert_eq!(told(&d, &at("Ada.md")), ["Ada"]);
     }
 
     /// Replace across the book, restore and undo can all keep a version within

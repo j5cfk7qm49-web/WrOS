@@ -885,6 +885,8 @@ mod tests {
             "![one](a.png) ![two](b.png)",
             "![web](https://example.invalid/a.png)",
             "![](my map.png)",
+            // A comment, and no part of a name.
+            "![the map](map%%draft%%.png)",
             "![]()",
             "[a link](map.png)",
             "!",
@@ -924,6 +926,18 @@ mod tests {
         assert!((w - 400.0).abs() < 0.01 && (h - 100.0).abs() < 0.01);
         let (w, h) = picture(1000, 4000).fit(400.0, 400.0);
         assert!((w - 100.0).abs() < 0.01 && (h - 400.0).abs() < 0.01);
+    }
+
+    /// The export would look for `map.png`.
+    #[test]
+    fn a_name_with_the_signs_of_a_comment_gets_a_simpler_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join("map%%draft%%.png");
+        fs::write(&odd, samples::png(4, 4)).unwrap();
+        let said = bring(dir.path(), &odd).unwrap();
+        assert_eq!(said, "pictures/map-draft.png");
+        let line = line("Map", &said);
+        assert_eq!(crate::notes::strip_notes(&line), line);
     }
 
     #[test]

@@ -6109,6 +6109,62 @@ mod tests {
         assert_eq!(kept, ["One two three four.\n"]);
     }
 
+    #[test]
+    fn words_taken_out_of_a_link_before_a_reload_are_in_the_history() {
+        crate::sessions::tests::own_data();
+        for (was, now, kept) in [
+            ("[[Wren|the old harbour]]", "[[Wren|harbour]]", true),
+            ("[[Wren|harbour]]", "[[Wren Hill|harbour]]", false),
+        ] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().canonicalize().unwrap();
+            let file = root.join("manuscript/01.md");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, format!("To {was}.\n")).unwrap();
+            let old = Project::load(&root).unwrap();
+            fs::write(&file, format!("To {now}.\n")).unwrap();
+            let mut next = Project::load(&root).unwrap();
+            old.hand_over(&mut next);
+            assert_eq!(!history::versions(&root, &file).is_empty(), kept, "{now}");
+        }
+    }
+
+    /// Another program took words out of a scene, and the disk is full. Here is
+    /// the only place where they still are.
+    #[test]
+    fn words_taken_out_stay_until_there_is_room_to_keep_them() {
+        crate::sessions::tests::own_data();
+        for reload in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            let root = d.path().canonicalize().unwrap();
+            let file = root.join("manuscript/01.md");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "One two three four.\n").unwrap();
+            let mut p = Project::load(&root).unwrap();
+            let i = scene_idx(&p, &file);
+            fs::write(&file, "One two.\n").unwrap();
+            let full = atomic::drive::that_cant(atomic::drive::Cant {
+                room: true,
+                ..Default::default()
+            });
+            if reload {
+                let mut next = Project::load(&root).unwrap();
+                p.hand_over(&mut next);
+                p = next;
+            }
+            let _ = p.check_disk(i, true).unwrap();
+            assert_eq!(p.nodes[i].body, "One two three four.\n", "{reload}");
+            assert!(p.nodes[i].disk.unavailable.is_some(), "never saved over");
+            drop(full);
+            assert_eq!(p.check_disk(i, true).unwrap(), DiskChange::Available);
+            assert_eq!(p.nodes[i].body, "One two.\n");
+            let kept: Vec<_> = (history::versions(&root, &file).into_iter())
+                .map(|v| v.text)
+                .collect();
+            assert_eq!(kept, ["One two three four.\n"], "{reload}");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn r4_a_full_disk_leaves_no_partial_move_and_keeps_the_original() {

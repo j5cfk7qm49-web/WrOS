@@ -871,6 +871,34 @@ mod tests {
         assert!(found[0].text.contains("Words saved elsewhere."));
     }
 
+    /// Nobody would know that there are words to ask for.
+    #[test]
+    fn words_that_cant_be_looked_for_are_an_error() {
+        TEST_STORAGE.set(Some(tempfile::tempdir().unwrap()));
+        let root = project_at("cant_look");
+        let (p, i) = open_with(&root, "Words to keep.");
+        bring_home(&p).unwrap();
+        keep(&p, i).unwrap();
+        let storage = on_this_computer();
+        let record = folder(&root).join(Record::FILE);
+        for hidden in [&storage, &record] {
+            let aside = hidden.with_extension("aside");
+            fs::rename(hidden, &aside).unwrap();
+            if *hidden == storage {
+                fs::write(hidden, "").unwrap();
+            } else {
+                fs::create_dir(hidden).unwrap();
+            }
+            let said = bring_home(&p);
+            let _ = fs::remove_file(hidden).or_else(|_| fs::remove_dir(hidden));
+            fs::rename(&aside, hidden).unwrap();
+            let said = format!("{:#}", said.unwrap_err());
+            assert!(said.contains(&*hidden.to_string_lossy()), "{said}");
+        }
+        bring_home(&Project::load(&root).unwrap()).unwrap();
+        fs::remove_dir_all(&root).unwrap();
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn an_unreadable_away_record_stops_the_id_change() {

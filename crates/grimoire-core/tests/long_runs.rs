@@ -330,6 +330,46 @@ fn lines_copied_from_a_comment_go_into_another_as_they_were() {
     }
 }
 
+/// The end of the cut is in an item, and a comment goes on into it.
+#[test]
+fn a_cut_over_a_comment_that_goes_on_takes_only_what_was_chosen() {
+    for sign in ["• ", "1. ", "> ", "{.center} • "] {
+        let mut e = page(&format!("ab %%cd\n{sign}ef%% gh"));
+        let end = sign.chars().count() + 1;
+        e.select((0, 1), (1, end));
+        e.delete_selection();
+        assert_eq!(e.text(), "a%%f%% gh", "{sign}");
+        // And where it's over before the end of the cut.
+        let mut e = page(&format!("ab %%cd\n{sign}ef%% ghijkl"));
+        e.select((0, 1), (1, end + 5));
+        e.delete_selection();
+        assert_eq!(e.text(), "ahijkl", "{sign}");
+    }
+}
+
+/// What the cut leaves is nothing but signs for a moment, and the page shows
+/// them all.
+#[test]
+fn words_typed_over_others_between_signs_stay_in_their_place() {
+    for (text, from, to, want) in [
+        ("## - word", (0, 2), (0, 6), "## - new"),
+        ("## - word -", (0, 2), (0, 6), "## - new -"),
+        ("## - one\ntwo", (0, 2), (1, 3), "## - new"),
+        ("{.center} ## - word", (0, 2), (0, 6), "{.center} ## - new"),
+        ("• — word", (0, 2), (0, 6), "• — new"),
+    ] {
+        let mut e = page(text);
+        choose(&mut e, from, to);
+        write(&mut e, "new");
+        assert_eq!(e.text(), want);
+        let mut e = page(text);
+        choose(&mut e, from, to);
+        e.delete_selection();
+        e.insert_str("new");
+        assert_eq!(e.text(), want);
+    }
+}
+
 #[test]
 fn a_line_breaks_after_a_backslash_of_its_own() {
     let mut e = page("");

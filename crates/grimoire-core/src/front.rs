@@ -631,6 +631,40 @@ fn put(front: &str, key: &str, lines: &[String]) -> String {
 
 #[cfg(test)]
 #[test]
+fn a_block_sign_under_its_key_is_a_sign_too() {
+    for remark in ["", "  # Keep this.\n"] {
+        for sign in [">-", "|", "|2", ">- # as one line"] {
+            let front = format!("title:\n{remark}  {sign}\n    The\n    # 3 Lamp\nother: x\n");
+            let said = get(&front, "title");
+            assert_eq!(said.as_deref(), Some("The # 3 Lamp"), "{front}");
+            assert_eq!(list(&front, "title"), ["The # 3 Lamp"], "{front}");
+            let changed = set(Some(&front), "title", "Oil");
+            let want = match sign.split_once('#') {
+                Some((_, said)) => format!("title: \"Oil\" #{said}\n"),
+                None => "title: Oil\n".into(),
+            };
+            assert_eq!(changed, format!("{want}{remark}other: x\n"), "{front}");
+        }
+    }
+    // In quotes, or after a word, it is one of the words.
+    assert_eq!(get("title:\n  '>-'\n", "title").as_deref(), Some(">-"));
+    assert_eq!(
+        get("title:\n  Oil\n  >-\n", "title").as_deref(),
+        Some("Oil >-")
+    );
+}
+
+/// Only the status of the scene itself says nothing.
+#[cfg(test)]
+#[test]
+fn words_that_look_like_the_first_status_are_read_too() {
+    let raw = "---\ntitle: T\nsynopsis: |\n  status: draft\nstatus: draft\n---\nWords.\n";
+    let said = besides_title(raw);
+    assert_eq!(said.as_deref(), Some("synopsis: |\n  status: draft"));
+}
+
+#[cfg(test)]
+#[test]
 fn r6_hash_lines_inside_quoted_metadata_are_content() {
     for quote in ['\'', '"'] {
         let text = format!("title: {quote}Room\n  #3\n  under stairs{quote}\n  # Keep this.\n");

@@ -1881,6 +1881,23 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"old");
     }
 
+    /// Somebody else's scene that only the group can read: the copy is this
+    /// writer's, and has to be read too.
+    #[cfg(unix)]
+    #[test]
+    fn whoever_makes_a_copy_can_read_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Wave.md");
+        fs::write(&path, "words").unwrap();
+        let scene = fs::File::open(&path).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o060)).unwrap();
+        let copy = tempfile::NamedTempFile::new_in(d.path()).unwrap();
+        no_wider(&scene, copy.as_file()).unwrap();
+        let mode = copy.as_file().metadata().unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o460);
+    }
+
     #[test]
     fn r3_keep_competitor() {
         let d = tempfile::tempdir().unwrap();

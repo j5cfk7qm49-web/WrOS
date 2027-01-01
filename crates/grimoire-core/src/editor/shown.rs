@@ -1864,6 +1864,18 @@ mod tests {
         assert!(clean::PARAGRAPH_READS.get() < 300 * 40);
     }
 
+    /// Any of them could have its end further on.
+    #[test]
+    fn thousands_of_open_fences_do_not_stop_a_picture() {
+        let lines = 2000;
+        let mut e = page(&"```a\n".repeat(lines));
+        e.scene_end();
+        clean::PARAGRAPH_READS.set(0);
+        assert!(e.insert_paragraph("![](a.png)"));
+        let reads = clean::PARAGRAPH_READS.get();
+        assert!(reads < 40 * lines, "{reads}");
+    }
+
     #[test]
     fn a_line_can_break_inside_a_paragraph() {
         for clean in [true, false] {

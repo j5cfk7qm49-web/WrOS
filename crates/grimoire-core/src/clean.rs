@@ -451,7 +451,11 @@ pub fn fence_end(lines: &[String], y: usize) -> Option<usize> {
     if ticks == 0 {
         return None;
     }
-    (y + 1..lines.len()).find(|&n| lines[n] == line[..ticks])
+    (y + 1..lines.len()).find(|&n| {
+        #[cfg(test)]
+        PARAGRAPH_READS.set(PARAGRAPH_READS.get() + 1);
+        lines[n] == line[..ticks]
+    })
 }
 
 /// Is there nothing in a line that the page shows another way?

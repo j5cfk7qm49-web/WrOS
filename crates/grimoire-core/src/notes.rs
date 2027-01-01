@@ -205,6 +205,8 @@ fn source_end(text: &str, from: usize, to: usize, endless: &mut Vec<usize>) -> O
         if ticks >= 3 && !line[ticks..].contains('`') && !endless.contains(&ticks) {
             let mut end = next;
             for later in text.get(next..).unwrap_or_default().split('\n') {
+                #[cfg(test)]
+                READ.set(READ.get() + later.len());
                 end += later.len();
                 if later == &line[..ticks] {
                     return Some(end);
@@ -849,6 +851,19 @@ mod tests {
         assert!(READ.get() < 9 << 20, "{}", READ.get());
         assert!(!strip(&text).contains("secret"));
         assert_eq!(notes.len(), 1500);
+    }
+
+    /// Each of these could have its end further on.
+    #[test]
+    fn thousands_of_open_fences_do_not_stop_the_page() {
+        let mut text = String::new();
+        for ticks in 3..1500 {
+            text += &format!("{}a\n", "`".repeat(ticks));
+        }
+        text += "%% secret %%";
+        READ.set(0);
+        assert_eq!(note_ranges(&text).len(), 1);
+        assert!(READ.get() < 4 * text.len(), "{}", READ.get());
     }
 
     #[test]

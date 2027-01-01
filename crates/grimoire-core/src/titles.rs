@@ -271,6 +271,7 @@ mod tests {
             ("1727380000-12-Chapter-Twelve", "Chapter Twelve"),
             ("1727380000-2-12-Chapter-Twelve", "Chapter Twelve"),
             ("1727380000-The-Archive", "The Archive"),
+            ("1727380000-1-24-Hours-Later", "24 Hours Later"),
             // From another app.
             ("2024-12-24", "2024-12-24"),
             ("2024-12-24 Diary", "2024-12-24 Diary"),
