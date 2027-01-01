@@ -350,7 +350,14 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         }
         let halved = touch[i] != Touch::No && (half(p) || half(&w));
         let same = if halved {
-            starless(p) == starless(&w)
+            // A star can only go by turning into italics or bold.
+            let stars = |p: &Para| p.letters.iter().filter(|l| l.c == '*').count();
+            let plain = |p: &Para| {
+                p.letters
+                    .iter()
+                    .all(|l| l.look.is_none_or(|l| l == [false; 2]))
+            };
+            starless(p) == starless(&w) && !(plain(p) && stars(p) < stars(&w))
         } else {
             p.words() == w.words()
         };

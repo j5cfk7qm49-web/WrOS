@@ -829,7 +829,7 @@ mod tests {
             fs::create_dir_all(&ms).unwrap();
             let long = ms.join(format!("{}.md", letter.repeat(252 / letter.len())));
             fs::write(&long, "The longest.\n").unwrap();
-            let last = if letter == "a" { "b.md" } else { "ê.md" };
+            let last = "zebra.md";
             fs::write(ms.join(last), "The other.\n").unwrap();
             move_to(root, &long, &Spot::After(ms.join(last))).unwrap();
             let mut all: Vec<_> = (fs::read_dir(&ms).unwrap())

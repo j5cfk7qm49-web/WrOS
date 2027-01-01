@@ -4,7 +4,7 @@
 use super::hunt::{Dice, Round};
 use super::model::{
     Edit, Fault, Para, Place, Text, Touch, agree, fault, half, read_afresh, say, seen, signs_alone,
-    starless,
+    starless, unclear,
 };
 use grimoire_core::clean::{Block, Kind, Side};
 use grimoire_core::editor::Editor;
@@ -82,6 +82,25 @@ impl Scene {
         let raw = e.text();
         agree(&page, &want.text, &want.touch, &self.now)
             .map_err(|f| with(f, &format!("The text:\n{raw}\n")))?;
+        // What's typed next goes in where the cursor is. The model only follows
+        // it where words come and go, and a bare star or backslash can be
+        // either a sign or a letter.
+        let (y, k) = (e.cy, slot(e, e.cy, e.cx));
+        let same = |y: usize| page.get(y).map(Para::words) == want.text.get(y).map(Para::words);
+        let words = |t: &Text| t.iter().map(Para::words).collect::<Vec<_>>();
+        let wrote = words(&self.now) != words(&want.text);
+        let bare = [&page, &want.text].map(|t| t.get(want.caret.0).is_some_and(unclear));
+        if wrote && bare == [false; 2] && (y, k) != want.caret && same(want.caret.0) {
+            return fault(
+                "the cursor isn't where it should be",
+                format!(
+                    "It's at {:?} and should be at {:?}\n{}The text:\n{raw}\n",
+                    (y, k),
+                    want.caret,
+                    say(&page)
+                ),
+            );
+        }
         self.took(page, raw)
     }
 

@@ -83,6 +83,7 @@ pub fn hunt<A: Clone + Sync>(
     script: impl Fn(u64) -> Vec<A> + Sync,
     play: impl Fn(usize, &[A], &mut Round) + Sync,
 ) {
+    // Whatever goes wrong in here, the next failure has to be seen again.
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|info| {
         let at = info
@@ -94,6 +95,26 @@ pub fn hunt<A: Clone + Sync>(
             .unwrap_or_default();
         LAST_PANIC.with(|p| *p.borrow_mut() = format!("{}\n{what}", at.unwrap_or_default()));
     }));
+    let done = catch_unwind(AssertUnwindSafe(|| {
+        all_of(name, runs, threads, script, play)
+    }));
+    std::panic::set_hook(before);
+    if done.is_err() {
+        panic!("{name}: {}", LAST_PANIC.with(|p| p.take()));
+    }
+    let (count, said) = done.unwrap_or_default();
+    println!("{said}");
+    assert!(count == 0, "{said}");
+}
+
+/// How many rounds have a fault, and what to say about them.
+fn all_of<A: Clone + Sync>(
+    name: &str,
+    runs: u64,
+    threads: usize,
+    script: impl Fn(u64) -> Vec<A> + Sync,
+    play: impl Fn(usize, &[A], &mut Round) + Sync,
+) -> (usize, String) {
     let one = number("WROS_PLAY_SEED");
     let from = one.unwrap_or(number("WROS_PLAY_FROM").unwrap_or(0));
     let runs = one.map_or(number("WROS_PLAY_RUNS").unwrap_or(runs), |n| n + 1);
@@ -160,9 +181,7 @@ pub fn hunt<A: Clone + Sync>(
             round.fault.map_or("not seen again".into(), |f| f.detail),
         );
     }
-    std::panic::set_hook(before);
-    println!("{said}");
-    assert!(count == 0, "{said}");
+    (count, said)
 }
 
 fn shorter<A: Clone>(mut acts: Vec<A>, fails: impl Fn(&[A]) -> bool) -> Vec<A> {

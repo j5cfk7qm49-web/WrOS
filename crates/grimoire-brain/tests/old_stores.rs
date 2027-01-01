@@ -844,6 +844,10 @@ fn carry_on_with_old_stores() {
     };
     let mut x = expected();
     let (library, cache) = (folder.join(FIXTURE), folder.join(CACHE));
+    // It could be the fixture itself.
+    for new in [&library, &cache] {
+        assert!(!new.exists(), "{} is there already", new.display());
+    }
     copy_tree(&fixtures().join(FIXTURE), &library);
     copy_tree(&fixtures().join(CACHE), &cache);
     let mut brain = PagedBrain::open_library(&library, &cache).unwrap();

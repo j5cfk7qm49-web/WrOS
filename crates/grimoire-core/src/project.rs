@@ -5868,6 +5868,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn r6_tree_checks_ignore_the_same_linked_trash_as_loading() {
         let dir = tempfile::tempdir().unwrap();

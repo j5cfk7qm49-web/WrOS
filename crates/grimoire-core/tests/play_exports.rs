@@ -125,7 +125,7 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
             );
         };
         // Words that weren't there before come twice.
-        if let Some(gap) = stray(&there[from..from + k], i).filter(|_| i > 0) {
+        if let Some(gap) = stray(&there[from..from + k], i) {
             return fault(
                 &format!("words come twice or from nowhere in {at}"),
                 format!("{gap}\nstands before\n{words}\n"),
