@@ -113,7 +113,11 @@ impl Inspector {
         self.rows = match now.map(|now| tell(store, now)) {
             None => Vec::new(),
             Some(Ok(rows)) => rows,
-            Some(Err(error)) => vec![Row::Words(format!("Couldn't read the details: {error}"))],
+            Some(Err(error)) => {
+                // It's tried again, also when nothing changes until then.
+                self.version = None;
+                vec![Row::Words(format!("Couldn't read the details: {error}"))]
+            }
         };
     }
 

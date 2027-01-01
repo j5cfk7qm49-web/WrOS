@@ -1806,8 +1806,7 @@ impl App {
     /// Keep the scene as it was before this session first changed it, so "how
     /// it was this morning" is never lost. When it can't be kept yet, the text
     /// waits here: the save that follows writes over the only other copy.
-    fn keep_from_before(&mut self, i: usize) -> Result<()> {
-        let path = self.project.nodes[i].path.clone();
+    fn keep_from_before(&mut self, path: PathBuf) -> Result<()> {
         if self.pre_snapshotted.contains(&path) {
             return Ok(());
         }
@@ -1871,8 +1870,16 @@ impl App {
         // The timeline has them too, when it works.
         let plain_history = self.timeline.as_ref().is_none_or(|t| !t.last_record_ok());
         let mut no_history = None;
+        // Those that an earlier save couldn't keep are tried again too.
+        let mut first: Vec<PathBuf> = self.unkept.keys().cloned().collect();
         for &i in &dirty {
-            if let Err(e) = self.keep_from_before(i)
+            let path = &self.project.nodes[i].path;
+            if !self.unkept.contains_key(path) {
+                first.push(path.clone());
+            }
+        }
+        for path in first {
+            if let Err(e) = self.keep_from_before(path)
                 && plain_history
             {
                 no_history = Some(project::short_reason(&e));

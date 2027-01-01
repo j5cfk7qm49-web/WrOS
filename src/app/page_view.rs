@@ -26,6 +26,8 @@ const GAP: f32 = 16.0;
 const STRIP: u32 = 128;
 /// Paper that is easy on the eyes beside a dark screen.
 const PAPER: Paper = ([238, 239, 230], [24, 28, 24]);
+/// How long a key that goes by the page's rows waits for them.
+const SOON: Duration = Duration::from_millis(if cfg!(test) { 20_000 } else { 400 });
 const CARET: [u8; 4] = [40, 120, 70, 255];
 const SELECTED: [u8; 4] = [90, 190, 130, 90];
 const LOCKED: &str = "this can't be changed on the page · Enter opens it in Source";
@@ -662,6 +664,30 @@ impl App {
         view.scroll = sheets.clamp_scroll(view.scroll, high);
     }
 
+    /// The page with what was typed last is a blink of an eye away, and its rows
+    /// are the ones a writer sees. Wait for it, but not for long.
+    fn page_catches_up(&mut self) -> bool {
+        let Some(open) = self.open else {
+            return false;
+        };
+        let now = self.page_revision(open);
+        let until = Instant::now() + SOON;
+        loop {
+            let view = &mut self.page_view;
+            view.hear();
+            if view.shown.as_ref().is_some_and(|s| s.revision == now) {
+                return true;
+            }
+            let area = view.area;
+            self.page_asks(area);
+            self.page_view.draws(area);
+            if !self.page_view.busy() || Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// The row the cursor goes to with Up, Down and their like. False: the
     /// text's own rows will do.
     pub(crate) fn page_move(&mut self, key: Key) -> bool {
@@ -672,7 +698,7 @@ impl App {
             self.page_view.goal = None;
             return false;
         }
-        if !self.on_page() || !self.page_is_new() {
+        if !self.on_page() || !self.page_catches_up() {
             return false;
         }
         let (Some(scene), Some(sheets)) = (self.on_sheet(), &self.page_view.shown) else {

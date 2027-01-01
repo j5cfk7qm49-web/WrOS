@@ -1352,6 +1352,8 @@ impl State {
                     return None;
                 }
                 if let Some(layout) = &mut self.saved
+                    // On another screen it has a place already.
+                    && (layout.root.contains(other) || !layout.contains(other))
                     && let Node::Container { children, .. } = &mut layout.root
                     && children.len() == 2
                     && children

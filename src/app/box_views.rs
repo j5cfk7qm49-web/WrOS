@@ -10,7 +10,7 @@ use ratatui::layout::Rect;
 
 use super::outline::DeskView;
 use super::pair::{Command, Mode};
-use super::{App, Key, Overlay, Tab, wros};
+use super::{App, Focus, Key, Overlay, Tab, wros};
 use crate::theme::Theme;
 
 /// What each view shows, kept while it's open.
@@ -184,8 +184,15 @@ impl App {
             return;
         }
         if key != Key::Esc {
-            // It went somewhere: a pin's source, a lesson to do. That is in Write.
-            self.switch_desk_view(DeskView::Write);
+            // It went somewhere: a lesson to do, or a pin's source. That is in
+            // Write, unless the second editor has it open.
+            let second =
+                view == DeskView::Pins && self.focus == Focus::Secondary && self.second_apart();
+            self.switch_desk_view(if second {
+                DeskView::Second
+            } else {
+                DeskView::Write
+            });
         } else if self.pair.mode != Mode::Solo || self.pair.alone_with_tabs(view) {
             self.pair_command(Command::Close);
         } else {
