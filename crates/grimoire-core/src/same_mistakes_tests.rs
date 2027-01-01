@@ -194,3 +194,16 @@ fn a_new_scene_never_takes_the_place_of_one_that_came_just_now() {
         outline(d.path())
     );
 }
+
+/// "Never two names that differ only by capitals or accents": a Mac, Windows
+/// and Google Drive's own program have room for one of them.
+#[test]
+fn a_note_comes_back_from_the_trash_beside_no_name_that_clashes() {
+    let d = book(&[("notes/Wren.md", "She keeps the lamp.\n")]);
+    let notes = d.path().join("notes");
+    let went = project::trash(d.path(), &notes.join("Wren.md")).unwrap();
+    fs::write(notes.join("wren.md"), "The bird.\n").unwrap();
+    let back = project::restore(d.path(), &went).unwrap();
+    let name = back.file_name().unwrap().to_str().unwrap();
+    assert_eq!(crate::names::clash(&notes, name, Some(&back)), None);
+}
