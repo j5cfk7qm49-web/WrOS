@@ -177,3 +177,62 @@ fn a_cut_out_of_an_item_of_signs_leaves_the_cursor_there() {
         assert_eq!(shown(&e), [(Block::Bullet, words)]);
     }
 }
+
+/// The same word typed and rubbed out again, and one that Enter parts from the
+/// italics behind it.
+#[test]
+fn italics_come_back_when_the_word_before_them_goes() {
+    let mut e = page("aboard the *Mary Rose* again.");
+    go(&mut e, 0, 11);
+    write(&mut e, "old");
+    for _ in 0..3 {
+        e.backspace();
+    }
+    assert_eq!(shown(&e)[0].1, "aboard the Mary Rose again.");
+    assert_eq!(in_look(&e, 0, 0), "Mary Rose");
+
+    write(&mut e, "old");
+    e.newline();
+    assert_eq!(shown(&e)[0].1, "aboard the old");
+    assert_eq!(shown(&e)[1].1, "Mary Rose again.");
+    assert_eq!(in_look(&e, 1, 0), "Mary Rose");
+}
+
+/// Stars that were typed as signs are words, whatever goes on beside them.
+#[test]
+fn stars_typed_as_signs_stay_when_a_space_comes() {
+    let mut e = page(r"aboard\*Mary Rose\* again.");
+    go(&mut e, 0, 6);
+    write(&mut e, " ");
+    assert_eq!(shown(&e)[0].1, "aboard *Mary Rose* again.");
+    assert_eq!(in_look(&e, 0, 0), "");
+}
+
+/// A line in bold begins with a dash. Backspace joins it to the line above, and
+/// its words stay bold.
+#[test]
+fn a_bold_line_that_begins_with_a_dash_stays_bold_when_joined() {
+    for (above, below) in [
+        ("He ran", "**—no one** saw"),
+        ("He *ran*", "**—no one** saw"),
+    ] {
+        let mut e = page(&format!("{above}\n{below}"));
+        let bold = in_look(&e, 1, 1).replace('—', "");
+        e.place(1, 0);
+        e.backspace();
+        assert_eq!(e.lines.len(), 1);
+        let now = in_look(&e, 0, 1).replace('—', "");
+        assert_eq!(now, bold, "{:?}", e.text());
+    }
+}
+
+/// The words above come back, and the empty item goes on as it did.
+#[test]
+fn an_empty_item_goes_on_again_when_the_words_above_it_do() {
+    let text = "Lamps\\\n• \\\nand wicks";
+    let mut e = page(text);
+    choose(&mut e, (0, 0), (0, 5));
+    e.delete_selection();
+    write(&mut e, "Oils");
+    assert_eq!(e.lines.join("\n"), text.replace("Lamps", "Oils"));
+}

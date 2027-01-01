@@ -456,4 +456,21 @@ mod tests {
         assert_eq!(numbered("Chapter", 21), "Chapter Twenty-One");
         assert_eq!(numbered("Chapter", 120), "Chapter 120");
     }
+
+    #[test]
+    fn a_folder_beside_loose_scenes_or_notes_is_in_their_own_folder() {
+        let d = book("loose");
+        fs::remove_dir_all(d.join("manuscript/01-part-one")).unwrap();
+        fs::write(d.join("manuscript/01-loose.md"), "---\ntitle: Loose\n---\n").unwrap();
+        fs::write(d.join("notes/02-stray.md"), "---\ntitle: Stray\n---\n").unwrap();
+        for want in [New::Chapter, New::Folder] {
+            let plan = press(&d, "Loose", want).unwrap();
+            assert_eq!(plan.dir, d.join("manuscript"));
+        }
+        let plan = press(&d, "Stray", New::Folder).unwrap();
+        assert_eq!(plan.dir, d.join("notes"));
+        let plan = press(&d, "Example", New::Folder).unwrap();
+        assert_eq!(plan.dir, d.join("notes"));
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

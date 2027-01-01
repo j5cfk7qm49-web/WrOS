@@ -2599,6 +2599,16 @@ mod tests {
     /// one behind for a later version to finish.
     #[test]
     fn an_interrupted_rc36_move_is_finished_on_open() {
+        finish_an_rc36_move(0);
+    }
+
+    /// A disk can have another number after a restart. The files keep theirs.
+    #[test]
+    fn an_interrupted_move_is_finished_when_the_disk_has_another_number() {
+        finish_an_rc36_move(1);
+    }
+
+    fn finish_an_rc36_move(renumbered: u64) {
         let temp = tempfile::tempdir().unwrap();
         let library = temp.path().join("Commonplace");
         let cache = temp.path().join("cache");
@@ -2640,7 +2650,7 @@ mod tests {
             hash = media.sha256,
             size = media.size,
             name = media.name,
-            disk = entry.dev(),
+            disk = entry.dev() + renumbered,
             number = entry.ino(),
         );
         let intent = Intent {
@@ -2650,7 +2660,9 @@ mod tests {
             links: Vec::new(),
             moves,
         };
-        assert_eq!(serde_json::to_string(&intent).unwrap(), record);
+        if renumbered == 0 {
+            assert_eq!(serde_json::to_string(&intent).unwrap(), record);
+        }
 
         // The edition was saved, but the file hadn't moved yet.
         let edit = brain

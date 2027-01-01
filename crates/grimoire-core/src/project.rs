@@ -5853,6 +5853,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_scene_finds_the_chapter_that_came_back_under_another_name() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let rain = root.join("manuscript/01-Rain");
+        let scene = |name: &str| {
+            fs::create_dir_all(&rain).unwrap();
+            fs::write(rain.join(name), name).unwrap();
+            rain.join(name)
+        };
+        // A scene goes, then its chapter. Another chapter gets the same name, and loses one too.
+        scene("02-Lamp.md");
+        let ferry = trash(root, &scene("01-Ferry.md")).unwrap();
+        let old = trash(root, &rain).unwrap();
+        scene("02-Coal.md");
+        let other = trash(root, &scene("01-Other.md")).unwrap();
+
+        // The one that comes back is the first again, and the newer one makes room.
+        let back = restore(root, &old).unwrap();
+        assert!(back.join("02-Lamp.md").is_file());
+        let newer = root.join("manuscript/02-Rain");
+        assert!(newer.join("02-Coal.md").is_file());
+        assert_eq!(restore(root, &other).unwrap().parent(), Some(&*newer));
+        assert_eq!(restore(root, &ferry).unwrap().parent(), Some(&*back));
+    }
+
+    #[test]
+    fn a_scene_of_a_deleted_chapter_does_not_follow_a_newer_one_with_its_name() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        let rain = root.join("manuscript/01-Rain");
+        let scene = |name: &str| {
+            fs::create_dir_all(&rain).unwrap();
+            fs::write(rain.join(name), name).unwrap();
+            rain.join(name)
+        };
+        scene("02-Lamp.md");
+        let ferry = trash(root, &scene("01-Ferry.md")).unwrap();
+        let old = trash(root, &rain).unwrap();
+        scene("02-Coal.md");
+        let other = trash(root, &scene("01-Other.md")).unwrap();
+        let hail = root.join("manuscript/01-Hail");
+        apply_moves(root, &[(rain.clone(), hail.clone())], false).unwrap();
+
+        assert_eq!(restore(root, &other).unwrap().parent(), Some(&*hail));
+        let back = restore(root, &old).unwrap();
+        assert!(back.join("02-Lamp.md").is_file());
+        assert_eq!(restore(root, &ferry).unwrap().parent(), Some(&*back));
+    }
+
     #[cfg(unix)]
     #[test]
     fn r8_a_scene_deleted_while_a_folder_moves_keeps_its_home() {

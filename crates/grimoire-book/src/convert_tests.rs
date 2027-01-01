@@ -508,29 +508,31 @@ fn r6_conversion_leaves_recovery_that_arrives_during_the_checks() {
     }
 }
 
+/// Stops a conversion once the words are copied. Returns the unfinished copy.
+#[cfg(target_os = "linux")]
+fn interrupted(old: &Path) -> PathBuf {
+    let interrupted = std::panic::catch_unwind(|| {
+        AFTER_COPY.set(true);
+        go(old)
+    })
+    .expect_err("the conversion did not reach the interruption");
+    assert_eq!(
+        interrupted.downcast_ref::<&str>(),
+        Some(&"interrupted after copying")
+    );
+    let pending = list()
+        .unwrap()
+        .1
+        .into_iter()
+        .rev()
+        .find(|m| m.trying && m.old == old)
+        .unwrap();
+    pending.hidden.unwrap()
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn r6_retry_clears_only_its_own_interrupted_copy_after_rename() {
-    let interrupted = |old: &Path| {
-        let interrupted = std::panic::catch_unwind(|| {
-            AFTER_COPY.set(true);
-            go(old)
-        })
-        .expect_err("the conversion did not reach the interruption");
-        assert_eq!(
-            interrupted.downcast_ref::<&str>(),
-            Some(&"interrupted after copying")
-        );
-        let pending = list()
-            .unwrap()
-            .1
-            .into_iter()
-            .rev()
-            .find(|m| m.trying && m.old == old)
-            .unwrap();
-        pending.hidden.unwrap()
-    };
-
     let _data = own_data();
     let dir = tempfile::tempdir().unwrap();
     for synced in [false, true] {
@@ -562,6 +564,32 @@ fn r6_retry_clears_only_its_own_interrupted_copy_after_rename() {
         go(&replacement).unwrap();
         assert!(!second.exists());
     }
+}
+
+/// A disk can have another number after a restart. The folders keep theirs.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_interrupted_copy_goes_when_the_disk_has_another_number() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    assert!(projects_shelf::project_id_of(&old).is_none());
+    let copy = interrupted(&old);
+    let (path, mut all) = list().unwrap();
+    let moving = &mut all[0];
+    moving.source.as_mut().unwrap().device += 1;
+    moving.staging.as_mut().unwrap().device += 1;
+    atomic::write(&path, &serde_json::to_vec_pretty(&all).unwrap()).unwrap();
+    assert!(copy.exists());
+    let new = go(&old).unwrap();
+    assert!(!copy.exists(), "{}", copy.display());
+    assert!(list().unwrap().1.iter().all(|m| !m.trying));
+
+    let (path, mut all) = list().unwrap();
+    all[0].source.as_mut().unwrap().device += 1;
+    atomic::write(&path, &serde_json::to_vec_pretty(&all).unwrap()).unwrap();
+    fs::remove_file(old.join(NOTE)).unwrap();
+    assert_eq!(moved_to(&old), Some(new));
 }
 
 #[test]
