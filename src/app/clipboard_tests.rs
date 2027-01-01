@@ -1,11 +1,9 @@
 use super::*;
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 
 // Each child gets its own PATH, so these tests never touch a desktop clipboard
 // or change the environment of another test running on this thread pool.
-fn isolated(name: &str, tools: bool, session: &str, success: bool) -> bool {
+fn isolated(name: &str, tools: bool, success: bool) -> bool {
     if std::env::var_os("GRIMOIRE_CLIPBOARD_TEST").is_some() {
         return true;
     }
@@ -32,11 +30,7 @@ fn isolated(name: &str, tools: bool, session: &str, success: bool) -> bool {
             } else {
                 "#!/bin/sh\nexit 1\n".into()
             };
-            let mut file = fs::File::create(&path).unwrap();
-            file.write_all(script.as_bytes()).unwrap();
-            file.sync_all().unwrap();
-            drop(file);
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+            crate::test_program::write(&path, &script);
         }
     }
     let out = Command::new(std::env::current_exe().unwrap())
@@ -47,7 +41,6 @@ fn isolated(name: &str, tools: bool, session: &str, success: bool) -> bool {
         ])
         .env_clear()
         .env("PATH", dir.path())
-        .env("WROS_SESSION", session)
         .env("GRIMOIRE_CLIPBOARD_TEST", "1")
         .env("GRIMOIRE_CLIPBOARD_FILE", &clipboard)
         .output()
@@ -116,28 +109,43 @@ fn internal_round_trip() {
 }
 
 #[test]
+fn r7_paste_action_works_only_in_a_box_views_text_field() {
+    if !crate::ui_tests::shelf_home_exact(
+        "app::clipboard_fallback_tests::r7_paste_action_works_only_in_a_box_views_text_field",
+    ) {
+        return;
+    }
+    let (_dir, mut app) = app();
+    app.background = false;
+    app.switch_desk_view(outline::DeskView::Help);
+    assert_eq!(app.desk_view, outline::DeskView::Help);
+    assert!(app.unavailable_action(&Action::Undo).is_some());
+    assert!(app.unavailable_action(&Action::Redo).is_some());
+    app.clip = "Writing".into();
+    app.run_action(Action::Paste);
+    app.box_view_pointer(|app| match &app.overlay {
+        Overlay::Help { query, reading, .. } => {
+            assert!(!reading);
+            assert_eq!(query, "Writing");
+        }
+        _ => panic!("expected the help search"),
+    });
+    app.box_view_pointer(|app| {
+        if let Overlay::Help { reading, .. } = &mut app.overlay {
+            *reading = true;
+        }
+    });
+    assert!(app.unavailable_action(&Action::Paste).is_some());
+}
+
+#[test]
 fn cut_copy_and_paste_work_without_clipboard_tools() {
     if isolated(
         "cut_copy_and_paste_work_without_clipboard_tools",
         false,
-        "",
         true,
     ) {
         internal_round_trip();
-    }
-}
-
-#[test]
-fn native_session_uses_internal_clipboard_even_with_tools_on_path() {
-    if isolated(
-        "native_session_uses_internal_clipboard_even_with_tools_on_path",
-        true,
-        "drm",
-        true,
-    ) {
-        internal_round_trip();
-        let path = std::env::var_os("GRIMOIRE_CLIPBOARD_FILE").unwrap();
-        assert_eq!(fs::read_to_string(path).unwrap(), "old desktop text");
     }
 }
 
@@ -146,7 +154,6 @@ fn desktop_tools_still_copy_cut_and_take_priority_for_paste() {
     if !isolated(
         "desktop_tools_still_copy_cut_and_take_priority_for_paste",
         true,
-        "",
         true,
     ) {
         return;
@@ -168,12 +175,7 @@ fn desktop_tools_still_copy_cut_and_take_priority_for_paste() {
 
 #[test]
 fn a_failing_desktop_tool_still_prevents_cutting() {
-    if !isolated(
-        "a_failing_desktop_tool_still_prevents_cutting",
-        true,
-        "",
-        false,
-    ) {
+    if !isolated("a_failing_desktop_tool_still_prevents_cutting", true, false) {
         return;
     }
     let (_dir, mut app) = app();

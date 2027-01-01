@@ -14,7 +14,7 @@ Hold an editing key to repeat it.
 | `F1` | this help, on the topic for where you are |
 | `?` | this help too, wherever you aren't typing; on the page and in Settings pages that take text, press `F1` instead |
 | `Ctrl-K` | find anything: actions, scenes, notes, themes |
-| `Super` tap | open Find anything beneath the menu bar |
+| `Super` | On the desk, use it with a number below. A tap alone does nothing. |
 | `Super+1` | switch to Write |
 | `Super+2` | switch to read |
 | `Super+3` | switch to Outline |
@@ -26,6 +26,7 @@ Hold an editing key to repeat it.
 | `Ctrl-Y` | redo in the same places |
 | `Ctrl-F` | find in the scene; again for the whole project (in an open PDF or EPUB, opens Find in book) |
 | `Ctrl-D` | focus mode |
+| `Ctrl-P` | on the graphical desk, write on the page as it will print. Press again to go back |
 | `Ctrl-V` | paste, from the computer's clipboard |
 | `Ctrl-A` | select the whole scene |
 | `Ctrl-B` | bold on the selection or the word at the cursor, or off again |
@@ -59,7 +60,7 @@ On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K) 
 | `p` | open Pages |
 | `t` | open Today |
 | `Shift-C` | make a study card linked to the selected note |
-| `i` | show a note's details and every place it sits |
+| `i` | open or close a note's details beside the list, or in its place in a small window or beside Write |
 | `Delete` | take the note out of this place |
 | `Shift-Delete` | delete the note everywhere, after asking |
 | `Ctrl-Z` | undo the last place change |
@@ -67,8 +68,8 @@ On the plain-text console, Super doesn't reach WrOS. Use Find anything (Ctrl-K) 
 
 Use Tab to indent a note under the previous note, Shift-Tab to lift it a level,
 and Shift-Up or Shift-Down to change its order. Press I to see a note's fields,
-links and places; press 1 to 9 to open a route, and Page Down or Page Up to
-move between pages of routes. F edits a field and G defines one on a tag. Type `book / ISBN = text` to
+links and places; press 1 to 9 to open the row with that number, and Page Down
+or Page Up to see the rest. F edits a field and G defines one on a tag. Type `book / ISBN = text` to
 set a field's type, or `book / ISBN -> Book number = text` to rename it.
 
 In Connections, Enter opens the other note, I shows details, A adds a
@@ -168,7 +169,7 @@ keep a blocked PDF, and Enter or s to save a PDF or audio review. EPUB drops
 open the separate EPUB review, where e edits a field and Enter confirms the
 import (s does not). See *Read a PDF* and *Read an EPUB*.
 
-On the graphical desk with two to four views open, Ctrl-Alt-Left,
+On the graphical desk with two or more views open, Ctrl-Alt-Left,
 Ctrl-Alt-Right, Ctrl-Alt-Up and Ctrl-Alt-Down move focus to the next tile
 in that direction,
 and Ctrl-Alt-Tab moves to the next view. Two quick presses move two places.
@@ -176,8 +177,9 @@ Ctrl-Alt-Shift with an arrow moves the nearest divider on that axis.
 It stops when the tile that is shrinking runs out of room. Other dividers
 stay in place. Ctrl-Alt-S swaps the focused view with the next in layout
 order, wrapping to the first
-view. Ctrl-Alt-E equalises all splits. If you gave either key to
-another action in Keyboard shortcuts, use the View menu to arrange views.
+view. Ctrl-Alt-E equalises all splits. Ctrl-Alt-T shows the views of a
+split as tabs, then as a stack, then side by side again. If you gave one of
+these keys to another action in Keyboard shortcuts, use the View menu to arrange views.
 If the screens change while WrOS applies a layout edit, try the edit again
 once the connected screens' arrangement opens.
 Ctrl-D gives the active view the screen and brings your views back on the
@@ -192,6 +194,9 @@ A click on the grip leaves the divider in place. The keyboard can move
 dividers with more views open, including nested splits.
 When you open a view beside or below the current one, the keyboard stays
 with the current view.
+Super+Ctrl+1 to Super+Ctrl+4 switch to a desk that has a view. With Shift as well, they take the
+view there, even if the desk is empty. Super+Ctrl+Tab takes it to the next screen. F11 gives the second editor a view of its own.
+
 On the text console, use the tiles or Ctrl-K to switch views. Ctrl-Alt-Tab leaves
 the current view open, and Ctrl-D toggles Write's focus mode.
 
@@ -278,6 +283,11 @@ grade, or `n` or `Esc` to cancel it and set the date first.
 | `Ctrl-C` | copy the selection |
 | `Ctrl-X` | cut the selection |
 | `Ctrl-Shift-Z` | redo, where the terminal can send it |
+| `Shift-Enter` | a new line in the same paragraph, where the terminal can tell it from `Enter` |
+| `Ctrl-Alt-1` | a large heading, or ordinary text again |
+| `Ctrl-Alt-2` | a heading |
+| `Ctrl-Alt-3` | a small heading |
+| `Ctrl-Alt-0` | ordinary text |
 
 Click to place the cursor, drag to select, double-click for a word and click once more for the paragraph. Click or right-click an underlined word for its spellings.
 

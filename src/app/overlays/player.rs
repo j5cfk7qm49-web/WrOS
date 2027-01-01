@@ -187,7 +187,7 @@ pub(super) fn draw_player(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     else {
         return;
     };
-    let box_area = centred(
+    let box_area = app.box_place(
         area,
         area.width.saturating_sub(4).min(100),
         area.height.saturating_sub(2).min(30),

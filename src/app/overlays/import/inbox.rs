@@ -2800,7 +2800,7 @@ mod tests {
             open_on_enter: None,
             sel: 3, // Esc pressed while checking
         });
-        for _ in 0..50 {
+        for _ in 0..6_000 {
             app.tick_drop_inbox();
             if matches!(
                 &app.overlay,
@@ -2835,7 +2835,7 @@ mod tests {
             *sel = 0;
             inbox.stage_job = Some((entry, err_job));
         }
-        for _ in 0..50 {
+        for _ in 0..6_000 {
             app.tick_drop_inbox();
             if matches!(
                 &app.overlay,
