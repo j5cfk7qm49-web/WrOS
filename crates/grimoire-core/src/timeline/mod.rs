@@ -712,6 +712,8 @@ mod tests {
             ".grimoire/writingdeck/journal.json",
             "annotations.json",
             "chapters/01.md",
+            // The writer's own name for it.
+            "notes/Letter (from Dad).md",
             "notes/x.md",
             "novel.toml",
             // Only the folder at the top is made by WrOS.
@@ -731,6 +733,7 @@ mod tests {
             "chapters/.wros-stage-2/nested/x",
             "chapters/01 (from Drive, 2026-11-16).md",
             "01 (from Drive, 2026-11-16).md",
+            "chapters/01 (from a (borrowed) laptop, 2026-11-16 21-40) 2.md",
         ]) {
             write(&root, path, "test\n");
         }

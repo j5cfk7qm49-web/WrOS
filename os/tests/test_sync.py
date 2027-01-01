@@ -461,12 +461,27 @@ class Sync(unittest.TestCase):
             os.close(fd)
         self.sync()
 
+    def test_a_name_like_letter_from_dad_is_no_parked_copy(self):
+        own = {'notes/Letter (from Dad).md': 'Dear all.', 'notes/Trip (from Oslo, 2026) notes.md': 'Snow.'}
+        parked = {f'notes/ideas (from {rest}.md': 'Parked.' for rest in (
+            'a (borrowed) laptop, 2026-11-01 10-00)', 'Drive, 2026-11-01 10-00) 12', 'Drive, 2026-11-16)')}
+        self.write_files(self.book, own | parked)
+        self.service.enable(str(self.book))
+        self.sync()
+        there = {p.relative_to(self.remote).as_posix() for p in self.remote.rglob('*.md')}
+        self.assertEqual(there & (own | parked).keys(), own.keys())
+        (self.remote / 'notes/Letter (from Dad).md').write_text('Dear everybody.')
+        self.assertEqual(self.sync()['downloaded'], 1)
+        self.assertEqual((self.book / 'notes/Letter (from Dad).md').read_text(), 'Dear everybody.')
+
     def test_a_project_that_moved_to_the_new_format_stays_as_it_was_on_drive(self):
         self.service.enable(str(self.book))
         self.sync()
         scene = 'manuscript/01-Part/01-Scene.md'
         (self.book / '.grimoire/moved-to-new-format.json').write_text('{}')
         (self.book / scene).write_text('Written in the old project.\n')
+        with self.assertRaisesRegex(ValueError, 'moved to the new format'):
+            self.service.enable(str(self.book))
         with self.assertRaisesRegex(ValueError, 'moved to the new format'):
             self.sync()
         self.assertEqual((self.remote / scene).read_text(), 'Opening.\n\nMiddle.\n\nEnd.\n')
@@ -598,6 +613,13 @@ class Sync(unittest.TestCase):
         self.assertIs(says(), True)
         project_id = json.loads((self.book / '.grimoire/sync.json').read_text())['project_id']
         self.assertEqual(json.loads(marker.read_text())['project_id'], project_id)
+        # Only the record of an earlier sync can know it too, and it forgets that right after.
+        marker.write_text(json.dumps({'version': 1, 'project_id': project_id}))
+        state = self.service.state / project_id / 'base.json'
+        state.write_text(json.dumps(json.loads(state.read_text()) | {'typst/wros.typ': '0' * 32}))
+        (self.book / 'notes/ideas.md').write_text('Written since.')
+        self.sync()
+        self.assertIs(says(), True)
         # It's written when it changes, not every time.
         with mock.patch.object(self.service, 'rclone', wraps=self.service.rclone) as rclone:
             self.sync()

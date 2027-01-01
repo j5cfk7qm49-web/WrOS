@@ -318,6 +318,54 @@ fn no_sync_begins_while_a_project_forgets() {
     assert!(begins(&mut d), "it comes afterwards");
 }
 
+/// Nobody ticks a closed desk, and its last sync waits for this.
+#[test]
+fn closing_the_display_waits_for_a_forget_or_a_move_only_as_long_as_it_takes() {
+    for moves in [false, true] {
+        let mut d = if moves {
+            Desk::open(book("close-moving", true), 120, 40)
+        } else {
+            talkative("close-forgetting")
+        };
+        fs::write(d.root.join(".grimoire/sync.json"), "{}").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("wros-sync");
+        let runs = dir.path().join("runs");
+        let stub = format!(
+            "import sys\nopen({:?}, 'a').write(sys.stdin.read() + '\\n')\nprint('{{\"ok\": true, \"data\": {{\"status\": \"synced\"}}}}')",
+            runs.to_str().unwrap()
+        );
+        fs::write(&script, stub).unwrap();
+        let backup = &mut d.app.deck.shell.backup;
+        backup.sync.script = Some(script);
+        backup.status.google_connected = true;
+        if moves {
+            d.app.open_new_format();
+            d.key(KeyCode::Enter);
+            assert!(d.app.moving.is_some(), "{}", d.app.msg);
+        } else {
+            let name = crate::books::title_of_folder(&d.root);
+            d.menu(&["Project", "This project", "Forget history…"]);
+            d.typed(&name);
+            d.key(KeyCode::Enter);
+            assert!(d.app.forgetting.is_some(), "{}", d.app.msg);
+        }
+        assert!(d.app.prepare_sync_after_close());
+        let began = Instant::now();
+        d.app
+            .finish_sync_after_close(began + Duration::from_secs(40));
+        assert!(
+            began.elapsed() < Duration::from_secs(39),
+            "moves: {moves}, {}",
+            d.app.msg
+        );
+        assert!(d.app.moving.is_none() && d.app.forgetting.is_none());
+        let ran = fs::read_to_string(&runs).unwrap_or_default();
+        // The old project doesn't sync any more once it moved.
+        assert!(moves || ran.contains("\"sync\""), "{ran}");
+    }
+}
+
 /// The history of the project may be on its way to Google Drive at that moment.
 #[test]
 fn clearing_google_drive_waits_for_its_turn() {
