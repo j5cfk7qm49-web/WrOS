@@ -30,6 +30,12 @@ pub struct FootnoteAnalysis {
     pub definition_ranges: Vec<(String, Range<usize>)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How much was read to number the lines.
+    static COUNTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
     let mut analysis = FootnoteAnalysis::default();
     let mut visible: Vec<Range<usize>> = Vec::new();
@@ -65,6 +71,8 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
                     .map_or("", |at| &raw[at + 2..])
                     .trim()
                     .to_string();
+                #[cfg(test)]
+                COUNTED.set(COUNTED.get() + range.start);
                 let definition = FootnoteDef {
                     label: label.to_string(),
                     content,
@@ -408,5 +416,15 @@ mod source_span_tests {
             .map(|r| &text[r.offset..r.end_offset])
             .collect();
         assert_eq!(spans, ["[^long  label]", "[^missing]"]);
+    }
+
+    #[test]
+    fn lines_are_counted_once_for_all_footnotes() {
+        let text: String = (0..1000).map(|i| format!("[^{i}]: A note.\n\n")).collect();
+        super::COUNTED.set(0);
+        let found = super::analyze_footnotes(&text);
+        assert_eq!(found.definitions["0"].line_number, 1);
+        assert_eq!(found.definitions["999"].line_number, 1999);
+        assert!(super::COUNTED.get() <= text.len());
     }
 }

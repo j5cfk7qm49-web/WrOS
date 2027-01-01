@@ -493,6 +493,8 @@ pub fn line_spans(lines: &[String]) -> Vec<Vec<(usize, usize, MarkKind)>> {
     }
     for (a, b, kind) in ranges(&text) {
         for (i, l) in lines.iter().enumerate() {
+            #[cfg(test)]
+            READ.set(READ.get() + 1);
             let (ls, le) = (starts[i], starts[i] + l.len());
             if b <= ls || a > le || (a == le && b > le) {
                 continue;
@@ -794,5 +796,32 @@ mod tests {
         assert_eq!(m[0].snippet, "check the dates");
         assert_eq!((m[1].line, m[1].kind), (2, MarkKind::Tk));
         assert_eq!(m[1].snippet, "dates %% three TK four.");
+    }
+
+    #[test]
+    fn many_notes_in_many_lines_are_each_looked_for_once() {
+        let lines: Vec<String> = (0..2000)
+            .map(|i| format!("TK, %% {i} %%"))
+            .chain(["a %% over".into(), "two %% b".into()])
+            .collect();
+        READ.set(0);
+        let spans = line_spans(&lines);
+        assert!(spans[..2000].iter().all(|l| l.len() == 2), "{spans:?}");
+        assert_eq!(spans[2000], [(2, 9, MarkKind::Note)]);
+        assert_eq!(spans[2001], [(0, 6, MarkKind::Note)]);
+        // Also what was read to find the notes themselves.
+        assert!(READ.get() < 10 * lines.len(), "{}", READ.get());
+    }
+
+    /// Nobody writes this. A file from someone else can have it, and a scene
+    /// has to open. What is private stays private then.
+    #[test]
+    fn thousands_of_notes_with_code_signs_do_not_stop_the_page() {
+        let text = "%%`secret%%`a` ".repeat(1500);
+        READ.set(0);
+        let notes = note_ranges(&text);
+        assert!(READ.get() < 9 << 20, "{}", READ.get());
+        assert!(!strip(&text).contains("secret"));
+        assert_eq!(notes.len(), 1500);
     }
 }
