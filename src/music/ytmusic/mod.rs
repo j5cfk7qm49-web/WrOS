@@ -142,15 +142,8 @@ mod tests {
 
     #[cfg(unix)]
     pub(super) fn fake_helper(dir: &Path, commands: &str) -> PathBuf {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-
         let path = dir.join("wros-ytm");
-        let mut script = fs::File::create(&path).unwrap();
-        writeln!(script, "#!/bin/sh\n{commands}").unwrap();
-        script.sync_all().unwrap();
-        drop(script);
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        crate::test_program::write(&path, &format!("#!/bin/sh\n{commands}\n"));
         path
     }
 

@@ -4,7 +4,10 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -70,6 +73,24 @@ class DocumentationGate(unittest.TestCase):
         self.assertEqual(status, 1)
         self.assertIn('missing INSTALLATION.md', stderr)
 
+    def test_missing_inputs_are_reported_together_and_help_needs_no_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / 'tools/check-wros.py'
+            script.parent.mkdir()
+            shutil.copyfile(ROOT / 'tools/check-wros.py', script)
+            command = [sys.executable, '-I', str(script)]
+            help_result = subprocess.run([*command, '--help'], capture_output=True, text=True)
+            result = subprocess.run(command, capture_output=True, text=True)
+
+        self.assertEqual(help_result.returncode, 0, help_result.stderr)
+        self.assertIn('--require-current-evidence', help_result.stdout)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        for path in ('docs/INSTALLATION.md', 'docs/keyboard-reference.html',
+                     'crates/grimoire-core/assets/wros/tutorial.json'):
+            self.assertIn(f'ERROR: {path}:', result.stderr)
+        self.assertNotIn('Traceback', result.stderr)
+        self.assertNotIn('rescue instructions unreachable', result.stderr)
+
     def test_missing_duplicate_and_noninteger_lesson_ids_are_rejected(self):
         lessons = json.loads(TUTORIAL.read_bytes())
         read_text = Path.read_text
@@ -86,3 +107,24 @@ class DocumentationGate(unittest.TestCase):
                 status, _, stderr = self.run_gate()
             self.assertEqual(status, 1)
             self.assertIn('tutorial must keep IDs 1–50', stderr)
+
+    def test_guidance_needs_its_own_row_or_section(self):
+        read = checker.read_input
+        for file, marker, message in (
+            ('docs/keyboard-reference.html', '<kbd>Ctrl-P</kbd>', 'printable page key'),
+            ('assets/help/18-compile.md', '## PDF', 'PDF fallback missing'),
+            ('assets/help/21-writing-sessions.md', '`b` brings', 'missing session restore limit'),
+            ('docs/INPUT_OWNERSHIP.md', '## Super', 'missing desk chords'),
+        ):
+            def changed(path):
+                data = read(path)
+                if path == ROOT / file:
+                    if file.endswith('.html'):
+                        return ''.join(line for line in data.splitlines(True) if marker not in line)
+                    return 'created ' + data.replace(marker, '')
+                return data
+
+            with self.subTest(file=file), patch.object(checker, 'read_input', changed):
+                checker.ERRORS.clear()
+                checker.check_reader_guidance()
+                self.assertIn(message, str(checker.ERRORS))

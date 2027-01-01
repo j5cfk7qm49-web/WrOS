@@ -26,6 +26,6 @@ flate2 = { workspace = true, default-features = true }
 unicode-width = { workspace = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-drm = "0.14"
+drm = "0.15"
 libc = { workspace = true }
 signal-hook = { workspace = true }

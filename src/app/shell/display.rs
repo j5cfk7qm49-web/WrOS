@@ -43,18 +43,14 @@ pub(super) fn display_panel_rows(app: &App, rows: &mut Vec<Entry>) {
         )),
         Entry::new("Brightness -10%", Choice::System(5)),
         Entry::new("Brightness +10%", Choice::System(6)),
-        if app.warm_screen_available() {
-            Entry::new(
-                if app.deck.shell.wayland_display {
-                    "Night light and automatic brightness"
-                } else {
-                    "Warm screen · blue light filter"
-                },
-                Choice::Open(Route::WarmScreen),
-            )
-        } else {
-            Entry::info("Warm screen · unavailable in this build")
-        },
+        Entry::new(
+            if app.deck.shell.wayland_display {
+                "Night light and automatic brightness"
+            } else {
+                "Warm screen · blue light filter"
+            },
+            Choice::Open(Route::WarmScreen),
+        ),
     ]);
     if app.deck.session_settings.is_some() {
         rows.extend([
@@ -123,11 +119,7 @@ pub(super) fn warm_screen_rows(app: &App) -> Vec<Entry> {
                             "unavailable"
                         },
                         if s.applied {
-                            if crate::session::composited() {
-                                "accepted for this session"
-                            } else {
-                                "matches display"
-                            }
+                            "matches display"
                         } else {
                             "not applied"
                         }
@@ -285,13 +277,6 @@ pub(super) fn keyboard_wizard_rows(app: &App) -> Vec<Entry> {
 }
 
 impl App {
-    pub(in crate::app) fn warm_screen_available(&self) -> bool {
-        self.deck.shell.wayland_display
-            || !self.deck.graphical_session
-            || crate::session::native()
-            || cfg!(all(target_os = "linux", feature = "compositor-warmth"))
-    }
-
     pub(in crate::app) fn request_display_status(&mut self) {
         self.deck.request(if self.deck.shell.wayland_display {
             wros_sys::Request::NightLightStatus

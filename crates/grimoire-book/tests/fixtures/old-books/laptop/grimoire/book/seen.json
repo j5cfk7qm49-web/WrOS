@@ -1,0 +1,20 @@
+{
+  "working": {
+    ".grimoire/days.txt": "16b9edfbf21f40ed1d92918bd780aa82",
+    "characters/Wren.md": "0b8c0b7a86849197389f13347e8ec266",
+    "manuscript/01-Part/01-Harbour/01-Wren.md": "0505a6d48226b3897cee3bc934a4ae1f",
+    "manuscript/01-Part/01-Harbour/02-Tide.md": "d39be4126e3c3b6ff07a4e90e69757ce",
+    "manuscript/01-Part/01-Harbour/03-Letter.md": "9c1a8524bc19f49493f7624116ac7f33",
+    "manuscript/01-Part/02-Storm/01-Night.md": "98658ddfd597ad67c933fc23a65acf5a",
+    "manuscript/02-Inland/01-Road/01-Salt.md": "c51f625b17acca35e211667566789a8b",
+    "manuscript/02-Inland/01-Road/02-Last-early.md": "94163cb33402ef9e9ad8be39d73f0ec1",
+    "project.toml": "380e50a924064fc38f8fff4e7299abcd"
+  },
+  "copies": {
+    "typst/characters/Wren.typ": "aef6f3c49575899235aa5a09f5e64481",
+    "typst/manuscript/01-Part/01-Harbour.typ": "90dc554501a67201bf3630e0bd321a27",
+    "typst/manuscript/01-Part/02-Storm.typ": "588f29798e7f5e45e624eb90fec6dcb0",
+    "typst/manuscript/02-Inland/01-Road.typ": "d9c4965e6868dcddb32cdc142743aefa",
+    "typst/wros.typ": "86aa9ec1f86178c9144ec56a05ab6f1d"
+  }
+}

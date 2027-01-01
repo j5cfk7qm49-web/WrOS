@@ -15,9 +15,31 @@ ROOT = Path(__file__).resolve().parents[1]
 def sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
+# The fonts inside wros-page, by the start of the file name, as typst-assets' own NOTICE lists them.
+PAGE_FONTS = [
+    ('LibertinusSerif-', 'OFL-1.1'),
+    ('NewCM10-Regular', 'GPL-3.0-or-later with the font and distribution exceptions'),
+    ('NewCM', 'GUST-Font-License-1.0'),
+    ('DejaVuSansMono', 'Bitstream-Vera with DejaVu changes in the public domain'),
+    ('Foxit', 'BSD-3-Clause (PDFium)'),
+]
+
+def page_fonts(packages):
+    """Every font the page helper carries, with its licence. A font nobody has listed stops the run."""
+    package = next(p for p in packages if p['name'] == 'typst-assets')
+    base = Path(package['manifest_path']).parent
+    files = []
+    for path in sorted((base/'files/fonts').iterdir()):
+        licence = next((text for start, text in PAGE_FONTS if path.name.startswith(start)), None)
+        if licence is None:
+            raise SystemExit('Read the licence of a new font before listing it: '+path.name)
+        files.append({'file_in_crate': 'files/fonts/'+path.name, 'sha256': sha(path), 'license': licence})
+    return [{'package': package['name'], 'version': package['version'], 'carried_by': 'wros-page',
+             'notice': 'os/licenses/RUST-THIRD-PARTY-NOTICES.txt (typst-assets / NOTICE)', 'files': files}]
+
 def main():
     metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version=1', '--locked', '--offline'], cwd=ROOT))
-    tree = subprocess.check_output(['cargo', 'tree', '--locked', '--offline', '--no-default-features', '--features', 'gui-drm', '-p', 'grimoire-tui', '--target', 'x86_64-unknown-linux-gnu', '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}'], cwd=ROOT, text=True)
+    tree = subprocess.check_output(['cargo', 'tree', '--locked', '--offline', '--no-default-features', '-p', 'grimoire-tui', '-p', 'wros-page', '--target', 'x86_64-unknown-linux-gnu', '--edges', 'normal,build', '--prefix', 'none', '--format', '{p}'], cwd=ROOT, text=True)
     used = {tuple(line.split()[:2]) for line in tree.splitlines()}
     manual = json.loads((ROOT/'docs/upstream-notice-sources.json').read_text())
     retained = {(p['name'], p['version']): p for p in manual['packages']}
@@ -78,11 +100,11 @@ def main():
                            'copyright_sha256': sha(path) if path.is_file() else None,
                            'license_status': 'See retained Debian package copyright; corresponding-source release obligations remain to be satisfied'})
     inventory = {
-        'schema_version': 1, 'review_date': '2026-10-26', 'distribution_ready': False,
+        'schema_version': 1, 'review_date': '2026-12-26', 'distribution_ready': False,
         'scope': 'Locked Rust dependency graph (all resolved platforms/default features) + actual staged Debian package versions; not a blanket MIT license for the OS',
         'rust_packages': records, 'rust_notice_bundle': str(notice_path.relative_to(ROOT)),
         'missing_root_notice_files_requiring_review': missing,
-        'selected_build': {'target': 'x86_64-unknown-linux-gnu', 'package': 'grimoire-tui', 'default_features': False, 'features': ['gui-drm'], 'missing_root_notice_files': missing_selected},
+        'selected_build': {'target': 'x86_64-unknown-linux-gnu', 'package': 'grimoire-tui', 'helper': 'wros-page', 'default_features': False, 'features': [], 'missing_root_notice_files': missing_selected},
         'existing_dictionaries': {'notice': 'assets/dict/DICTIONARY-LICENSE', 'notice_sha256': sha(ROOT/'assets/dict/DICTIONARY-LICENSE'),
                                   'files': [{'file': str(p.relative_to(ROOT)), 'sha256': sha(p)} for p in sorted((ROOT/'assets/dict').iterdir()) if p.is_file()]},
         'debian_packages': debian,
@@ -145,6 +167,7 @@ def main():
     ])
     inventory['bundled_reference_data'] = [
         {'name': 'Princeton WordNet', 'version': '3.0', 'manifest': 'docs/lexicon-licenses.json'}]
+    inventory['bundled_fonts'] = page_fonts(metadata['packages'])
     inventory['wifi_firmware_policy'] = 'os/config/wifi-firmware.json'
     (ROOT/'docs/software-licenses.json').write_text(json.dumps(inventory,indent=2)+'\n')
     content_path = ROOT/'docs/content-licenses.json'

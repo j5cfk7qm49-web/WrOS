@@ -11,7 +11,7 @@ use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -234,14 +234,8 @@ fn create_new(path: &Path, text: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut file = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
-        .context("source already exists or cannot be created; not overwritten")?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    Ok(())
+    crate::atomic::write_new(path, text.as_bytes())
+        .context("source already exists or cannot be created; not overwritten")
 }
 pub fn ensure_handoff(root: &Path) -> Result<PathBuf> {
     let path = source_path(root, Path::new(HANDOFF), "notes")?;
@@ -315,7 +309,7 @@ impl Store {
             bail!("workflow metadata exceeds 64 MiB");
         }
         let path = checked(&self.root, Path::new(".grimoire/writingdeck/workflow.json"))?;
-        fs::create_dir_all(path.parent().context("missing workflow state directory")?)?;
+        crate::project::room_for(&self.root, &path)?;
         match sync::save_guarded(&path, &text, self.seen)? {
             SaveOutcome::Written => {
                 self.seen = Some(Fingerprint::of(&text));
@@ -936,6 +930,39 @@ mod tests {
         fs::write(&index, " ".repeat(MAX_BYTES + 1)).unwrap();
         assert!(Store::load(&r).is_err());
         assert_eq!(fs::metadata(index).unwrap().len(), (MAX_BYTES + 1) as u64);
+        fs::remove_dir_all(r).unwrap();
+    }
+    /// The program is killed in the middle of writing the new scene.
+    #[cfg(unix)]
+    #[test]
+    fn a_promotion_cut_short_can_be_done_again() {
+        if let Some(r) = std::env::var_os("CUT_PROMOTION") {
+            let mut s = Store::load(Path::new(&r)).unwrap();
+            let f = Fingerprint::read(&s.root.join(scratch_path(1))).unwrap();
+            let _ = s.promote(1, f);
+            return;
+        }
+        let r = root("cut-promotion");
+        let mut s = Store::load(&r).unwrap();
+        let (id, source, _) = written(&mut s);
+        assert_eq!(id, 1);
+        let words = "The lamp went out. ".repeat(10_000);
+        fs::write(&source, &words).unwrap();
+        drop(s);
+        let run = std::process::Command::new("sh")
+            .args(["-c", "ulimit -c 0; ulimit -f 64; exec \"$0\" \"$1\""])
+            .arg(std::env::current_exe().unwrap())
+            .arg("a_promotion_cut_short_can_be_done_again")
+            .env("CUT_PROMOTION", &r)
+            .output()
+            .unwrap();
+        assert!(!run.status.success());
+        let mut s = Store::load(&r).unwrap();
+        let phase = |s: &Store| s.state.note(id).unwrap().promotion.as_ref().unwrap().phase;
+        assert_eq!(phase(&s), Phase::Prepared);
+        let target = s.promote(id, Fingerprint::read(&source).unwrap()).unwrap();
+        assert!(fs::read_to_string(target).unwrap().ends_with(&words));
+        assert_eq!(phase(&s), Phase::Ready);
         fs::remove_dir_all(r).unwrap();
     }
     #[test]
