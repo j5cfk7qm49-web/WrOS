@@ -16,8 +16,8 @@ use crate::working::details;
 use anyhow::{Context, Result, anyhow, bail};
 use grimoire_core::typst_text::turn;
 use loro::{
-    Container, ContainerTrait, ExpandType, ExportMode, LoroDoc, LoroMap, LoroText, LoroValue,
-    StyleConfig, StyleConfigMap, TextDelta, ValueOrContainer, VersionVector,
+    Container, ContainerTrait, ExpandType, ExportMode, LoroDoc, LoroError, LoroMap, LoroText,
+    LoroValue, StyleConfig, StyleConfigMap, TextDelta, ValueOrContainer, VersionVector,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -404,11 +404,12 @@ impl Book {
     /// Add changes from [`Book::since`]. False if something they build on is
     /// missing.
     pub(crate) fn add(&self, bytes: &[u8]) -> Result<bool> {
-        let status = self
-            .doc
-            .import(bytes)
-            .map_err(|e| anyhow!("a saved change can't be read ({e})"))?;
-        Ok(status.pending.is_none())
+        match self.doc.import(bytes) {
+            Ok(status) => Ok(status.pending.is_none()),
+            // It builds on a past that one of the two was trimmed of.
+            Err(LoroError::ImportUpdatesThatDependsOnOutdatedVersion) => Ok(false),
+            Err(e) => Err(anyhow!("a saved change can't be read ({e})")),
+        }
     }
 
     pub(crate) fn entry(&self, part: &str, id: &str) -> Option<LoroMap> {

@@ -229,23 +229,23 @@
     },
     {
       "name": "loro-internal",
-      "version": "1.20.0",
-      "package_vcs_commit": "a0582385c755f10145ac7eec8941f1b2e2c43361",
-      "source_archive": "https://crates.io/api/v1/crates/loro-internal/1.20.0/download",
-      "reason": "The crate omits the repository-root notice. An earlier revision is retained, pending verification against the packaged revision.",
+      "version": "1.21.3",
+      "package_vcs_commit": "b26d3e9b50fc493361411420520a44787c865878",
+      "source_archive": "https://crates.io/api/v1/crates/loro-internal/1.21.3/download",
+      "reason": "The crate omits the repository-root notice. The one of the packaged revision is retained.",
       "files": [
         {
           "file": "os/licenses/upstream/loro-internal-LICENSE.txt",
-          "url": "https://raw.githubusercontent.com/loro-dev/loro/3f5f37d250700e68d02b1d3d8448d68b8ba61b1c/LICENSE",
+          "url": "https://raw.githubusercontent.com/loro-dev/loro/b26d3e9b50fc493361411420520a44787c865878/LICENSE",
           "sha256": "b8f4ce0898a20a1610b25df6b60099c7088960ee31fae5f099caf1ae8265a33d"
         },
         {
           "file": "os/licenses/upstream/loro-internal-diff-LICENSE.txt",
-          "url": "https://raw.githubusercontent.com/loro-dev/loro/3f5f37d250700e68d02b1d3d8448d68b8ba61b1c/crates/loro-internal/src/diff/LICENSE",
+          "url": "https://raw.githubusercontent.com/loro-dev/loro/b26d3e9b50fc493361411420520a44787c865878/crates/loro-internal/src/diff/LICENSE",
           "sha256": "43070e2d4e532684de521b885f385d0841030efa2b1a20bafb76133a5e1379c1"
         }
       ],
-      "notice_vcs_commit": "3f5f37d250700e68d02b1d3d8448d68b8ba61b1c"
+      "notice_vcs_commit": "b26d3e9b50fc493361411420520a44787c865878"
     },
     {
       "name": "serde_columnar",
