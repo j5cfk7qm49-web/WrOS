@@ -7040,6 +7040,44 @@ mod tests {
         fs::remove_dir_all(&d).unwrap();
     }
 
+    /// The guide isn't in any folder of the project, and its copies aren't
+    /// either.
+    #[test]
+    fn a_copy_of_the_format_page_is_in_the_tree() {
+        for how in [Settle::TakeCopy, Settle::KeepOriginal, Settle::KeepBoth] {
+            let (d, _) = sync_book("format-copy");
+            add_sections(&d, false).unwrap();
+            let guide = Area::Format.path(&d);
+            let before = fs::read_to_string(&guide).unwrap();
+            fs::write(d.join("Letter.md"), "Dear Wren.\n").unwrap();
+            let p = Project::load(&d).unwrap();
+            assert!(!p.tree_is_stale());
+            let copy = sync::write_conflict_copy(&guide, "Scenes end in rain.\n").unwrap();
+            assert!(p.tree_is_stale());
+
+            let p = Project::load(&d).unwrap();
+            assert!(!p.tree_is_stale());
+            let format = |p: &Project| -> Vec<PathBuf> {
+                let roots = p.roots.iter().map(|&i| &p.nodes[i]);
+                let of = roots.filter(|n| n.area == Area::Format);
+                of.map(|n| n.path.clone()).collect()
+            };
+            assert_eq!(format(&p), [guide.clone(), copy.clone()]);
+            let node = p.nodes.iter().find(|n| n.path == copy).unwrap();
+            assert!(node.copy_of.is_some() && !node.in_manuscript);
+
+            // There's no place for two guides.
+            let done = settle(&d, &copy, how, None);
+            assert_eq!(done.is_err(), how == Settle::KeepBoth, "{how:?}");
+            assert_eq!(copy.exists(), how == Settle::KeepBoth, "{how:?}");
+            let now = fs::read_to_string(&guide).unwrap();
+            let took = how == Settle::TakeCopy;
+            assert_eq!(now == before, !took, "{how:?}");
+            assert_eq!(now == "Scenes end in rain.\n", took, "{how:?}");
+            fs::remove_dir_all(&d).unwrap();
+        }
+    }
+
     #[test]
     fn a_scene_deleted_elsewhere_is_not_brought_back_and_its_words_go_to_the_trash() {
         let (d, scene) = sync_book("gone");

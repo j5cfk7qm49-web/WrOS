@@ -427,9 +427,65 @@ fn a_look_that_cant_be_says_so() {
     }
     d.ctrl('i');
     assert_eq!(d.app.editor.text().trim(), "three**won,** four");
-    assert!(d.app.msg.contains("half a word"), "{}", d.app.msg);
+    assert!(
+        d.app.msg.contains("can't start or stop here"),
+        "{}",
+        d.app.msg
+    );
     assert!(!d.app.editor.undo(), "nothing was done");
     d.ctrl('b');
     assert_eq!(d.app.editor.text().trim(), "**threewon, four**");
-    assert!(!d.app.msg.contains("half a word"), "{}", d.app.msg);
+    assert!(
+        !d.app.msg.contains("can't start or stop here"),
+        "{}",
+        d.app.msg
+    );
+}
+
+/// In a note or a link it says that nothing begins there.
+#[test]
+fn a_look_that_cant_begin_in_a_note_says_so() {
+    let mut d = small("note-look", &[("Lamp", "%%oil %%")]);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    d.app.focus = Focus::Editor;
+    d.app.editor.cx = "%%oil ".len();
+    d.ctrl('i');
+    assert!(!d.app.msg.contains("type next"), "{}", d.app.msg);
+    assert!(
+        d.app.msg.contains("can't start or stop here"),
+        "{}",
+        d.app.msg
+    );
+}
+
+/// A word is replaced everywhere, and the chapter goes to the Trash. Both are
+/// taken back. The files end with a line of their own, and that's no change.
+#[test]
+fn a_replacement_is_undone_after_its_chapter_was_in_the_trash() {
+    let mut d = small("replace-trash", &[("Lamp", ""), ("Ferry", "It left.")]);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    d.app.focus = Focus::Editor;
+    d.typed("The oil lamp");
+    let first = d.app.project.nodes[d.app.open.unwrap()].path.clone();
+    d.run_find("oil");
+    d.key(KeyCode::Tab);
+    d.typed("gas");
+    d.ctrl('r');
+    d.key(KeyCode::Char('y'));
+    d.keys(&[KeyCode::Esc, KeyCode::Esc]);
+    let says = |words: &str| fs::read_to_string(&first).unwrap().contains(words);
+    assert!(says("The gas lamp"), "{}", d.app.msg);
+    pick(&mut d, "Rain", 0);
+    d.keys(&[KeyCode::Char('d'), KeyCode::Char('y')]);
+    assert!(!first.exists(), "{}", d.app.msg);
+    d.app.focus = Focus::Tree;
+    d.ctrl('z');
+    assert!(says("The gas lamp"), "{}", d.app.msg);
+    d.ctrl('z');
+    assert!(says("The oil lamp"), "{}", d.app.msg);
+    assert!(!d.app.msg.contains("changed since"), "{}", d.app.msg);
+    d.ctrl('y');
+    assert!(says("The gas lamp"), "{}", d.app.msg);
 }

@@ -1358,6 +1358,89 @@ mod tests {
         }
     }
 
+    /// Another project got the name and the place of one that was deleted.
+    #[test]
+    fn a_new_project_where_one_was_deleted_still_waits_for_its_drive() {
+        let mut red = Laptop::new();
+        red.project("Tides");
+        let lamp = red.project("The Lamp");
+        red.run();
+        fs::remove_dir_all(&lamp).unwrap();
+        red.copier.deleted(&lamp);
+        red.run();
+        red.project("The Lamp");
+        red.run();
+        fs::write(lamp.join("manuscript/01-The-Harbour/02-Oil.md"), "Oil.\n").unwrap();
+        red.says("offline");
+        red.run();
+        fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+        fs::rename(&lamp, red.dir.path().join("stick")).unwrap();
+        red.run();
+        let line = red.copier.line();
+        assert!(line.starts_with("Not complete: The Lamp"), "{line}");
+    }
+
+    /// The old folder stays, and the project is in the new format beside it.
+    #[test]
+    fn a_project_in_the_new_format_isnt_called_old_any_more() {
+        let mut red = Laptop::new();
+        red.project("Tides");
+        let old = red.documents().join("Old");
+        fs::create_dir_all(old.join("manuscript")).unwrap();
+        fs::create_dir_all(old.join(".grimoire")).unwrap();
+        fs::write(old.join("manuscript/01-Oil.md"), "Oil.\n").unwrap();
+        fs::write(old.join("novel.toml"), "title = \"Old\"\n").unwrap();
+        red.run();
+        assert!(red.copier.line().contains("in the old format"));
+        let note = old.join(".grimoire/moved-to-new-format.json");
+        // It only tried to, and may never go on.
+        let new = red.documents().join("Old (new)");
+        let moved = |trying: bool| {
+            serde_json::json!({ "old": old, "new": new, "trying": trying }).to_string()
+        };
+        fs::write(&note, moved(true)).unwrap();
+        red.run();
+        assert!(red.copier.line().contains("in the old format"));
+        fs::write(&note, moved(false)).unwrap();
+        red.run();
+        let line = red.copier.line();
+        assert!(!line.contains("in the old format"), "{line}");
+        assert!(line.starts_with("Complete"), "{line}");
+    }
+
+    /// A stick keeps the time in steps of two seconds. Anywhere else a file
+    /// with nearly the same time is another one.
+    #[test]
+    fn a_file_that_waits_is_known_by_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("01-Lamp.md");
+        fs::write(&path, "It went out.\n").unwrap();
+        let at = |secs: i64, nanos| DateTime::from_timestamp(1_800_000_000 + secs, nanos).unwrap();
+        let waits = at(1, 234_567_891);
+        let thing = Thing {
+            late: Some(vec![Had {
+                size: 13,
+                changed: waits,
+            }]),
+            ..Thing::default()
+        };
+        for (now, same) in [
+            (waits, true),
+            (at(1, 234_567_800), true),
+            (at(1, 230_000_000), true),
+            (at(1, 0), true),
+            (at(0, 0), true),
+            (at(2, 0), true),
+            (at(0, 765_432_198), false),
+            (at(2, 234_567_891), false),
+            (at(4, 0), false),
+        ] {
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_modified(now.into()).unwrap();
+            assert_eq!(thing.moved_to(dir.path()), same, "{now}");
+        }
+    }
+
     /// The last thing the writer did before it moved was to delete a scene.
     #[test]
     fn a_project_that_moved_after_a_deletion_isnt_behind() {

@@ -2157,6 +2157,27 @@ mod tests {
         }
     }
 
+    /// What's typed into a note or a link is as the rest of it is.
+    #[test]
+    fn nothing_starts_in_the_middle_of_a_note_or_a_link() {
+        for (raw, x, want) in [
+            ("%%oil %%", 6, "%%oil lamp%%"),
+            ("[[Wren|her ]] sea", 11, "[[Wren|her lamp]] sea"),
+        ] {
+            let mut e = page(raw);
+            e.cx = x;
+            assert!(e.toggle_look(0));
+            assert_eq!(e.look(), [false; 2], "{raw}");
+            e.insert_str("lamp");
+            assert_eq!(e.text(), want);
+        }
+        let mut e = page("%%oil %%");
+        e.cx = 8;
+        assert!(e.toggle_look(0));
+        e.insert_str("lamp");
+        assert_eq!(e.text(), "%%oil %%*lamp*");
+    }
+
     #[test]
     fn source_is_shown_as_it_is() {
         let text = "a *b*\n```typst\n#table[*x*]\n```\n*c*";

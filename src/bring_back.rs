@@ -1818,6 +1818,26 @@ mod tests {
         );
     }
 
+    /// The same, and it's another Commonplace that lies there.
+    #[test]
+    fn books_still_come_after_the_drive_was_out_over_another_library() {
+        let (mut red, at) = waiting_for_lamps();
+        let out = red.dir.path().join("the drive, in a pocket");
+        fs::rename(red.documents(), &out).unwrap();
+        let under = at.parent().unwrap();
+        fs::create_dir_all(at.join("store")).unwrap();
+        let said = red.media();
+        assert!(!at.join("files").exists(), "that one didn't ask for them");
+        fs::remove_dir_all(under).unwrap();
+        fs::rename(&out, under).unwrap();
+        red.back = BringBack::new(&red.dir.path().join("state"));
+        assert_eq!(
+            red.back.still_there().map(|(files, _)| files),
+            Some(1),
+            "the book is on Drive, and WrOS stopped asking for it: {said:?}"
+        );
+    }
+
     #[test]
     fn a_damaged_book_is_given_up_and_a_deleted_library_wants_none() {
         let mut red = laptop(Laptop::commonplace);

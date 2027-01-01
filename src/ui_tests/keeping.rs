@@ -83,6 +83,16 @@ fn block(root: &Path, name: &str) -> PathBuf {
     dir
 }
 
+/// The words typed here are a copy beside the scene, on disk as well.
+fn beside(d: &Desk) {
+    let project = Project::load(&d.root).unwrap();
+    let kept = |n: &&grimoire_core::project::Node| n.body.contains("Words about a lantern.");
+    let files: Vec<_> = project.nodes.iter().filter(kept).collect();
+    let all: Vec<_> = project.nodes.iter().map(|n| (&n.path, &n.body)).collect();
+    assert_eq!(files.len(), 1, "{all:#?}");
+    assert_ne!(files[0].path, first_scene(&d.root));
+}
+
 /// Another program saved the scene a moment ago. Its version is the scene now,
 /// and the words typed here are beside it.
 #[test]
@@ -98,6 +108,7 @@ fn ctrl_s_doesnt_say_saved_when_the_words_went_beside_the_scene() {
     assert!(words.contains("Written on the other laptop."), "{words}");
     let said = d.app.msg.clone();
     assert!(said.contains("changed elsewhere"), "it says {said:?}");
+    beside(&d);
 }
 
 /// The same when the scene is opened again before its words were saved.
@@ -127,6 +138,7 @@ fn opening_a_scene_says_that_its_words_went_beside_it() {
     assert!(words.contains("Written on the other laptop."), "{words}");
     let said = d.app.msg.clone();
     assert!(said.contains("changed elsewhere"), "it says {said:?}");
+    beside(&d);
 }
 
 #[test]

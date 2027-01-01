@@ -316,6 +316,25 @@ mod tests {
         }
     }
 
+    /// What can't be read now may be read at the next look. What was read and
+    /// is no picture stays none until somebody changes it.
+    #[test]
+    fn the_album_asks_again_for_a_picture_it_couldnt_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut album = Album::default();
+        let (shut, broken) = (dir.path().join("shut.png"), dir.path().join("broken.png"));
+        let png = include_bytes!("../../tests/fixtures/red-30x20.png");
+        fs::write(&shut, png).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        fs::write(&broken, &png[..40]).unwrap();
+        assert!(album.find(dir.path(), "shut.png").is_none());
+        assert!(album.find(dir.path(), "broken.png").is_none());
+        let known: Vec<_> = album.0.keys().collect();
+        assert_eq!(known, ["broken.png"]);
+    }
+
     #[test]
     fn r5_a_picture_stays_eligible_after_the_helper_exits() {
         let dir = tempfile::tempdir().unwrap();
