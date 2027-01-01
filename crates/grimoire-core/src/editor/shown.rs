@@ -1137,9 +1137,15 @@ impl Editor {
         self.remember(Edit::Whole);
         let (mut a, mut b) = (None, (0, 0));
         for (y, cells, _) in found {
-            let (line, x0, x1) = clean::style(&self.lines[y], cells, which, on, self.at(y));
+            let all = cells.clone();
+            let (line, mut x0, mut x1) = clean::style(&self.lines[y], cells, which, on, self.at(y));
             self.measure_signs(y, &line);
-            self.write_line(y, line, self.keep(y));
+            self.write_line(y, line.clone(), self.keep(y));
+            if self.lines[y] != line {
+                // A sign that keeps it a paragraph came in before the words.
+                let now = self.dressed(y);
+                (x0, x1) = (now.cells[all.start].from, now.cells[all.end - 1].to);
+            }
             a.get_or_insert((y, x0));
             b = (y, x1);
         }
