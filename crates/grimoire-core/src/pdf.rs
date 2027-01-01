@@ -60,9 +60,18 @@ pub fn has_typst() -> bool {
     typst_paths().is_some()
 }
 
+/// A PDF that LibreOffice made, and the one that stepped aside for it because
+/// somebody worked in it.
+#[derive(Debug)]
+pub struct Made {
+    pub file: PathBuf,
+    pub kept: Option<PathBuf>,
+}
+
 /// Compile a generated MLA layout with the pinned fonts and publish it atomically.
-pub fn typst(layout: &str, pictures: &Pictures, output: &Path) -> Result<()> {
-    compile(layout, pictures, output, true).map(drop)
+/// The answer is that of [`print`].
+pub fn typst(layout: &str, pictures: &Pictures, output: &Path) -> Result<Option<PathBuf>> {
+    compile(layout, pictures, output, true)
 }
 
 /// Print a manuscript or a paperback. Any font on this computer will do, and
@@ -231,14 +240,14 @@ pub fn find() -> Option<Office> {
     flatpak_installed.then_some(Office::Flatpak)
 }
 
-/// Convert `docx` to a PDF beside it, and return the PDF's path. Runs
+/// Convert `docx` to a PDF beside it. Runs
 /// LibreOffice with a profile of its own, so an open LibreOffice window (or a
 /// locked profile) can't make the conversion quietly do nothing.
 ///
 /// The Flatpak sees the home folder but not everything else (not `/tmp`, not
 /// every mounted drive), so for it the DOCX goes through a folder in the
 /// cache and the PDF is copied back beside the original.
-pub fn convert(office: &Office, docx: &Path) -> Result<PathBuf> {
+pub fn convert(office: &Office, docx: &Path) -> Result<Made> {
     if *office == Office::Flatpak {
         let stage = crate::paths::home()
             .join(".cache")
@@ -253,8 +262,8 @@ pub fn convert(office: &Office, docx: &Path) -> Result<PathBuf> {
             .and_then(|made| {
                 let out = docx.with_extension("pdf");
                 let bytes = std::fs::read(&made).context("reading the PDF")?;
-                crate::made::put(crate::made::book_of(&out), &out, &bytes)?;
-                Ok(out)
+                let kept = crate::made::put(crate::made::book_of(&out), &out, &bytes)?;
+                Ok(Made { file: out, kept })
             });
         let _ = std::fs::remove_dir_all(&stage);
         return result;
@@ -266,8 +275,8 @@ pub fn convert(office: &Office, docx: &Path) -> Result<PathBuf> {
     std::fs::copy(docx, &staged)?;
     let made = convert_here(office, &staged)?;
     let out = docx.with_extension("pdf");
-    crate::made::put(crate::made::book_of(&out), &out, &std::fs::read(made)?)?;
-    Ok(out)
+    let kept = crate::made::put(crate::made::book_of(&out), &out, &std::fs::read(made)?)?;
+    Ok(Made { file: out, kept })
 }
 
 /// `path` as a file URL on every system: file:///tmp/… and file:///C:/Users/….

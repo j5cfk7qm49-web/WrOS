@@ -11,6 +11,7 @@ use grimoire_core::export_print::Trim;
 use grimoire_core::project::EbookMeta;
 use grimoire_core::{export, export_print, made, manuscript, pdf};
 use ratatui::crossterm::event::KeyCode;
+use std::fmt::Write as _;
 
 const FORMATS: usize = 5;
 const PDF: usize = 1;
@@ -450,7 +451,10 @@ impl App {
         let typst = pdf::has_typst();
         let print = |document: String, path: PathBuf| -> PdfWork {
             let pictures = done.pictures.clone();
-            Box::new(move || pdf::print(&document, &pictures, &path).map(|_| path))
+            Box::new(move || {
+                let kept = pdf::print(&document, &pictures, &path)?;
+                Ok(pdf::Made { file: path, kept })
+            })
         };
         let typeset = with_pdf && done.mla_document.is_some();
         if with_pdf && let Some((document, path)) = done.mla_document.clone() {
@@ -463,7 +467,7 @@ impl App {
             jobs.push((
                 "PDF",
                 Box::new(move || match pdf::typst(&document, &pictures, &path) {
-                    Ok(()) => Ok(path),
+                    Ok(kept) => Ok(pdf::Made { file: path, kept }),
                     Err(e) if path.is_file() => {
                         Err(e.context("The existing PDF is from an earlier export"))
                     }
@@ -571,13 +575,13 @@ impl App {
         let Some(rx) = &self.pdf_job else {
             return;
         };
-        let mut said: Vec<(String, String)> = Vec::new();
+        let mut said: Vec<(String, Vec<String>)> = Vec::new();
         let mut finished = false;
         let mut footnotes_exported = false;
         loop {
-            let (label, line) = match rx.try_recv() {
-                Ok((label, Ok(path))) => {
-                    let line = self.made(&path);
+            let (label, new) = match rx.try_recv() {
+                Ok((label, Ok(pdf::Made { file: path, kept }))) => {
+                    let mut new = vec![self.made(&path)];
                     if label == "PDF"
                         && self.footnote_export_pending.as_ref() == Some(&path)
                         && path.starts_with(self.project.root.join("exports"))
@@ -588,7 +592,13 @@ impl App {
                     }
                     let rel = path.strip_prefix(&self.project.root).unwrap_or(&path);
                     self.msg = format!("the {label} is ready: {}", rel.display());
-                    (label, line)
+                    // Somebody wrote in the last one while this one was made.
+                    if let Some(kept) = kept {
+                        let line = made::kept_line(&kept);
+                        let _ = write!(self.msg, " · {line}");
+                        new.push(line);
+                    }
+                    (label, new)
                 }
                 Ok((label, Err(why))) => {
                     if label == "PDF" {
@@ -596,7 +606,7 @@ impl App {
                     }
                     let line = format!("couldn't make the {label}: {why}");
                     self.msg = line.clone();
-                    (label, line)
+                    (label, vec![line])
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -604,7 +614,7 @@ impl App {
                     break;
                 }
             };
-            said.push((format!("… the {label}{BEING_MADE}"), line));
+            said.push((format!("… the {label}{BEING_MADE}"), new));
         }
         if finished {
             self.pdf_job = None;
@@ -617,11 +627,11 @@ impl App {
             done: Some(lines), ..
         } = &mut self.overlay
         {
-            for (waiting, line) in said {
+            for (waiting, new) in said {
                 // Only one export can run. Its waiting row belongs to that
                 // export alone. A later refusal has no such row.
-                if let Some(slot) = lines.iter_mut().find(|l| l.starts_with(&waiting)) {
-                    *slot = line;
+                if let Some(slot) = lines.iter().position(|l| l.starts_with(&waiting)) {
+                    lines.splice(slot..=slot, new);
                 }
             }
             if finished {
@@ -901,9 +911,7 @@ fn draw_made(f: &mut Frame, app: &App, area: Rect, lines: &[String], scroll: usi
 
 #[cfg(test)]
 impl App {
-    pub(crate) fn pending_test_pdf(
-        &mut self,
-    ) -> std::sync::mpsc::Sender<(&'static str, Result<PathBuf, String>)> {
+    pub(crate) fn pending_test_pdf(&mut self) -> std::sync::mpsc::Sender<crate::app::PdfDone> {
         let (tx, rx) = std::sync::mpsc::channel();
         self.pdf_job = Some(rx);
         tx

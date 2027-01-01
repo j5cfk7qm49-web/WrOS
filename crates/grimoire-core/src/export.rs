@@ -371,6 +371,7 @@ fn pictures_of(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Pictures> 
                 continue;
             }
             let text = notes::strip_notes(body);
+            let text = footnote_source::literal_unclosed_fences(&text);
             let events: Vec<_> = pulldown_cmark::Parser::new_ext(
                 &text,
                 pulldown_cmark::Options::ENABLE_TABLES | pulldown_cmark::Options::ENABLE_FOOTNOTES,
@@ -495,7 +496,10 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
                     let old = docx_path.with_extension("pdf");
                     kept.extend(crate::made::step_aside(&p.root, &old)?);
                     match crate::pdf::convert(&office, &docx_path) {
-                        Ok(pdf) => files.push(pdf),
+                        Ok(pdf) => {
+                            kept.extend(pdf.kept);
+                            files.push(pdf.file);
+                        }
                         Err(e) => pdf_error = Some(format!("{e:#}")),
                     }
                 }
@@ -560,7 +564,10 @@ pub fn export(p: &Project, opts: &ExportOptions) -> Result<Exported> {
                 kept.extend(crate::made::step_aside(&p.root, &pdf_path)?);
             }
             match crate::export_print::to_pdf(&document, &book.pictures, &pdf_path) {
-                Ok(pdf) => files.push(pdf),
+                Ok(pdf) => {
+                    kept.extend(pdf.kept);
+                    files.push(pdf.file);
+                }
                 Err(e) => notes.push(format!("{e:#}")),
             }
         } else {
@@ -1653,7 +1660,7 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
         let offset = body.len() - rest.trim_start_matches([' ', '\t']).len();
         let coded = code.as_mut().is_some_and(|inside| inside(offset));
         boxed = coded && (boxed || ["```", "~~~"].iter().any(|f| body[offset..].starts_with(f)));
-        let (l, after) = if boxed {
+        let (l, after) = if coded {
             let end = rest.find('\n').unwrap_or(rest.len());
             (rest[..end].trim(), &rest[end..])
         } else {
@@ -1726,7 +1733,8 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
             Block::Heading(text)
         } else if l.starts_with('>') {
             let said = l.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
-            let said = heading(said).map_or(said, |(_, text)| text);
+            let named = heading(said).filter(|_| !coded);
+            let said = named.map_or(said, |(_, text)| text);
             match out.last_mut() {
                 _ if said.is_empty() => {
                     gap = true;

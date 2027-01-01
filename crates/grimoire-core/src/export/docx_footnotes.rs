@@ -197,6 +197,8 @@ impl Footnotes {
                     if plain
                         && current.is_none()
                         && sign.is_none()
+                        // In italics, bold or a link it's a word.
+                        && emphasis + strong + links.len() == 0
                         && let Some((found, words)) = Sign::take(&text)
                     {
                         sign = Some(found);

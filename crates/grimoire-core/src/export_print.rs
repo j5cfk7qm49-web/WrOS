@@ -34,13 +34,14 @@ pub use typst::Face;
 use anyhow::{Context, Result, bail};
 use std::borrow::Cow;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::clean::Side;
 use crate::export::{
     Block, Book, Pictures, Piece, blocks, book_typography, chapter_heading, docx_words, pack,
     xml_escape,
 };
+use crate::pdf::Made;
 use crate::project::{EbookMeta, PaperbackMeta};
 use crate::prose::inline;
 use crate::typeset::SpacedHyphen;
@@ -1904,7 +1905,7 @@ fn soffice() -> Option<(Vec<String>, bool)> {
 /// Make `pdf` from the paperback's LibreOffice document, fonts embedded and
 /// the blank pages a printer needs kept. Says how to get LibreOffice when it
 /// isn't there.
-pub fn to_pdf(document: &str, pictures: &Pictures, pdf: &Path) -> Result<PathBuf> {
+pub fn to_pdf(document: &str, pictures: &Pictures, pdf: &Path) -> Result<Made> {
     let Some((cmd, sandboxed)) = soffice() else {
         bail!(
             "no PDF: that takes LibreOffice, which isn't installed. Get it free from libreoffice.org (or `flatpak install flathub org.libreoffice.LibreOffice`) and export again, or open {} in Word and save it as PDF",
@@ -1932,7 +1933,7 @@ pub fn to_pdf(document: &str, pictures: &Pictures, pdf: &Path) -> Result<PathBuf
     result
 }
 
-fn convert(cmd: &[String], stage: &Path, src: &Path, pdf: &Path) -> Result<PathBuf> {
+fn convert(cmd: &[String], stage: &Path, src: &Path, pdf: &Path) -> Result<Made> {
     // A profile of its own, so a LibreOffice already open doesn't swallow
     // the conversion.
     let profile = stage.join("profile");
@@ -1967,8 +1968,11 @@ fn convert(cmd: &[String], stage: &Path, src: &Path, pdf: &Path) -> Result<PathB
         bail!("no PDF: LibreOffice couldn't lay out the paperback");
     }
     let bytes = std::fs::read(&made).context("reading the PDF")?;
-    crate::made::put(crate::made::book_of(pdf), pdf, &bytes)?;
-    Ok(pdf.to_path_buf())
+    let kept = crate::made::put(crate::made::book_of(pdf), pdf, &bytes)?;
+    Ok(Made {
+        file: pdf.to_path_buf(),
+        kept,
+    })
 }
 
 #[cfg(test)]

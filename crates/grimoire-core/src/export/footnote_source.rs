@@ -302,6 +302,7 @@ pub(super) fn with_scene<T>(
         "footnoted scene exceeds 2 MiB or 8192 markers; choose Markdown only"
     );
     let public = tidy(&notes::strip_notes(source));
+    let public = literal_unclosed_fences(&public);
     let analysis = crate::footnotes::analyze_footnotes(&public);
     if analysis.references.is_empty() && analysis.definitions.is_empty() {
         return Ok(None);

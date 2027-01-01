@@ -242,7 +242,10 @@ impl Setup {
 /// A PDF to make off the main thread: what it is ("PDF", "paperback PDF"),
 /// and the work.
 pub(in crate::app) type PdfJob = (&'static str, PdfWork);
-pub(in crate::app) type PdfWork = Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>;
+pub(in crate::app) type PdfWork =
+    Box<dyn FnOnce() -> anyhow::Result<grimoire_core::pdf::Made> + Send>;
+/// What one of them came to.
+pub(crate) type PdfDone = (&'static str, Result<grimoire_core::pdf::Made, String>);
 
 /// An automatic merge left alone after a rollback: the copy, and the scene
 /// and copy as they stood then (contents and when each was last written).
@@ -489,7 +492,7 @@ pub struct App {
     /// A PDF being made from the manuscript, off the main thread.
     /// PDFs being made off the main thread: which one ("PDF",
     /// "paperback PDF") and how it went, one message each.
-    pdf_job: Option<std::sync::mpsc::Receiver<(&'static str, Result<PathBuf, String>)>>,
+    pdf_job: Option<std::sync::mpsc::Receiver<PdfDone>>,
     /// The manuscript PDF whose real note export can complete lesson 34.
     footnote_export_pending: Option<PathBuf>,
     /// LibreOffice, looked for the first time the export dialog opens.
@@ -5171,7 +5174,7 @@ impl App {
         let path = match project::create_with(&plan.dir, &name, plan.folder, &retire) {
             Ok(p) => p,
             Err(e) => {
-                self.msg = format!("couldn't create it: {e}");
+                self.msg = format!("couldn't create it: {}", project::short_reason(&e));
                 return;
             }
         };
@@ -5314,7 +5317,7 @@ impl App {
         let done = match done {
             Ok(done) => done,
             Err(e) => {
-                self.msg = format!("couldn't rename it: {e}");
+                self.msg = format!("couldn't rename it: {}", project::short_reason(&e));
                 return;
             }
         };
@@ -5566,7 +5569,7 @@ impl App {
                     format!("deleted {name}{where_to}")
                 };
             }
-            Err(e) => self.msg = format!("couldn't delete it: {e}"),
+            Err(e) => self.msg = format!("couldn't delete it: {}", project::short_reason(&e)),
         }
     }
 
@@ -6204,7 +6207,7 @@ impl App {
         let moved = match project::move_item(&root, &path, up) {
             Ok(m) => m,
             Err(e) => {
-                self.msg = format!("couldn't move {name}: {e}");
+                self.msg = format!("couldn't move {name}: {}", project::short_reason(&e));
                 return;
             }
         };

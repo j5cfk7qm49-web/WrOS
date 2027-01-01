@@ -121,7 +121,7 @@ Wait for a PDF to finish before starting another export. Its result stays with t
 
 Tick **PDF** for a copy ready to print or send. Page breaks can differ from Word. WrOS includes Typst, so there's nothing to install.
 
-On other installations, a manuscript PDF needs Typst and its fonts or LibreOffice. An MLA paper needs Typst and Liberation Serif. Without the tools for a PDF you can still make a Word file.
+On other installations, a manuscript PDF needs Typst and its fonts or LibreOffice. An MLA paper needs Typst and Liberation Serif. For Typst, set `WROS_MLA_FONT_DIR` to the folder with `LiberationSerif-Regular.ttf` in it. Without the tools for a PDF you can still make a Word file.
 
 A long project can take a minute on a small laptop, and you can go on writing meanwhile. The classic format is set in Liberation Mono and the modern one in Liberation Serif, which are as wide as Courier New and Times New Roman. If some of your words can't be put on its pages, WrOS makes no PDF and says so. The Word file still has them all.
 

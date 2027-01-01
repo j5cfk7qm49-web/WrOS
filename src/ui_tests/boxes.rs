@@ -270,7 +270,11 @@ fn box_pdf_reply_belongs_to_the_waiting_export() {
     let rows = export_rows(&d);
     go_to(&mut d, rows.button);
     d.key(KeyCode::Enter);
-    send.send(("PDF", Ok(d.root.join("earlier.pdf")))).unwrap();
+    let earlier = grimoire_core::pdf::Made {
+        file: d.root.join("earlier.pdf"),
+        kept: None,
+    };
+    send.send(("PDF", Ok(earlier))).unwrap();
     d.app.tick_pdf();
     let Overlay::Export {
         done: Some(lines), ..

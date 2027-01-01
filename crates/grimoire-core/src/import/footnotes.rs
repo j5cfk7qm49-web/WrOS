@@ -66,8 +66,18 @@ impl Page {
 }
 
 /// Every note goes with the scenes that have its mark. Where a draft counts from 1 again in each
-/// chapter, that's the next note of that name. One without a mark stays where it is.
+/// chapter, that's the chapter's own, or else the next one of that name. One without a mark stays
+/// where it is, and so do the notes it mentions.
 pub(super) fn go_with_their_scenes(draft: &mut Draft) -> Result<()> {
+    // Which chapter each page is in. The words before the first have a number of their own.
+    let chapters = draft.shape.parts.iter().flat_map(|p| &p.chapters);
+    let chapter: Vec<usize> = std::iter::once(0)
+        .chain(
+            (1..)
+                .zip(chapters)
+                .flat_map(|(n, c)| vec![n; c.scenes.len()]),
+        )
+        .collect();
     let scenes = (draft.shape.parts.iter_mut())
         .flat_map(|p| &mut p.chapters)
         .flat_map(|c| &mut c.scenes)
@@ -83,35 +93,55 @@ pub(super) fn go_with_their_scenes(draft: &mut Draft) -> Result<()> {
     // A note that several scenes have is written again in each, so this has a limit of its own.
     let mut written = texts.iter().map(|t| t.len()).sum();
     let mut coming: Vec<Vec<String>> = vec![Vec::new(); pages.len()];
-    for p in 0..pages.len() {
-        let mut here = HashMap::new();
-        for (n, note) in pages[p].notes.iter().enumerate() {
-            here.entry(note.label.clone()).or_insert((p, n));
-        }
-        let mut wanted = VecDeque::from(std::mem::take(&mut pages[p].marks));
-        let mut seen = HashSet::new();
-        while let Some(label) = wanted.pop_front() {
-            if seen.contains(&label) {
-                continue;
+    let mut wanted: Vec<VecDeque<String>> = (pages.iter_mut())
+        .map(|page| std::mem::take(&mut page.marks).into())
+        .collect();
+    let mut seen = vec![HashSet::new(); pages.len()];
+    loop {
+        for p in 0..pages.len() {
+            let mut here = HashMap::new();
+            for (n, note) in pages[p].notes.iter().enumerate() {
+                here.entry(note.label.clone()).or_insert((p, n));
             }
-            let place = here.get(&label).copied().or_else(|| {
-                let all = places.get(&label)?;
-                let next = all.partition_point(|&(at, _)| at < p);
-                all.get(next).or_else(|| all.last()).copied()
-            });
-            if let Some((from, n)) = place {
-                let note = &mut pages[from].notes[n];
-                if from == p {
-                    note.used_here = true;
-                } else {
-                    note.used_elsewhere = true;
-                    let words = &texts[from][note.at.clone()];
-                    within_limit(&mut written, words.len() + 2)?;
-                    coming[p].push(words.to_string());
+            while let Some(label) = wanted[p].pop_front() {
+                if seen[p].contains(&label) {
+                    continue;
                 }
+                let place = here.get(&label).copied().or_else(|| {
+                    let all = places.get(&label)?;
+                    let (above, below) = all.split_at(all.partition_point(|&(at, _)| at < p));
+                    let own = |place: &&(usize, usize)| chapter[place.0] == chapter[p];
+                    (below.first().filter(own))
+                        .or_else(|| above.last().filter(own))
+                        .or_else(|| below.first())
+                        .or_else(|| above.last())
+                        .copied()
+                });
+                if let Some((from, n)) = place {
+                    let note = &mut pages[from].notes[n];
+                    if from == p {
+                        note.used_here = true;
+                    } else {
+                        note.used_elsewhere = true;
+                        let words = &texts[from][note.at.clone()];
+                        within_limit(&mut written, words.len() + 2)?;
+                        coming[p].push(words.to_string());
+                    }
+                    wanted[p].extend(note.marks.iter().cloned());
+                }
+                seen[p].insert(label);
+            }
+        }
+        // Those that nobody asked for stay, with what they mention.
+        for (page, wanted) in pages.iter_mut().zip(&mut wanted) {
+            let stay = |n: &&mut Note| !n.used_here && !n.used_elsewhere;
+            for note in page.notes.iter_mut().filter(stay) {
+                note.used_here = true;
                 wanted.extend(note.marks.iter().cloned());
             }
-            seen.insert(label);
+        }
+        if wanted.iter().all(VecDeque::is_empty) {
+            break;
         }
     }
     for ((text, page), coming) in texts.iter_mut().zip(&pages).zip(coming) {

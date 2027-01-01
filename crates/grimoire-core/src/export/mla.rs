@@ -207,7 +207,8 @@ fn prepare<'a>(p: &'a Project, b: &Book) -> Result<Paper<'a>> {
         .and_then(|parsed| match parsed {
             Some(paragraphs) => Ok(paragraphs),
             None => {
-                let numbered = footnote_source::markdown_lists(&masked);
+                let words = footnote_source::literal_unclosed_fences(&masked);
+                let numbered = footnote_source::markdown_lists(&words);
                 let events: Vec<_> = Parser::new_ext(&numbered, Options::ENABLE_TABLES).collect();
                 parse(&events, &HashMap::new(), &mark, &saved, &mut ordered, false)
             }
@@ -370,6 +371,8 @@ fn parse<'a>(
                 if !code
                     && items.is_empty()
                     && sign.is_none()
+                    // In italics, bold or a link it's a word.
+                    && italic == 0 && bold == 0 && links.is_empty()
                     && matches!(style, "Normal" | "Quote" | "FootnoteText")
                     && let Some((found, words)) = Sign::take(&text)
                 {
@@ -464,7 +467,10 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
             let path = docx.with_extension("pdf");
             kept.extend(crate::made::step_aside(&p.root, &path)?);
             match crate::pdf::typst(&paper.typst(), &b.pictures, &path) {
-                Ok(()) => files.push(path),
+                Ok(aside) => {
+                    kept.extend(aside);
+                    files.push(path);
+                }
                 Err(e) => {
                     pdf_error = Some(if path.is_file() {
                         format!("{e:#}. The existing PDF is from an earlier export.")
