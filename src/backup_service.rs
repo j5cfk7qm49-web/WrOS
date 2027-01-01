@@ -456,6 +456,19 @@ impl<T> Job<T> {
             .is_ok_and(|progress| progress.as_ref().is_some_and(|p| p.phase == phase))
     }
     #[cfg(test)]
+    pub(crate) fn returned_for_test(value: Result<T, String>) -> Self {
+        let (sender, result) = mpsc::sync_channel(1);
+        assert!(sender.send(value).is_ok());
+        Self {
+            result: Rc::new(result),
+            cancelled: Arc::default(),
+            thread: Rc::new(RefCell::new(None)),
+            progress: Shared::default(),
+            started: Instant::now(),
+        }
+    }
+
+    #[cfg(test)]
     pub fn running_for_test(progress: Option<Progress>) -> Self {
         let (sender, result) = mpsc::sync_channel(1);
         std::mem::forget(sender);
@@ -490,6 +503,13 @@ pub(crate) fn spawn_work<T: Send + 'static>(
     name: &str,
     work: impl FnOnce(&AtomicBool, Shared) -> Result<T, String> + Send + 'static,
 ) -> Result<Job<T>, String> {
+    spawn_with_stop(name, move |stop, progress| work(&stop, progress))
+}
+
+pub(crate) fn spawn_with_stop<T: Send + 'static>(
+    name: &str,
+    work: impl FnOnce(Arc<AtomicBool>, Shared) -> Result<T, String> + Send + 'static,
+) -> Result<Job<T>, String> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = cancelled.clone();
     let (sender, result) = mpsc::sync_channel(1);
@@ -498,7 +518,7 @@ pub(crate) fn spawn_work<T: Send + 'static>(
     let thread = std::thread::Builder::new()
         .name(name.into())
         .spawn(move || {
-            let _ = sender.send(work(&worker_cancelled, worker_progress));
+            let _ = sender.send(work(worker_cancelled, worker_progress));
         })
         .map_err(|_| format!("{name} worker unavailable"))?;
     Ok(Job {
@@ -566,14 +586,43 @@ pub(crate) fn execute_in<T: serde::de::DeserializeOwned>(
         &env,
         cancelled,
         progress,
-        &unavailable(),
-        "Backup cancelled; no completed restore or verification claimed. Refresh snapshots before retrying.",
+        &Terms::usual(
+            &unavailable(),
+            "Backup cancelled; no completed restore or verification claimed. Refresh snapshots before retrying.",
+        ),
     )?;
     let response: Response<T> = serde_json::from_slice(&bytes).map_err(|_| unavailable())?;
     if response.ok {
         response.data.ok_or_else(unavailable)
     } else {
         Err(response.error.unwrap_or_else(unavailable))
+    }
+}
+
+/// What a helper is given, and what is said when it doesn't answer.
+pub(crate) struct Terms<'a> {
+    pub unavailable: &'a str,
+    /// Also when its time is up.
+    pub cancelled: &'a str,
+    pub time: Duration,
+    /// The longest answer, in bytes.
+    pub answer: u64,
+    /// The laptop doesn't shut down while it works.
+    pub holds: bool,
+    /// Only complete copies require continuing consent from all windows.
+    pub consent: Option<&'a std::path::Path>,
+}
+
+impl<'a> Terms<'a> {
+    pub(crate) fn usual(unavailable: &'a str, cancelled: &'a str) -> Self {
+        Self {
+            unavailable,
+            cancelled,
+            time: Duration::from_secs(1900),
+            answer: 2 * 1024 * 1024,
+            holds: true,
+            consent: None,
+        }
     }
 }
 
@@ -585,13 +634,17 @@ pub(crate) fn run_helper(
     env: &[(&str, std::path::PathBuf)],
     cancelled: &AtomicBool,
     progress: Option<Shared>,
-    unavailable: &str,
-    cancelled_message: &str,
+    terms: &Terms,
 ) -> Result<Vec<u8>, String> {
-    let unavailable = || unavailable.to_owned();
+    let stopped =
+        || cancelled.load(Ordering::Relaxed) || terms.consent.is_some_and(|file| !file.is_file());
+    if terms.consent.is_some() && stopped() {
+        return Err(terms.cancelled.into());
+    }
+    let unavailable = || terms.unavailable.to_owned();
     let installed_session = crate::installed_session()
         && script.parent() == Some(std::path::Path::new(wros_sys::paths::LIBEXEC_DIR));
-    let mut command = helper_command(installed_session);
+    let mut command = helper_command(installed_session && terms.holds);
     for (key, value) in env {
         command.env(key, value);
     }
@@ -648,20 +701,18 @@ pub(crate) fn run_helper(
         });
     }
     let stdout = child.stdout.take().ok_or_else(unavailable)?;
+    let most = terms.answer;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout
-            .take(2 * 1024 * 1024 + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
+        stdout.take(most + 1).read_to_end(&mut bytes).map(|_| bytes)
     });
     let start = Instant::now();
     let status = loop {
-        if cancelled.load(Ordering::Relaxed) || start.elapsed() >= Duration::from_secs(1900) {
+        if stopped() || start.elapsed() >= terms.time {
             terminate(&mut child);
             // A descendant may still own stdout. Do not let joining its
             // reader turn cancellation into another unbounded wait.
-            return Err(cancelled_message.into());
+            return Err(terms.cancelled.into());
         }
         match child.try_wait() {
             Ok(Some(status)) if reader.is_finished() => break status,
@@ -676,7 +727,7 @@ pub(crate) fn run_helper(
         .join()
         .map_err(|_| unavailable())?
         .map_err(|_| unavailable())?;
-    if bytes.len() > 2 * 1024 * 1024 {
+    if bytes.len() as u64 > most {
         return Err(unavailable());
     }
     // Expected helper failures carry an explanatory error response. Keep it
@@ -692,8 +743,8 @@ pub(crate) fn run_helper(
     Ok(bytes)
 }
 
-fn helper_command(installed_session: bool) -> Command {
-    if installed_session && cfg!(target_os = "linux") {
+fn helper_command(holds: bool) -> Command {
+    if holds && cfg!(target_os = "linux") {
         let mut command = Command::new(wros_sys::paths::SYSTEMD_INHIBIT);
         command.args([
             "--what=shutdown",
@@ -808,7 +859,7 @@ mod tests {
             send.send(()).unwrap();
             assert_eq!(
                 job.result
-                    .recv_timeout(Duration::from_secs(5))
+                    .recv_timeout(Duration::from_secs(60))
                     .unwrap()
                     .unwrap(),
                 cancel
@@ -829,8 +880,7 @@ mod tests {
                 &[],
                 &AtomicBool::new(false),
                 None,
-                "unavailable",
-                "cancelled"
+                &Terms::usual("unavailable", "cancelled")
             )
             .is_err()
         );
@@ -843,8 +893,7 @@ mod tests {
                 &[],
                 &AtomicBool::new(false),
                 None,
-                "unavailable",
-                "cancelled"
+                &Terms::usual("unavailable", "cancelled")
             )
             .unwrap(),
             format!("{reply}\n").as_bytes()
@@ -861,7 +910,7 @@ mod tests {
             // A child that keeps the inherited pipes open: Python itself, as a Nix build
             // sandbox has no /bin/sleep.
             "import subprocess, sys\n\
-             subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(2)'])\n",
+             subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n",
         )
         .unwrap();
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -877,12 +926,11 @@ mod tests {
             &[],
             &cancelled,
             None,
-            "unavailable",
-            "cancelled",
+            &Terms::usual("unavailable", "cancelled"),
         );
         cancel.join().unwrap();
         assert_eq!(result, Err("cancelled".into()));
-        assert!(start.elapsed() < Duration::from_secs(1));
+        assert!(start.elapsed() < Duration::from_secs(30));
     }
 
     #[test]

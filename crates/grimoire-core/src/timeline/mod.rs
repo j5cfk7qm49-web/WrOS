@@ -19,13 +19,26 @@ pub const EXCLUDED: &[&str] = &[
     ".grimoire/recovery/**",
     ".grimoire/retained-history/**",
     ".grimoire/sync.json",
+    // The book file holds the scenes' words again, and changes at every save.
+    ".grimoire/book/**",
     "exports/**",
     "**/.wros-*/**",
-    "**/* (from *",
+    // Conflict copies have a date. `Letter (from Dad).md` is the writer's.
+    "**/* (from *, [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*)*",
     // An in-book `.git` that `enable` moved out is parked in the trash: a whole repository,
     // never book content.
     ".grimoire/trash/.git-moved-out-*/**",
 ];
+
+/// Beside a book file, `typst/` holds the scenes' words again. In a project without one, a folder
+/// of that name is the writer's own.
+const PLAIN_COPIES: &str = "typst/**";
+
+fn excluded(root: &Path) -> Vec<&'static str> {
+    let copies = root.join(".grimoire/book").is_dir();
+    let copies = copies.then_some(PLAIN_COPIES);
+    EXCLUDED.iter().copied().chain(copies).collect()
+}
 
 pub enum Entry {
     Save,
@@ -92,8 +105,66 @@ fn configure_repository(root: &Path, repo: &Path) -> Result<()> {
     git(root, ["config", "--local", "core.fsyncMethod", "fsync"]).stdout()?;
     let info = repo.join("info");
     fs::create_dir_all(&info)?;
-    fs::write(info.join("exclude"), format!("{}\n", EXCLUDED.join("\n")))?;
+    let excluded = excluded(root).join("\n");
+    fs::write(info.join("exclude"), format!("{excluded}\n"))?;
     Ok(())
+}
+
+/// Delete the project's timeline on this laptop. [`enable`] begins a new one.
+/// A `.git` that is still inside the project may be the writer's own, so that
+/// is refused.
+pub fn forget(root: &Path) -> Result<()> {
+    let root = &std::path::absolute(root)?;
+    if sessions::store(root) == Store::InBook {
+        bail!("the project has a Git history of its own, in its .git folder");
+    }
+    forget_outside(root)
+}
+
+/// Clear only the local WrOS timeline. A writer's own Git folder is untouched.
+/// A Forget that already began must clear its timeline even if that folder appeared since.
+pub fn forget_outside(root: &Path) -> Result<()> {
+    let root = &std::path::absolute(root)?;
+    let Some(repo) = sessions::outside_dir(root) else {
+        return Ok(());
+    };
+    // Also one too damaged to open, and those that a rebuild set aside: the old words are still in
+    // them. One that doesn't say whose it is stays, as it can be another copy's.
+    let mut all = bundles::set_aside(&repo)?;
+    all.push(repo);
+    for repo in all {
+        match repo.symlink_metadata() {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e).with_context(|| format!("checking {}", repo.display())),
+            Ok(meta) if !meta.is_dir() => bail!("{} isn't a timeline folder", repo.display()),
+            Ok(_) => {}
+        }
+        if sessions::try_claims(&repo, root)? {
+            clear_claimed_repository(&repo)
+                .with_context(|| format!("clearing {}", repo.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn clear_claimed_repository(repo: &Path) -> std::io::Result<()> {
+    // Keep the proof of ownership while a retry could still have words to clear.
+    let marker = "grimoire-book";
+    for entry in fs::read_dir(repo)? {
+        let entry = entry?;
+        if entry.file_name() == marker {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fs::File::open(repo)?.sync_all()?;
+    fs::remove_file(repo.join(marker))?;
+    fs::remove_dir(repo)
 }
 
 /// Whether the book has a usable, claimed repository outside its work tree.
@@ -106,23 +177,30 @@ pub fn is_enabled(root: &Path) -> bool {
 /// Record the current book and return the short hash if its tree changed.
 pub fn record(root: &Path, entry: &Entry) -> Result<Option<String>> {
     let root = &std::path::absolute(root)?;
+    // The empty place of a drive isn't a project with everything deleted.
+    if fs::read_dir(root).map_or(true, |mut entries| entries.next().is_none()) {
+        bail!(crate::project::AWAY);
+    }
     let Store::Outside(repo) = sessions::store(root) else {
         bail!("the timeline isn't enabled for {}", root.display());
     };
     stage(root, &repo)?;
-    let diff = git(
-        root,
-        [
-            "diff",
-            "--cached",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--word-diff=porcelain",
-            "-M",
-        ],
-    )
-    .stdout()?;
+    let diff = [
+        "diff",
+        "--cached",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--word-diff=porcelain",
+        "-M",
+        "--",
+    ]
+    .into_iter()
+    .map(String::from)
+    // What `stage` dropped from an older timeline isn't the writer's doing. It goes with their
+    // next change, without counting.
+    .chain(included(root));
+    let diff = git(root, diff).stdout()?;
     if diff.is_empty() {
         return Ok(None);
     }
@@ -379,25 +457,38 @@ fn add_session_labels(root: &Path, head: &str, versions: &mut [SceneVersion]) ->
 /// has a 30-second deadline and the app records one book from one worker at a time.
 const STALE_LOCK: std::time::Duration = std::time::Duration::from_secs(120);
 
+/// Pathspecs for the whole book except the excluded set.
+fn included(root: &Path) -> impl Iterator<Item = String> {
+    std::iter::once(".".into()).chain(
+        excluded(root)
+            .into_iter()
+            .map(|pattern| format!(":(exclude,glob){pattern}")),
+    )
+}
+
 fn stage(root: &Path, repo: &Path) -> Result<()> {
     let index = repo.join("index");
     clear_stale_lock(&repo.join("index.lock"));
+    stage_index(root, &index)
+}
+
+pub(crate) fn stage_index(root: &Path, index: &Path) -> Result<()> {
     // Older sessions may already track some excluded paths. Drop only their index entries.
     let remove = ["rm", "--cached", "-r", "-f", "--ignore-unmatch", "-q", "--"]
         .into_iter()
         .map(String::from)
-        .chain(EXCLUDED.iter().map(|pattern| format!(":(glob){pattern}")));
-    git(root, remove).index(Some(&index)).stdout()?;
+        .chain(
+            excluded(root)
+                .into_iter()
+                .map(|pattern| format!(":(glob){pattern}")),
+        );
+    git(root, remove).index(Some(index)).stdout()?;
 
-    let add = ["add", "--all", "--force", "--", "."]
+    let add = ["add", "--all", "--force", "--"]
         .into_iter()
         .map(String::from)
-        .chain(
-            EXCLUDED
-                .iter()
-                .map(|pattern| format!(":(exclude,glob){pattern}")),
-        );
-    git(root, add).index(Some(&index)).stdout()?;
+        .chain(included(root));
+    git(root, add).index(Some(index)).stdout()?;
     Ok(())
 }
 
@@ -446,6 +537,153 @@ mod tests {
         Some(temp_dir(tag))
     }
 
+    #[test]
+    fn a_forgotten_timeline_begins_again_without_the_old_words() {
+        let Some(root) = book("timeline-forget") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        write(&root, SCENE, "It went out.\n");
+        record(&root, &Entry::Save).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        forget(&root).unwrap();
+        assert!(!repo.exists());
+        forget(&root).unwrap();
+        enable(&root).unwrap();
+        let all = git(&root, ["log", "-p", "--all"]).text().unwrap();
+        assert!(all.contains("It went out.") && !all.contains("zanzibar"));
+        // A history of the writer's own is theirs.
+        fs::create_dir_all(root.join(".git")).unwrap();
+        assert!(forget(&root).is_err());
+        cleanup(&[&root]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_failed_timeline_clear_keeps_the_owner_for_retry() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let Some(root) = book("timeline-forget-retry") else {
+            return;
+        };
+        write(&root, SCENE, "Words from before.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        // The old recursive removal could fail either before or after it
+        // removed the owner, depending on directory order. Put the failure
+        // after the owner to exercise the case that used to lose the claim.
+        for n in 0..64 {
+            fs::create_dir(repo.join(format!("blocked-{n}"))).unwrap();
+        }
+        let blocked = fs::read_dir(&repo)
+            .unwrap()
+            .map(|entry| entry.unwrap())
+            .skip_while(|entry| entry.file_name() != "grimoire-book")
+            .find(|entry| entry.file_name().to_string_lossy().starts_with("blocked-"))
+            .expect("a directory coming after the owner")
+            .path();
+        fs::write(blocked.join("words"), "Words from before.").unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o500)).unwrap();
+        // The normal writer cannot delete an entry in a read-only directory.
+        let result = forget(&root);
+        if blocked.exists() {
+            fs::set_permissions(&blocked, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let owner = repo.join("grimoire-book").is_file();
+        let retry = forget(&root);
+        let left = repo.exists();
+        cleanup(&[&root]);
+        assert!(result.is_err());
+        assert!(owner);
+        retry.unwrap();
+        assert!(!left);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn forgetting_a_linked_timeline_reports_that_its_words_remain() {
+        let Some(root) = book("timeline-forget-link") else {
+            return;
+        };
+        write(&root, SCENE, "Words from before.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        let moved = tempfile::tempdir_in(repo.parent().unwrap()).unwrap();
+        let target = moved.path().join("timeline");
+        fs::rename(&repo, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &repo).unwrap();
+        let result = forget(&root);
+        let owner = target.join("grimoire-book").is_file();
+        cleanup(&[&root]);
+        assert!(result.is_err());
+        assert!(owner);
+    }
+
+    #[test]
+    fn a_damaged_timeline_is_forgotten_too() {
+        let Some(root) = book("timeline-forget-damaged") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        fs::remove_file(repo.join("HEAD")).unwrap();
+        // A copy of the project has the same id, and this isn't its timeline.
+        let copy = temp_dir("timeline-forget-copy");
+        let id = fs::read_to_string(root.join(".grimoire/project-id")).unwrap();
+        write(&copy, ".grimoire/project-id", &id);
+        forget(&copy).unwrap();
+        assert!(repo.exists());
+        forget(&root).unwrap();
+        assert!(!repo.exists(), "the old words are still there");
+        cleanup(&[&root, &copy]);
+    }
+
+    #[test]
+    fn a_timeline_that_a_rebuild_set_aside_is_forgotten_too() {
+        let Some(root) = book("timeline-forget-aside") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        let aside = bundles::move_aside(&repo).unwrap();
+        enable(&root).unwrap();
+        // Not for a copy of the project, which has the same id.
+        let copy = temp_dir("timeline-forget-aside-copy");
+        let id = fs::read_to_string(root.join(".grimoire/project-id")).unwrap();
+        write(&copy, ".grimoire/project-id", &id);
+        forget(&copy).unwrap();
+        assert!(repo.exists() && aside.exists());
+        forget(&root).unwrap();
+        assert!(!repo.exists());
+        assert!(!aside.exists(), "the old words are still there");
+        cleanup(&[&root, &copy]);
+    }
+
+    #[test]
+    fn a_typst_folder_of_the_writers_own_is_recorded() {
+        let Some(root) = book("timeline-own-typst") else {
+            return;
+        };
+        let mine = "typst/mine.typ";
+        write(&root, SCENE, "First draft.\n");
+        write(&root, mine, "One line.\n");
+        enable(&root).unwrap();
+        let recorded = || committed_files(&root).iter().any(|f| f == mine);
+        assert!(recorded());
+        write(&root, mine, "One line, and one more.\n");
+        assert!(record(&root, &Entry::Save).unwrap().is_some());
+
+        // Beside a book file it's where WrOS puts its plain copies.
+        write(&root, ".grimoire/book/book.wros", "The book.\n");
+        write(&root, SCENE, "Second draft.\n");
+        record(&root, &Entry::Save).unwrap().unwrap();
+        assert!(!recorded());
+        clean_book(&root);
+    }
+
     fn committed_files(root: &Path) -> Vec<String> {
         git(root, ["ls-tree", "-r", "--name-only", "HEAD"])
             .text()
@@ -475,10 +713,18 @@ mod tests {
             ".grimoire/writingdeck/journal.json",
             "annotations.json",
             "chapters/01.md",
+            // The writer's own name for it.
+            "notes/Letter (from Dad).md",
             "notes/x.md",
             "novel.toml",
+            // Only the folder at the top is made by WrOS.
+            "research/typst/paper.typ",
         ];
         for path in recorded.into_iter().chain([
+            ".grimoire/book/book.wros",
+            ".grimoire/book/seen.json",
+            "typst/wros.typ",
+            "typst/chapters/01.typ",
             ".grimoire/history/a/1.md",
             ".grimoire/recovery/r",
             ".grimoire/retained-history/h",
@@ -488,6 +734,7 @@ mod tests {
             "chapters/.wros-stage-2/nested/x",
             "chapters/01 (from Drive, 2026-11-16).md",
             "01 (from Drive, 2026-11-16).md",
+            "chapters/01 (from a (borrowed) laptop, 2026-11-16 21-40) 2.md",
         ]) {
             write(&root, path, "test\n");
         }
@@ -586,6 +833,42 @@ mod tests {
             fs::read_to_string(root.join(conflict)).unwrap(),
             "Parked copy.\n"
         );
+        clean_book(&root);
+    }
+
+    #[test]
+    fn an_older_timeline_lets_go_of_the_book_file_without_a_word() {
+        let Some(root) = book("timeline-book-file") else {
+            return;
+        };
+        write(&root, SCENE, "First draft.\n");
+        enable(&root).unwrap();
+        // An earlier version recorded these. They hold the scenes' words again.
+        let words = "word ".repeat(400) + "\n";
+        let again = [".grimoire/book/book.wros", "typst/wros.typ"];
+        for path in again {
+            write(&root, path, &words);
+        }
+        git(&root, ["add", "--force", "--"].into_iter().chain(again))
+            .stdout()
+            .unwrap();
+        sessions::commit(&root, "change").unwrap();
+        let older = timeline_head(&root).unwrap();
+
+        // The writer changed nothing, so there is nothing to record.
+        assert_eq!(record(&root, &Entry::Save).unwrap(), None);
+        assert_eq!(timeline_head(&root).unwrap(), older);
+
+        write(&root, SCENE, "First draft, revised.\n");
+        record(&root, &Entry::Save).unwrap().unwrap();
+        assert_eq!(committed_files(&root), [".grimoire/project-id", SCENE]);
+        // The label counts the writer's words, not the ones that were let go.
+        let versions = scene_versions(&root, Path::new(SCENE), 10).unwrap();
+        let labels: Vec<_> = versions.iter().map(|v| v.label.as_str()).collect();
+        assert_eq!(labels, ["minor fix", "Timeline begins"]);
+        for path in again {
+            assert_eq!(fs::read_to_string(root.join(path)).unwrap(), words);
+        }
         clean_book(&root);
     }
 

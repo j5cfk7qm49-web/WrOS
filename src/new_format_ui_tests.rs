@@ -1,0 +1,206 @@
+//! Moving an old project to the new format, and the plain copies that were
+//! changed outside.
+use super::*;
+use crate::book_file::BookFile;
+use grimoire_book::store::is_there;
+use std::time::Instant;
+
+fn until(d: &mut Desk, what: &str, mut done: impl FnMut(&App) -> bool) {
+    let end = Instant::now() + Duration::from_secs(60);
+    while !done(&d.app) {
+        assert!(Instant::now() < end, "{what}: {}", d.app.msg);
+        d.app
+            .tick_book_file(Instant::now() + Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    d.draw();
+}
+
+fn kept_box(d: &mut Desk) {
+    d.menu(&["Project", "This project", "Where this project is kept…"]);
+}
+
+#[test]
+fn an_old_project_moves_once_and_the_new_one_opens() {
+    let mut d = Desk::open(book("format-move", true), 120, 40);
+    d.key(KeyCode::Tab);
+    d.typed("A line from today. ");
+    let old = d.app.project.root.clone();
+    fs::create_dir_all(old.join(".grimoire")).unwrap();
+    fs::write(old.join(".grimoire/sync.json"), "{}").unwrap();
+    assert!(d.app.sync_enabled());
+    kept_box(&mut d);
+    assert!(d.shows("Move it to the new format"));
+    d.key(KeyCode::Char('n'));
+    assert!(d.shows("MOVE TO THE NEW FORMAT"));
+    d.key(KeyCode::Enter);
+    until(&mut d, "the move", |app| app.moving.is_none());
+    let new = d.app.project.root.clone();
+    assert_ne!(new, old, "{}", d.app.msg);
+    assert!(is_there(&new) && !is_there(&old));
+    assert!(
+        d.app.msg.contains("turn on Google Drive sync"),
+        "{}",
+        d.app.msg
+    );
+    assert!(!d.app.sync_enabled());
+    assert!(
+        d.app
+            .project
+            .nodes
+            .iter()
+            .any(|n| n.body.contains("A line from today."))
+    );
+    // The new one has nothing left to move, and the old one can't go twice.
+    kept_box(&mut d);
+    assert!(!d.shows("Move it to the new format"));
+    d.key(KeyCode::Esc);
+    assert!(d.app.open_book(&old), "{}", d.app.msg);
+    assert!(!d.app.sync_enabled());
+    d.app.note_format();
+    let said = d.app.deck.shell.notices.latest().unwrap_or_default();
+    assert!(said.contains("This is the old project"), "{said}");
+    kept_box(&mut d);
+    assert!(!d.shows("Move it to the new format"));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn r6_a_waiting_save_names_the_old_project_after_a_move() {
+    if !shelf_home_exact(
+        "ui_tests::new_format_ui_tests::r6_a_waiting_save_names_the_old_project_after_a_move",
+    ) {
+        return;
+    }
+    own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Desk::open(scaffold_book(dir.path().join("Lantern"), true), 120, 40);
+    let root = d.app.project.root.clone();
+    let scene = first_scene(&root);
+    let i = d
+        .app
+        .project
+        .nodes
+        .iter()
+        .position(|n| n.path == scene)
+        .unwrap();
+    let words = "These words belong to the earlier window.";
+    d.key(KeyCode::Tab);
+    d.typed(words);
+    d.app.flush();
+    assert!(d.app.project.nodes[i].dirty);
+    let new = grimoire_book::convert::convert(
+        &root,
+        &std::sync::atomic::AtomicBool::new(false),
+        &mut |step| {
+            if step == grimoire_book::convert::Step::Checking {
+                assert_eq!(d.app.project.save_dirty().waiting, [i]);
+            }
+        },
+    )
+    .unwrap();
+    assert!(d.app.commit_saves());
+    assert!(fs::read_to_string(&scene).unwrap().contains(words));
+    let new_scene = new.join(scene.strip_prefix(&root).unwrap());
+    assert!(!fs::read_to_string(new_scene).unwrap().contains(words));
+    let said = d.app.deck.shell.notices.latest().unwrap_or_default();
+    assert!(
+        said.contains("saved in the old project") && said.contains(&books::pretty(&new)),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn what_isnt_settled_is_named_and_nothing_moves() {
+    let mut d = Desk::open(book("format-unsettled", true), 120, 40);
+    let root = d.app.project.root.clone();
+    fs::create_dir_all(root.join("notes")).unwrap();
+    fs::write(root.join("notes/Old.md"), b"caf\xe9").unwrap();
+    d.app.open_new_format();
+    d.draw();
+    assert!(d.shows("Old.md"));
+    d.key(KeyCode::Enter);
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert!(d.app.moving.is_none());
+    assert_eq!(d.app.project.root, root);
+}
+
+#[test]
+fn a_move_can_be_stopped() {
+    let mut d = Desk::open(book("format-stop", true), 120, 40);
+    let root = d.app.project.root.clone();
+    d.app.open_new_format();
+    d.key(KeyCode::Enter);
+    assert!(d.app.moving.is_some());
+    d.key(KeyCode::Esc);
+    until(&mut d, "the answer", |app| app.moving.is_none());
+    assert_eq!(d.app.overlay, Overlay::None);
+    assert!(d.app.project.root == root || d.app.msg.contains("moved to"));
+}
+
+#[test]
+fn a_copy_changed_outside_is_asked_about() {
+    let mut d = Desk::open(book("format-copy", true), 120, 40);
+    let root = d.app.project.root.clone();
+    crate::book_file::give(&root).unwrap();
+    let mut copies = vec![root.join("typst/manuscript")];
+    let copy = loop {
+        let at = copies.pop().expect("a chapter's copy");
+        if at.is_dir() {
+            copies.extend(fs::read_dir(at).unwrap().map(|e| e.unwrap().path()));
+        } else {
+            break at;
+        }
+    };
+    let mut text = fs::read_to_string(&copy).unwrap();
+    text.push_str("\n\nWritten in another program.\n");
+    fs::write(&copy, text).unwrap();
+    d.app.book_file = BookFile::start(&root);
+    until(&mut d, "the question", |app| app.changed_copies() == 1);
+    let scenes = |app: &App| -> String {
+        let all = app.project.nodes.iter();
+        all.filter_map(|n| fs::read_to_string(&n.path).ok())
+            .collect()
+    };
+    assert!(!scenes(&d.app).contains("another program"));
+    kept_box(&mut d);
+    d.key(KeyCode::Char('p'));
+    assert!(d.shows("CHANGED COPIES"));
+    d.key(KeyCode::Enter);
+    assert_eq!(d.app.overlay, Overlay::None);
+    until(&mut d, "the words", |app| {
+        scenes(app).contains("another program")
+    });
+}
+
+#[test]
+fn a_change_from_drive_waits_until_the_move_is_over() {
+    let mut d = Desk::open(book("format-merge", true), 120, 40);
+    let root = d.app.project.root.clone();
+    d.app.open_new_format();
+    // A sync that was still running brings a change while the box is open.
+    let page = |text: &str| format!("---\ntitle: Scene One\n---\n\n{text}\n");
+    let scene = first_scene(&root);
+    let copy = scene.with_file_name("01-Scene-One (from Drive, 2026-11-02 09-30).md");
+    let base = root.join(".sync-merge-base.md");
+    fs::write(&scene, page("First, mine.\n\nSecond.")).unwrap();
+    fs::write(&copy, page("First.\n\nSecond, theirs.")).unwrap();
+    fs::write(&base, page("First.\n\nSecond.")).unwrap();
+    d.app.reload_tree().unwrap();
+    let at = |p: &Path| p.strip_prefix(&root).unwrap().display().to_string();
+    d.app.deck.shell.backup.sync.pending = vec![crate::sync_service::Pending {
+        path: at(&scene),
+        parked: at(&copy),
+        merge_base: Some(base.to_string_lossy().into_owned()),
+    }];
+    d.key(KeyCode::Enter);
+    assert!(d.app.moving.is_some(), "{}", d.app.msg);
+    d.app.tick_sync();
+    assert!(copy.exists(), "it was merged while the project was copied");
+    // It's merged once nothing copies the project any more.
+    d.app.moving = None;
+    d.app.tick_sync();
+    assert!(!copy.exists(), "{}", d.app.msg);
+    let text = fs::read_to_string(&scene).unwrap();
+    assert_eq!(text, page("First, mine.\n\nSecond, theirs."));
+}

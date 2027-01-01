@@ -14,6 +14,7 @@
 //! On disk they are kept exactly as typed.
 
 use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,11 +26,83 @@ pub enum MarkKind {
 }
 
 /// Byte ranges of every note in `text`, fences included. A note may cross
-/// lines; one left open ends with its line.
+/// lines; one left open ends with its line. In a block of source the signs are
+/// the source's own, as they are on the page.
 pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
+    note_ranges_with(text, false)
+}
+
+/// The most that is read again to tell code from notes. A book doesn't come near.
+/// Past it, backticks are only words: what may be private stays private.
+const MOST_READ_AGAIN: usize = 8 << 20;
+
+/// How much of the code that was found is out of date because of a note.
+enum Old {
+    No,
+    /// What's left of the paragraph after the note, which ends here.
+    Paragraph(usize),
+    /// Everything after it.
+    All(usize),
+}
+
+fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
+    if !text.contains("%%") {
+        return Vec::new();
+    }
+    let mut code = VecDeque::new();
+    if !voice_v1 && text.contains('`') {
+        code.extend(code_spans(text));
+    }
     let mut out = Vec::new();
     let mut from = 0;
+    let mut closers = None;
+    let mut old = Old::No;
+    let mut left = Some(MOST_READ_AGAIN);
     while let Some(a) = text[from..].find("%%").map(|i| from + i) {
+        if !voice_v1 && let Some(end) = source_end(text, from, a, &mut closers) {
+            from = end;
+            continue;
+        }
+        // Code around it can only begin in between. If there's none, nothing
+        // has to be read again yet.
+        let between = left.is_some() && text[from..a].contains('`');
+        let again = match old {
+            _ if !between => None,
+            Old::No => None,
+            Old::Paragraph(at) => Some(paragraph_around(text, at)),
+            Old::All(at) => Some((paragraph_around(text, at).0, text.len())),
+        };
+        let again = again.filter(|&(_, end)| from < end);
+        if let Some((start, end)) = again {
+            left = left.and_then(|left| left.checked_sub(end - start));
+        }
+        if left.is_none() {
+            code.clear();
+        } else if let Some((start, end)) = again {
+            while code.front().is_some_and(|range| range.start < end) {
+                code.pop_front();
+            }
+            let again = code_spans(&without_notes(&text[start..end], start, &out));
+            for range in again.into_iter().rev() {
+                if start + range.start >= from {
+                    code.push_front(start + range.start..start + range.end);
+                }
+            }
+        }
+        if between {
+            old = Old::No;
+        }
+        while code
+            .front()
+            .is_some_and(|range| range.end <= a || range.start < from)
+        {
+            code.pop_front();
+        }
+        if between && let Some(span) = code.front().filter(|span| span.contains(&a)) {
+            from = span.end;
+            continue;
+        }
+        // Backticks within a private note do not change where the note ends.
         match text[a + 2..].find("%%").map(|i| a + 2 + i) {
             Some(b) => {
                 out.push((a, b + 2));
@@ -44,8 +117,122 @@ pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
         if from >= text.len() {
             break;
         }
+        // A backtick in a note makes no code with one after it. So what is
+        // left of the paragraph has to be read again without what the note
+        // says, and all of the rest if the note opens a block.
+        if !voice_v1 {
+            let note = &text[out[out.len() - 1].0..from];
+            let opens = |sign: &str| note.contains(sign);
+            if note.contains('\n') && (opens("```") || opens("~~~") || opens("<")) {
+                old = Old::All(from);
+            } else if note.contains('`') && !matches!(old, Old::All(_)) {
+                old = Old::Paragraph(from);
+            }
+        }
     }
     out
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How much was read to find code.
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How much was read to turn bytes into letters.
+    static LETTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Where the code in `text` stands, backticks included.
+fn code_spans(text: &str) -> Vec<Range<usize>> {
+    use pulldown_cmark::{Event, Options, Parser};
+    #[cfg(test)]
+    READ.set(READ.get() + text.len());
+    Parser::new_ext(text, Options::ENABLE_FOOTNOTES)
+        .into_offset_iter()
+        .filter_map(|(event, range)| matches!(event, Event::Code(_)).then_some(range))
+        .collect()
+}
+
+/// The lines around `at` up to the blank ones, from the first sign in them.
+fn paragraph_around(text: &str, at: usize) -> (usize, usize) {
+    let mut start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    while let Some(above) = text[..start].strip_suffix('\n') {
+        let line = above.rfind('\n').map_or(0, |i| i + 1);
+        if above[line..].trim().is_empty() {
+            break;
+        }
+        start = line;
+    }
+    start += text[start..at].len() - text[start..at].trim_start().len();
+    let mut end = at;
+    for (i, line) in text[at..].split_inclusive('\n').enumerate() {
+        if i > 0 && line.trim().is_empty() {
+            break;
+        }
+        end += line.len();
+    }
+    (start, end)
+}
+
+/// `part`, which starts at `start`, with an `x` for every byte in a note.
+fn without_notes(part: &str, start: usize, notes: &[(usize, usize)]) -> String {
+    let mut bytes = part.as_bytes().to_vec();
+    for &(a, b) in notes.iter().rev().take_while(|&&(_, b)| b > start) {
+        let from = a.max(start) - start;
+        for byte in &mut bytes[from..b - start] {
+            if *byte != b'\n' {
+                *byte = b'x';
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_default()
+}
+
+/// Where the lines with nothing but backticks begin, by how many they have.
+fn fences_alone(text: &str) -> HashMap<usize, Vec<usize>> {
+    #[cfg(test)]
+    READ.set(READ.get() + text.len());
+    let mut all: HashMap<usize, Vec<usize>> = HashMap::new();
+    let mut at = 0;
+    for line in text.split('\n') {
+        if line.len() >= 3 && line.bytes().all(|b| b == b'`') {
+            all.entry(line.len()).or_default().push(at);
+        }
+        at += line.len() + 1;
+    }
+    all
+}
+
+/// The end of the first block of source that begins between `from` and `to`, by
+/// the rule of [`crate::clean::fence_ends`].
+fn source_end(
+    text: &str,
+    from: usize,
+    to: usize,
+    closers: &mut Option<HashMap<usize, Vec<usize>>>,
+) -> Option<usize> {
+    if !text[from..to].contains("```") {
+        return None;
+    }
+    let mut at = from;
+    if from > 0 && !text[..from].ends_with('\n') {
+        at += text[from..].find('\n')? + 1;
+    }
+    while at < to {
+        let line = text[at..].split('\n').next().unwrap_or_default();
+        let next = at + line.len() + 1;
+        let ticks = line.bytes().take_while(|&b| b == b'`').count();
+        if ticks >= 3 && !line[ticks..].contains('`') {
+            let all = closers
+                .get_or_insert_with(|| fences_alone(text))
+                .get(&ticks);
+            let below = all.and_then(|all| all.get(all.partition_point(|&at| at < next)));
+            if let Some(end) = below {
+                return Some(end + ticks);
+            }
+        }
+        at = next;
+    }
+    None
 }
 
 /// Is this whitespace-separated token a TK, allowing the punctuation around
@@ -64,7 +251,10 @@ pub fn tk_ranges(text: &str) -> Vec<(usize, usize)> {
     if !text.contains("TK") {
         return Vec::new();
     }
-    let notes = note_ranges(text);
+    tk_ranges_outside(text, &note_ranges(text))
+}
+
+fn tk_ranges_outside(text: &str, notes: &[(usize, usize)]) -> Vec<(usize, usize)> {
     let in_note = |i: usize| notes.iter().any(|&(a, b)| i >= a && i < b);
     let mut out = Vec::new();
     let bytes = text.as_bytes();
@@ -92,14 +282,21 @@ pub fn tk_ranges(text: &str) -> Vec<(usize, usize)> {
 
 /// Every note and TK in `text`, in order, as byte ranges.
 pub fn ranges(text: &str) -> Vec<(usize, usize, MarkKind)> {
-    let mut out: Vec<(usize, usize, MarkKind)> = note_ranges(text)
+    ranges_with(text, false)
+}
+
+/// Keep the original projection for profiles saved as writingdeck-native-1.
+pub(crate) fn voice_v1_ranges(text: &str) -> Vec<(usize, usize, MarkKind)> {
+    ranges_with(text, true)
+}
+
+fn ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize, MarkKind)> {
+    let notes = note_ranges_with(text, voice_v1);
+    let tks = tk_ranges_outside(text, &notes);
+    let mut out: Vec<(usize, usize, MarkKind)> = notes
         .into_iter()
         .map(|(a, b)| (a, b, MarkKind::Note))
-        .chain(
-            tk_ranges(text)
-                .into_iter()
-                .map(|(a, b)| (a, b, MarkKind::Tk)),
-        )
+        .chain(tks.into_iter().map(|(a, b)| (a, b, MarkKind::Tk)))
         .collect();
     out.sort_by_key(|r| r.0);
     out
@@ -114,12 +311,17 @@ fn may_have_marks(text: &str) -> bool {
 /// Words, not counting notes or TKs.
 pub fn count_words(text: &str) -> usize {
     if !may_have_marks(text) {
-        return text.split_whitespace().count();
+        return text.split_whitespace().filter(|t| !is_sign(t)).count();
     }
     strip_notes(text)
         .split_whitespace()
-        .filter(|t| !is_tk_token(t))
+        .filter(|t| !is_sign(t) && !is_tk_token(t))
         .count()
+}
+
+/// The dot of a list, or what sets a paragraph in the middle or on the right.
+fn is_sign(token: &str) -> bool {
+    token.starts_with(['•', '{']) && matches!(token, "•" | "{.center}" | "{.right}")
 }
 
 /// `text` with the notes taken out. A line that held nothing but a note goes
@@ -130,7 +332,8 @@ pub fn strip_notes(text: &str) -> Cow<'_, str> {
 }
 
 /// Also report the source piece directly before each removed note and the
-/// piece's end in the output, after trimming and dropping private lines.
+/// piece's end in the output, after trimming and dropping private lines. A
+/// piece that lost the spaces at its end isn't reported.
 pub(crate) fn strip_notes_with_seams(
     text: &str,
     mut seam: impl FnMut(Range<usize>, Range<usize>, usize),
@@ -155,7 +358,7 @@ pub(crate) fn strip_notes_with_seams(
         while let Some(&(a, b)) = notes.peek().filter(|&&(a, _)| a < end) {
             touched = true;
             if a > pos {
-                let skipped = join(&mut out, &text[pos..a]);
+                let skipped = join(&mut out, &text[pos..a], &mut seams);
                 seams.push((pos + skipped..a, a..b, out.len()));
             }
             pos = b.min(end);
@@ -165,7 +368,7 @@ pub(crate) fn strip_notes_with_seams(
             notes.next();
         }
         let kept = if touched {
-            join(&mut out, &text[pos..end]);
+            join(&mut out, &text[pos..end], &mut seams);
             out.trim_end()
         } else {
             line
@@ -193,15 +396,33 @@ pub(crate) fn strip_notes_with_seams(
     Cow::Owned(public)
 }
 
-/// Append `piece` after a removed note, keeping a single space at the seam.
-fn join(out: &mut String, piece: &str) -> usize {
+/// The piece before a removed note, the note, and where the piece ends.
+type Seam = (Range<usize>, Range<usize>, usize);
+
+/// Append `piece` after a removed note, keeping a single space at the seam,
+/// and none where the piece goes on with the end of a sentence. Gives back
+/// how much of the piece was left off its front, and forgets the seams whose
+/// words were cut short.
+fn join(out: &mut String, piece: &str, seams: &mut Vec<Seam>) -> usize {
     let kept = if out.ends_with(' ') {
         piece.trim_start_matches(' ')
     } else {
         piece
     };
+    if kept.len() == piece.len() && goes_on(piece) && !out.trim_end_matches(' ').is_empty() {
+        out.truncate(out.trim_end_matches(' ').len());
+        while seams.pop_if(|(_, _, end)| *end > out.len()).is_some() {}
+    }
     out.push_str(kept);
     piece.len() - kept.len()
+}
+
+/// Does `piece` begin with a sign that ends the words before it? One right
+/// before a letter belongs to the next word: “’twas”, “.45”.
+fn goes_on(piece: &str) -> bool {
+    let sign = |c: char| !c.is_alphanumeric() && !c.is_whitespace();
+    piece.starts_with(|c| ",.;:!?…)]}’”»\"'".contains(c))
+        && !(piece.trim_start_matches(sign)).starts_with(char::is_alphanumeric)
 }
 
 /// Lines back into text; `None` is a line that held only a note, dropped with
@@ -300,24 +521,39 @@ pub fn line_spans(lines: &[String]) -> Vec<Vec<(usize, usize, MarkKind)>> {
         starts.push(at);
         at += l.len() + 1;
     }
+    let (mut first, mut counted) = (0, (0, (0, 0)));
     for (a, b, kind) in ranges(&text) {
-        for (i, l) in lines.iter().enumerate() {
+        while starts[first] + lines[first].len() < a {
+            first += 1;
+        }
+        for (i, l) in lines.iter().enumerate().skip(first) {
+            #[cfg(test)]
+            READ.set(READ.get() + 1);
             let (ls, le) = (starts[i], starts[i] + l.len());
-            if b <= ls || a > le || (a == le && b > le) {
+            if b <= ls {
+                break;
+            }
+            if a == le && b > le {
                 continue;
             }
             let (from, to) = (a.max(ls) - ls, b.min(le) - ls);
             if to > from || (kind == MarkKind::Note && a <= ls && b > le) {
-                out[i].push((char_at(l, from), char_at(l, to), kind));
+                // Counted on from the one before it on this line.
+                let (byte, char) = if counted.0 == i { counted.1 } else { (0, 0) };
+                let start = char + letters(&l[byte..from]);
+                let end = start + letters(&l[from..to]);
+                out[i].push((start, end, kind));
+                counted = (i, (to, end));
             }
         }
     }
     out
 }
 
-/// Byte offset → char index within one line.
-fn char_at(line: &str, byte: usize) -> usize {
-    line[..byte.min(line.len())].chars().count()
+fn letters(part: &str) -> usize {
+    #[cfg(test)]
+    LETTERS.set(LETTERS.get() + part.len());
+    part.chars().count()
 }
 
 /// One note or TK found in a scene.
@@ -401,6 +637,57 @@ mod tests {
     use super::*;
 
     #[test]
+    fn r8_a_backtick_in_a_note_never_shows_the_next_one() {
+        for (text, out) in [
+            (
+                "A %% ` %% B `code` C %% secret ` words %% D",
+                "A B `code` C D",
+            ),
+            ("A %% ` %% B %% secret ` words %% D", "A B D"),
+            (
+                "> A %% ` %% B\n> `code` C %% secret ` words %% D",
+                "> A B\n> `code` C D",
+            ),
+            // The signs in code are still the code's own.
+            ("A %% ` %% B `50 %% 7` C %% no %% D", "A B `50 %% 7` C D"),
+            (
+                "A `50 %% 7` B %% ` %% C `8 %% 9` D",
+                "A `50 %% 7` B C `8 %% 9` D",
+            ),
+            (
+                "A %% ` %% B\n\nC `8 %% 9` D %% no %% E",
+                "A B\n\nC `8 %% 9` D E",
+            ),
+            (
+                "%%\none `\n\ntwo\n%% B `8 %% 9` C %% no ` %% D",
+                " B `8 %% 9` C D",
+            ),
+        ] {
+            assert_eq!(strip(text), out, "{text:?}");
+        }
+    }
+
+    /// What opens a block of source inside a note opens none outside of it.
+    #[test]
+    fn a_block_of_source_in_a_note_never_shows_the_next_one() {
+        for fence in ["```", "~~~", "<!--"] {
+            let t = format!("`%%` %% `\n{fence}\n%%\n\n`50 %% 7` and %% secret %% done.");
+            let out = strip_notes(&t).into_owned();
+            assert!(!out.contains("secret"), "{out}");
+            assert!(out.contains("`50 %% 7` and"), "{out}");
+        }
+    }
+
+    /// A paragraph isn't read again for every note in it.
+    #[test]
+    fn many_notes_with_a_backtick_in_one_paragraph_are_found_quickly() {
+        READ.set(0);
+        let t = "%% ` %% prose ".repeat(500);
+        assert_eq!(note_ranges(&t).len(), 500);
+        assert!(READ.get() < t.len() * 10, "{} for {}", READ.get(), t.len());
+    }
+
+    #[test]
     fn notes_and_tks_are_not_words() {
         assert_eq!(count_words("one two three"), 3);
         assert_eq!(count_words("one %% not these four words %% two"), 2);
@@ -418,10 +705,60 @@ mod tests {
     }
 
     #[test]
+    fn the_signs_in_a_block_of_source_hide_nothing() {
+        let source = "```\n50 %% 7\n```";
+        let t = format!("One two.\n\n{source}\n\nThree %% private %% four.");
+        let out = format!("One two.\n\n{source}\n\nThree four.");
+        assert_eq!(strip(&t), out);
+        let t = format!("One two.\n\n{source}\n\nFour five six.");
+        assert_eq!(strip(&t), t);
+        // A note with such a block in it hides all of it.
+        let t = "One.\n\n%%\n```\nx\n```\n%%\n\nTwo.";
+        assert_eq!(strip(t), "One.\n\nTwo.");
+        // Without an end it's no block, as on the page.
+        assert_eq!(strip("```\nOne %% private %% two."), "```\nOne two.");
+    }
+
+    #[test]
     fn a_stray_opening_only_hides_its_own_line() {
         let t = "Kept words %% forgot to close\nNext line counts.";
         assert_eq!(count_words(t), 5);
         assert_eq!(strip(t), "Kept words\nNext line counts.");
+    }
+
+    #[test]
+    fn a_note_before_a_comma_leaves_no_gap() {
+        for (with, without) in [
+            (
+                "It was dark %% how? %%, and cold.",
+                "It was dark, and cold.",
+            ),
+            ("It was dark %% how? %%.", "It was dark."),
+            (
+                "“Is it dark %% how? %%?” she said.",
+                "“Is it dark?” she said.",
+            ),
+            (
+                "(It was dark %% how? %%) She left.",
+                "(It was dark) She left.",
+            ),
+            ("It was %% how? %%... dark.", "It was... dark."),
+            // These belong to the word that comes next.
+            (
+                "She had a %% check %%.45 with her.",
+                "She had a .45 with her.",
+            ),
+            ("Then %% check %%’twas dark.", "Then ’twas dark."),
+            ("He said %% check %%\"Go.\"", "He said \"Go.\""),
+            ("It was dark %% how? %%— or not.", "It was dark — or not."),
+            // And here the writer has a space before the sign.
+            (
+                "Il fait noir %% ? %% ; elle part.",
+                "Il fait noir ; elle part.",
+            ),
+        ] {
+            assert_eq!(strip_notes(with), without);
+        }
     }
 
     #[test]
@@ -502,5 +839,55 @@ mod tests {
         assert_eq!(m[0].snippet, "check the dates");
         assert_eq!((m[1].line, m[1].kind), (2, MarkKind::Tk));
         assert_eq!(m[1].snippet, "dates %% three TK four.");
+    }
+
+    #[test]
+    fn many_notes_in_many_lines_are_each_looked_for_once() {
+        let lines: Vec<String> = (0..2000)
+            .map(|i| format!("TK, %% {i} %%"))
+            .chain(["a %% over".into(), "two %% b".into()])
+            .collect();
+        READ.set(0);
+        let spans = line_spans(&lines);
+        assert!(spans[..2000].iter().all(|l| l.len() == 2), "{spans:?}");
+        assert_eq!(spans[2000], [(2, 9, MarkKind::Note)]);
+        assert_eq!(spans[2001], [(0, 6, MarkKind::Note)]);
+        // Also what was read to find the notes themselves.
+        assert!(READ.get() < 10 * lines.len(), "{}", READ.get());
+    }
+
+    /// Nobody writes this. A file from someone else can have it, and a scene
+    /// has to open. What is private stays private then.
+    #[test]
+    fn thousands_of_notes_with_code_signs_do_not_stop_the_page() {
+        let text = "%%`secret%%`a` ".repeat(1500);
+        READ.set(0);
+        let notes = note_ranges(&text);
+        assert!(READ.get() < 9 << 20, "{}", READ.get());
+        assert!(!strip(&text).contains("secret"));
+        assert_eq!(notes.len(), 1500);
+    }
+
+    /// Each of these could have its end further on.
+    #[test]
+    fn thousands_of_open_fences_do_not_stop_the_page() {
+        let mut text = String::new();
+        for ticks in 3..1500 {
+            text += &format!("{}a\n", "`".repeat(ticks));
+        }
+        text += "%% secret %%";
+        READ.set(0);
+        assert_eq!(note_ranges(&text).len(), 1);
+        assert!(READ.get() < 4 * text.len(), "{}", READ.get());
+    }
+
+    #[test]
+    fn a_long_line_with_many_notes_is_counted_once() {
+        let line = "é %%n%% ".repeat(1000);
+        LETTERS.set(0);
+        let spans = line_spans(std::slice::from_ref(&line));
+        assert_eq!(spans[0].len(), 1000);
+        assert_eq!(spans[0][999], (999 * 8 + 2, 999 * 8 + 7, MarkKind::Note));
+        assert!(LETTERS.get() <= line.len(), "{}", LETTERS.get());
     }
 }

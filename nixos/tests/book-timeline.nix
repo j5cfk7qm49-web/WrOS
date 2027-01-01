@@ -155,7 +155,7 @@ pkgs.testers.runNixOSTest {
     installed.succeed("chown -R writer:users " + shlex.join([drive, backup]))
 
     log_in(installed, "writer", "writer-secret-password", colemak=False, console=True)
-    wait_screen("Resume writing|GRIMOIRE")
+    wait_screen(FIRST_SCREEN)
     to_editor(installed)
 
     with subtest("save two scenes and close the book to publish its timeline"):
