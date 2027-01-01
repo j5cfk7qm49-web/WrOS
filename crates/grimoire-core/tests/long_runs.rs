@@ -130,6 +130,23 @@ fn a_line_that_ends_in_an_open_quote_can_be_made_bold() {
     }
 }
 
+/// Words are chosen with the dash or colon in front of them, which stands right
+/// behind another word or a footnote. The sign can't be bold there, so none of
+/// it is. The words can.
+#[test]
+fn words_chosen_with_the_dash_before_them_can_be_made_bold() {
+    for (text, from, to) in [
+        ("He stopped—no, he ran", 10, 13),
+        ("He ran.[^1]—no one saw\n\n[^1]: Ada", 8, 11),
+        ("Ada:no", 3, 6),
+    ] {
+        let mut e = page(text);
+        choose(&mut e, (0, from), (0, to));
+        e.toggle_wrap("**");
+        assert!(in_look(&e, 0, 1).ends_with("no"), "{:?}", e.text());
+    }
+}
+
 /// Words are rubbed out back to the quote that was opened before them. A word
 /// in bold, further up in the same italics, isn't bold any more.
 #[test]
