@@ -49,7 +49,8 @@ A book file is expected to be a few MB. If measuring shows more than 20 MB after
 
 Today each file of a project is synced with a readable folder on Drive, in both directions, so an edit made there comes back.
 
-**It stays, for one device per project**, and stops carrying `typst/`. That device writes the readable folder and takes in edits made on
+**It stays, for one device per project**, and stops carrying the top-level
+`typst/` that WrOS makes (`typst/wros.typ` marks it). A writer's own `typst/` folder in an older project still syncs. That device writes the readable folder and takes in edits made on
 Drive. Every other device leaves the folder alone and exchanges book files. Otherwise the same change would arrive twice, once as a file and
 once in the book. If the owner removes that device, the next one takes over the folder.
 
@@ -63,7 +64,7 @@ The complete copy includes the project file and dated scene copies.
 Only project sync uploads the separate Git timeline as bundles. Importing the
 readable project from Drive can rebuild the timeline from those bundles.
 
-The timeline stops recording `.grimoire/book/` and `typst/`. They hold the same words again, and every save would make it grow.
+The timeline stops recording `.grimoire/book/` and WrOS's own `typst/`. They hold the same words again, and every save would make it grow.
 
 ## On Drive
 
@@ -74,7 +75,7 @@ WrOS-Copy/
   projects/<project id>/
     <device id>/
       copy-<number>-<mark>.json    the list, written last: it makes an upload count
-      book-<checksum>.wros
+      book-<checksum>.wros         the whole book, made for this copy: what changes.wros holds is in it
     files/<checksum>               pictures, covers and anything else that isn't in the book file
   brain/<library id>/
     <device id>/
@@ -91,7 +92,8 @@ damaged list is noticed, and a new one never replaces the one before.
 - **Order of an upload:** new files under a temporary name, each checked on Drive and then renamed; the list last. Until then the copy
   before it counts. Each device keeps its newest list and the one before it. If the newest has files
   waiting, prefer the last complete list for the second place. Forget removes earlier lists even
-  if they were complete. Afterwards delete files no retained list needs.
+  if they were complete. Until the next copy is up, Drive then has the project only as the readable folder,
+  which has to sync for Drive to be cleared at all. Afterwards delete files no retained list needs.
 - **Two laptops within seconds of each other:** one may clear away a picture that the other has just named, because Drive is slow to show the
   new list. The copy then says that the picture is missing, and that laptop's next copy sends it again, even if nothing else is new.
 - **Files named by their checksum** are sent once, and never change.

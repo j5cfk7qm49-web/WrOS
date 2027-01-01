@@ -94,8 +94,8 @@ lists the scene's timeline versions and saved copies.
 The timeline leaves out `.grimoire/book/`, exports, recovery copies and other local state.
 When `.grimoire/book/` is present it also leaves out the top-level `typst/` folder.
 In older projects without that directory it records the writer's own `typst/` folder. Restoring
-a version writes only that scene, and rebuilding from bundles writes nothing into the
-project but its ID, so neither touches the book file. A timeline that recorded these files before drops
+a version writes only that scene, and the book file takes it in like any other save.
+Rebuilding from bundles writes nothing into the project but its ID. A timeline that recorded these files before drops
 them with the next change, and doesn't count them as words the writer deleted. Its
 older entries still have them.
 

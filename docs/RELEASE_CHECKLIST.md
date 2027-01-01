@@ -37,6 +37,12 @@ Do this for each newly activated format in Brain. Activation waits for a
 recorded pass. The normal test run skips the Go back test because it needs the
 shipped binary.
 
+RC37 is an exception the owner decided on 2026-12-23: RC36 need not read what RC37
+writes. For such a format, check instead that the shipped binary starts, says it
+can't read the new data and leaves every byte of it as it was, and that the candidate
+opens it again afterwards. `CHANGELOG.md` must say plainly what the earlier version
+can't read. The steps below are for formats the earlier version is meant to read.
+
 1. Get the exact shipped `grimoire` binary of the release people go back to
    from its artifacts. Record its SHA-256.
 2. On the candidate commit, run a rollback test for each operation that writes
