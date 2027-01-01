@@ -1414,6 +1414,33 @@ mod r2_tests {
     }
 
     #[test]
+    fn a_remark_after_a_value_over_several_lines_stays() {
+        for value in [
+            "title: \"The\n  Lamp\" # Keep this.\n",
+            "title: 'The\n  #3 Lamp' # Keep this.\n",
+            "title:\n  \"The Lamp\" # Keep this.\n",
+            "title:\n  \"The\n  Lamp\" # Keep this.\n",
+            "title: [The,\n  \"#3 ] # no\", Lamp] # Keep this.\n",
+            "title:\n  [The, Lamp] # Keep this.\n",
+        ] {
+            let now = set(Some(&format!("{value}status: draft\n")), "title", "Oil");
+            assert_eq!(
+                now, "title: \"Oil\" # Keep this.\nstatus: draft\n",
+                "{value}"
+            );
+        }
+        // These belong to the words, or to an item that goes.
+        for value in [
+            "title: The\n  Lamp # 3\n",
+            "title: \"The\n  Lamp\"\n",
+            "title:\n  - \"The\n    Lamp\" # Gone.\n",
+        ] {
+            let now = set(Some(&format!("{value}status: draft\n")), "title", "Oil");
+            assert_eq!(now, "title: Oil\nstatus: draft\n", "{value}");
+        }
+    }
+
+    #[test]
     fn r2_a_remark_on_an_empty_title_stays() {
         assert!(
             set(Some("title: # working title\n"), "title", "Tide").contains(" # working title")

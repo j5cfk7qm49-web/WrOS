@@ -2028,6 +2028,67 @@ mod tests {
         assert!(!to.exists());
     }
 
+    /// A power cut must find the words under one name or the other.
+    #[cfg(unix)]
+    #[test]
+    fn the_new_name_is_on_disk_before_the_old_one_goes() {
+        for (link, symlink) in [(false, false), (true, false), (true, true)] {
+            let d = scratch("new-name-first");
+            let (a, b) = (d.join("a"), d.join("b"));
+            fs::create_dir(&a).unwrap();
+            fs::create_dir(&b).unwrap();
+            let from = a.join("scene.md");
+            if symlink {
+                fs::write(a.join("text"), "words").unwrap();
+                std::os::unix::fs::symlink("text", &from).unwrap();
+            } else {
+                fs::write(&from, "words").unwrap();
+            }
+            let _back = drive::that_cant(drive::Cant {
+                claim: true,
+                link,
+                ..Default::default()
+            });
+            drive::FLUSHED.take();
+            publish_new(&from, &b.join("scene.md")).unwrap();
+            let flushed = drive::FLUSHED.take();
+            let new = flushed.iter().position(|dir| *dir == b);
+            let old = flushed.iter().rposition(|dir| *dir == a);
+            assert!(new.is_some() && new < old, "{link} {symlink}: {flushed:?}");
+        }
+    }
+
+    /// A scene of another account on a drive that can't claim a name or give a
+    /// file two of them. A copy couldn't be theirs, so it can't move. It has its
+    /// name all the same, also when the power goes in the middle.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scene_of_another_account_that_cant_move_keeps_its_name() {
+        let d = scratch("theirs-stays");
+        let from = d.join("scene.md");
+        fs::write(&from, "words").unwrap();
+        let _back = drive::that_cant(drive::Cant {
+            claim: true,
+            link: true,
+            own: true,
+            ..Default::default()
+        });
+        let to = d.join("other.md");
+        assert!(publish_new(&from, &to).is_err());
+        assert_eq!(fs::read(&from).unwrap(), b"words");
+        assert!(!to.exists());
+
+        let waiting = temp_path(&from);
+        let log = record_displacement_to(&from, &waiting, Some(&to)).unwrap();
+        displace_to(&from, &waiting).unwrap();
+        // The program that wrote this is gone.
+        let dead = d.join(format!("{DISP}{}-1", u32::MAX));
+        fs::rename(log.unwrap(), &dead).unwrap();
+        assert_eq!(restore_displacement(&dead, Some(&d)), Some(from.clone()));
+        assert_eq!(fs::read(&from).unwrap(), b"words");
+        assert!(!dead.exists() && !waiting.exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn r3_move_link() {

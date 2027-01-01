@@ -656,7 +656,8 @@ mod r2_tests {
         std::fs::write(&path, "title = 'First'\n").unwrap();
         crate::sync::BEFORE_PUBLISH
             .with(|cb| cb.set(Some(|p| std::fs::write(p, "title = 'Second'\n").unwrap())));
-        let _ = change(root, &[("", "author", Some(Value::String("Ink".into())))]);
+        let said = change(root, &[("", "author", Some(Value::String("Ink".into())))]);
+        assert!(said.is_err(), "the author wasn't saved");
         assert!(std::fs::read_to_string(path).unwrap().contains("Second"));
     }
 }

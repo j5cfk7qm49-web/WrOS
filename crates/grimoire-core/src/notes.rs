@@ -868,6 +868,35 @@ mod tests {
         assert_eq!(notes.len(), 1500);
     }
 
+    /// Also past the most that is read again: what stands in code is no sign of
+    /// a note, or the next one would end where it begins.
+    #[test]
+    fn a_private_note_after_thousands_of_others_stays_private() {
+        let text = "%%`secret%%`a` ".repeat(1500)
+            + "`50 %% 7` and \\`20 %%not%% and ``a`%%b`` %% PRIVATE `%% done.";
+        READ.set(0);
+        let said = strip(&text);
+        assert!(READ.get() < 9 << 20, "{}", READ.get());
+        assert!(!said.contains("PRIVATE") && !said.contains("secret"));
+        let end = &said[said.len() - 40..];
+        assert!(
+            end.ends_with("`50 %% 7` and \\`20 and ``a`%%b`` done."),
+            "{end}"
+        );
+    }
+
+    /// Part of a link or a tag in a private note makes nothing with the words
+    /// that come after the note.
+    #[test]
+    fn half_a_link_in_a_note_leaves_the_next_note_private() {
+        for half in ["[x](url \"", "<a b=\"", "[x](<", "\\"] {
+            let text = format!("A %% {half} %% B `50 %% 7` C %% PRIVATE %% D\") E");
+            let said = strip(&text);
+            assert!(!said.contains("PRIVATE"), "{half}: {said}");
+            assert!(said.contains("`50 %% 7`"), "{half}: {said}");
+        }
+    }
+
     /// Each of these could have its end further on.
     #[test]
     fn thousands_of_open_fences_do_not_stop_the_page() {

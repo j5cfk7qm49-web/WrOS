@@ -729,6 +729,11 @@ fn old_library_cut_off_while_writing_a_save_opens_without_it() {
     drop(brain);
     let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
     assert_eq!(brain.note(added).unwrap().as_deref(), Some(ADDED));
+    // And without the cache, from what was saved alone.
+    drop(brain);
+    fs::remove_dir_all(&cache).unwrap();
+    let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+    assert_eq!(brain.note(added).unwrap().as_deref(), Some(ADDED));
     check_everything(&mut brain, &x);
 }
 
@@ -757,6 +762,11 @@ fn old_library_whose_newest_save_was_cut_short_opens_from_the_rest() {
 
     let added = brain.create_note_with_text(under(x.page_b), ADDED).unwrap();
     drop(brain);
+    let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
+    assert_eq!(brain.note(added).unwrap().as_deref(), Some(ADDED));
+    // And without the cache, from what was saved alone.
+    drop(brain);
+    fs::remove_dir_all(&cache).unwrap();
     let mut brain = PagedBrain::open_library(&library, &cache).unwrap();
     assert_eq!(brain.note(added).unwrap().as_deref(), Some(ADDED));
     let schema = brain.item_schema(x.source).unwrap();

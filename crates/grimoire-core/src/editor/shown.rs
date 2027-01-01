@@ -1482,6 +1482,36 @@ mod tests {
             .collect()
     }
 
+    /// The lines of a paragraph print with one side, one indent and one size.
+    /// They stand like that on the page too, and the cursor in them.
+    #[test]
+    fn a_joined_line_stands_where_its_paragraph_does() {
+        for (text, want) in [
+            ("{.center} one\\\ntwo", ["    one", "    two"]),
+            ("{.right} one\\\ntwo", ["        one", "        two"]),
+            ("{.right} one\\\n*two*", ["        one", "        two"]),
+            ("• one\\\ntwo", ["  one", "  two"]),
+            ("one\\\ntwo", ["one", "two"]),
+        ] {
+            let mut e = page(text);
+            assert_eq!(screen(&e, 11), want, "{text}");
+            (e.cy, e.cx) = (1, 0);
+            let rows = e.layout(11);
+            let pad = want[1].len() - 3;
+            assert_eq!(e.cursor_vis(&rows), (1, pad), "{text}");
+        }
+        // What comes after the paragraph is its own.
+        let e = page("{.right} one\\\ntwo\nthree");
+        assert_eq!(screen(&e, 11)[2], "three");
+
+        let mut e = page("# one\\\ntwo");
+        e.big = true;
+        let rows = e.layout(40);
+        assert_eq!(rows.len(), 4, "two rows for each line of a large heading");
+        (e.cy, e.cx) = (1, 1);
+        assert_eq!(e.cursor_vis(&rows), (2, 2));
+    }
+
     #[test]
     fn r3_format_receipt() {
         for paragraph in [false, true] {

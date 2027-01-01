@@ -729,7 +729,8 @@ mod tests {
             let mut damaged = good.clone();
             damaged[checksum] ^= 1;
             fs::write(&path, damaged).unwrap();
-            assert!(read(&path).is_err(), "checksum at {checksum}");
+            let said = read(&path).unwrap_err().to_string();
+            assert!(!said.contains("end is missing"), "{checksum}: {said}");
         }
     }
 

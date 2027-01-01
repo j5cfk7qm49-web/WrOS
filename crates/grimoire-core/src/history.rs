@@ -1350,6 +1350,88 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    fn rights(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// One that can't be read for a moment isn't an empty one.
+    #[cfg(unix)]
+    #[test]
+    fn a_history_that_cant_be_read_goes_to_its_scene_later() {
+        for halfway in [false, true] {
+            let d = root("unreadable");
+            let at = |name: &str| d.join("characters").join(name);
+            fs::create_dir_all(at("Di")).unwrap();
+            fs::write(at("Ada.md"), "Ada").unwrap();
+            snapshot(&d, &at("Ada.md"), "Ada", None).unwrap();
+            let history = d.join(".grimoire/history");
+            let wall = history.join("characters/Di");
+            let mut closed = dir_for(&d, &at("Ada.md"));
+            if halfway {
+                fs::write(&wall, "").unwrap();
+            } else {
+                rights(&closed, 0);
+            }
+            project::apply_moves(&d, &[(at("Ada.md"), at("Di/Ada.md"))], false).unwrap();
+            if halfway {
+                fs::remove_file(&wall).unwrap();
+                closed = history.join(".moving-0-1");
+                rights(&closed, 0);
+                project::restore_stranded(&d);
+            }
+            rights(&closed, 0o755);
+            project::restore_stranded(&d);
+            assert_eq!(told(&d, &at("Di/Ada.md")), ["Ada"], "halfway: {halfway}");
+            assert!(!history.join(MOVING).exists());
+        }
+    }
+
+    /// The history of a scene that is gone can't be set aside. The one that
+    /// comes there writes over none of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_history_that_comes_to_another_writes_over_nothing() {
+        let d = root("same-second");
+        let at = |name: &str| d.join("characters").join(name);
+        fs::create_dir_all(at("Di")).unwrap();
+        fs::write(at("Ada.md"), "Ada").unwrap();
+        let now = Local::now();
+        for (name, text) in [("Ada.md", "Ada"), ("Di/Bo.md", "Bo")] {
+            snapshot_at(&d, &at(name), text, None, now).unwrap();
+        }
+        let closed = d.join(".grimoire/history/characters/Di");
+        rights(&closed, 0o555);
+        project::apply_moves(&d, &[(at("Ada.md"), at("Di/Bo.md"))], false).unwrap();
+        rights(&closed, 0o755);
+        let mut kept = told(&d, &at("Di/Bo.md"));
+        kept.sort();
+        assert_eq!(kept, ["Ada", "Bo"]);
+    }
+
+    /// The note about a move goes when the move is on the disk, not before.
+    #[cfg(unix)]
+    #[test]
+    fn a_history_is_on_disk_where_it_goes_before_its_note_goes() {
+        use crate::atomic::drive::FLUSHED;
+        let d = root("flushed");
+        let at = |name: &str| d.join("characters").join(name);
+        fs::create_dir_all(at("Di")).unwrap();
+        fs::write(at("Ada.md"), "Ada").unwrap();
+        snapshot(&d, &at("Ada.md"), "Ada", None).unwrap();
+        FLUSHED.take();
+        project::apply_moves(&d, &[(at("Ada.md"), at("Di/Ada.md"))], false).unwrap();
+        let flushed = FLUSHED.take();
+        let history = d.join(".grimoire/history");
+        let last = flushed.iter().rposition(|dir| *dir == history).unwrap();
+        for dir in ["characters", "characters/Di"] {
+            let on_disk = |root: &Path| flushed[..last].contains(&root.join(dir));
+            assert!(on_disk(&history), "{dir}: {flushed:?}");
+            assert!(on_disk(&d), "{dir}: {flushed:?}");
+        }
+    }
+
     /// Without a note nothing would bring it there later.
     #[test]
     fn a_history_without_room_or_note_stays_where_it_was() {
