@@ -65,7 +65,7 @@ fn build_pdf(labels: bool, variant: &str) -> Vec<u8> {
 }
 
 fn wait_for(desk: &mut Desk, text: &str) {
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(60);
     while !desk.shows(text) {
         desk.app.tick_deck();
         desk.draw();

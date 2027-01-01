@@ -47,6 +47,10 @@ pub enum Action {
     ExportBrainMarkdown,
     /// The submission manuscript's look (format, paper, headings…).
     ManuscriptLook,
+    /// The paperback's pages (size, font, what stands between scenes).
+    PaperbackLook,
+    /// What a shop asks about the ebook (cover, description, ISBN…).
+    EbookDetails,
     /// The byline and the title page's contact block.
     AuthorDetails,
     Sessions,
@@ -66,6 +70,7 @@ pub enum Action {
     Footnotes,
     FootnoteAtCaret,
     InsertFootnote,
+    InsertPicture,
     ProjectSources,
     ProjectSourcesTimeline,
     ProjectSourcesConflict,
@@ -131,6 +136,17 @@ pub enum Action {
     Beside(std::path::PathBuf),
     LineWidth,
     Typewriter,
+    /// The scene as Typst.
+    Source,
+    /// The chapter as it will print, to type on.
+    Page,
+    PageBeside,
+    /// Formatting shows while typing, or its signs do.
+    Formatting,
+    /// How headings look while typing.
+    Headings,
+    /// The outline beside the page, or the chapter alone.
+    TreeBeside,
     PomodoroChime,
     /// An older book keeps its writing history in `.git` inside it: move it
     /// to this machine's data folder, where no sync client can damage it.
@@ -139,6 +155,8 @@ pub enum Action {
     Help,
     HelpTopic(&'static str),
     About,
+    /// The page a new writer meets first.
+    Welcome,
     Donate,
     License,
     Open(std::path::PathBuf),
@@ -159,6 +177,8 @@ pub enum Action {
     /// Italics or bold on the selection, or off again.
     Italic,
     Bold,
+    /// What the paragraph at the cursor is.
+    Format(crate::app::page::Format),
     Paste,
     SelectAll,
     Cut,
@@ -182,6 +202,7 @@ pub enum Action {
     WhereKept,
     /// The whole book as one file.
     SaveCopy,
+    ForgetHistory,
     OpenBookAt(std::path::PathBuf),
 }
 
@@ -260,7 +281,10 @@ impl Title {
 pub enum Side {
     OpenView,
     ArrangeViews,
+    Desks,
     ThisProject,
+    Format,
+    WritingView,
     Revision,
     Notes,
     /// Labelled "Progress" (rc23): the progress tools, Story Spark and the challenges.
@@ -269,10 +293,13 @@ pub enum Side {
 
 impl Side {
     #[cfg(test)]
-    pub const ALL: [Side; 6] = [
+    pub const ALL: [Side; 9] = [
         Side::OpenView,
         Side::ArrangeViews,
+        Side::Desks,
         Side::ThisProject,
+        Side::Format,
+        Side::WritingView,
         Side::Revision,
         Side::Notes,
         Side::Practice,
@@ -282,7 +309,10 @@ impl Side {
         match self {
             Side::OpenView => "Open a view",
             Side::ArrangeViews => "Arrange views",
+            Side::Desks => "Desks",
             Side::ThisProject => "This project",
+            Side::Format => "Format",
+            Side::WritingView => "Writing view",
             Side::Revision => "Revision",
             Side::Notes => "Notes",
             Side::Practice => "Progress",
@@ -302,6 +332,9 @@ impl Action {
                 | Action::Icons
                 | Action::LineWidth
                 | Action::Typewriter
+                | Action::Formatting
+                | Action::Headings
+                | Action::TreeBeside
                 | Action::PomodoroChime
         )
     }
@@ -420,6 +453,29 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             "",
             Action::Typewriter,
         ),
+        Entry::new(
+            if app.formatting {
+                "Show the signs for formatting"
+            } else {
+                "Show formatting while typing"
+            },
+            "",
+            Action::Formatting,
+        ),
+        Entry::new(
+            "Change how headings look while typing",
+            "",
+            Action::Headings,
+        ),
+        Entry::new(
+            if app.outline_beside {
+                "Give the chapter the whole screen"
+            } else {
+                "Keep the outline beside the page"
+            },
+            "",
+            Action::TreeBeside,
+        ),
         Entry::new("Undo", &format!("{m}Z"), Action::Undo),
         Entry::new("Redo", &format!("{m}Y"), Action::Redo),
         Entry::new("Save now", &format!("{m}S"), Action::Save),
@@ -460,6 +516,7 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             "",
             Action::InsertFootnote,
         ),
+        Entry::new("Insert picture…", "", Action::InsertPicture),
         Entry::new("Next TK (or note)", "", Action::NextTk),
         Entry::new("Next scene still in draft", "", Action::NextDraft),
         Entry::new("Read aloud from here", "", Action::ReadAloud),
@@ -537,6 +594,11 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             Action::SaveCopy,
         ),
         Entry::new(
+            "Forget history (clear what this project said before)",
+            "",
+            Action::ForgetHistory,
+        ),
+        Entry::new(
             "Words spellcheck was taught (take one back)",
             "",
             Action::TaughtWords,
@@ -556,16 +618,34 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
             Action::ManuscriptLook,
         ),
         Entry::new(
+            "Paperback look (page size, font, text size)",
+            "",
+            Action::PaperbackLook,
+        ),
+        Entry::new(
+            "Ebook details (cover, description, ISBN)",
+            "",
+            Action::EbookDetails,
+        ),
+        Entry::new(
             "Author details (title page contact block)",
             "",
             Action::AuthorDetails,
         ),
+        Entry::new("Page: type on it as it will print", "Ctrl-P", Action::Page),
+        Entry::new("Page beside the text", "Ctrl-Alt-P", Action::PageBeside),
+        Entry::new("Source of this scene", "", Action::Source),
         Entry::new("Writing sessions", "", Action::Sessions),
         Entry::new("Save this session now", "", Action::SaveSession),
         Entry::new("Update project map", "", Action::ProjectMap),
         Entry::new("Compile manuscript (Markdown)", "", Action::Compile),
         Entry::new("Themes", "F9", Action::Themes),
     ];
+    v.extend(
+        crate::app::page::Format::ALL
+            .into_iter()
+            .map(|to| Entry::new(to.label(), to.key(), Action::Format(to))),
+    );
     if app.desk_view != DeskView::Write {
         v.insert(
             0,
@@ -661,6 +741,7 @@ pub fn entries(app: &crate::app::App) -> Vec<Entry> {
         Entry::new("Menu", "Esc", Action::Menu),
         Entry::new("Help", "F1", Action::Help),
         Entry::new("About WrOS", "", Action::About),
+        Entry::new("Welcome page", "", Action::Welcome),
         Entry::new("Lock", "", Action::Lock),
         Entry::new("Sleep", "", Action::Sleep),
         Entry::new("Restart the computer", "", Action::Restart),

@@ -15,10 +15,10 @@
   },
   {
     "id": 3,
-    "title": "Creating a novel",
+    "title": "Creating a project",
     "help_topic": "books",
     "event": "NovelCreated",
-    "instructions": "Create a new novel in a separate folder. This lesson observes successful creation in a separate directory rather than merely opening a dialog."
+    "instructions": "Create a new project in a separate folder. This lesson observes successful creation in a separate directory rather than merely opening a dialog."
   },
   {
     "id": 4,
@@ -116,7 +116,7 @@
     "title": "Daily writing goals",
     "help_topic": "sprints",
     "event": "GoalsChanged",
-    "instructions": "Open Goals and change the daily or novel target in the demo. The lesson observes a saved target change, not just the dialog."
+    "instructions": "Open Goals and change the daily or project target in the demo. The lesson observes a saved target change, not just the dialog."
   },
   {
     "id": 18,

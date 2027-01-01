@@ -67,6 +67,7 @@ impl BarRow {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BarHit {
     Tile(DeskView),
+    Desk(usize),
     Title(Title),
     Row(usize),
     SideRow(usize),
@@ -172,9 +173,9 @@ impl App {
             Title::Edit => {
                 let mut rows = vec![
                     BarRow::new("Undo", format!("{m}Z"), Action::Undo)
-                        .dim_unless(writing, WRITE_FIRST),
+                        .dim_unless(writing || self.has_tree_step(true), WRITE_FIRST),
                     BarRow::new("Redo", format!("{m}Y"), Action::Redo)
-                        .dim_unless(writing, WRITE_FIRST),
+                        .dim_unless(writing || self.has_tree_step(false), WRITE_FIRST),
                     BarRow::new("Cut", format!("{m}X"), Action::Cut)
                         .dim_unless(writing, WRITE_FIRST),
                     BarRow::new("Copy", format!("{m}C"), Action::Copy)
@@ -199,6 +200,11 @@ impl App {
                 if writing {
                     rows.push(BarRow::new("Italic", format!("{m}I"), Action::Italic));
                     rows.push(BarRow::new("Bold", format!("{m}B"), Action::Bold));
+                    rows.push(BarRow::new(
+                        Side::Format.label(),
+                        "›",
+                        Action::Side(Side::Format),
+                    ));
                 }
                 rows.push(BarRow::new(
                     "Insert footnote here",
@@ -209,7 +215,10 @@ impl App {
             }
             Title::View => {
                 let mut rows = vec![BarRow::new(
-                    if self.commonplace.side_visible && self.desk_view == DeskView::Write {
+                    if self.desk_view == DeskView::Write
+                        && (self.commonplace.side_visible
+                            || self.pair.shown(self.desk_view).contains(&DeskView::Outline))
+                    {
                         "Hide Outline beside Write"
                     } else {
                         "Outline beside Write"
@@ -224,7 +233,7 @@ impl App {
                         Action::Side(Side::OpenView),
                     ));
                 }
-                if !self.pair.arrange_choices().is_empty() {
+                if !self.pair.arrange_choices(self.desk_view).is_empty() {
                     rows.push(BarRow::new(
                         Side::ArrangeViews.label(),
                         "›",
@@ -235,6 +244,13 @@ impl App {
                         name,
                         keys,
                         Action::DeskPair(crate::app::pair::Command::Focus),
+                    ));
+                }
+                if self.pair.available {
+                    rows.push(BarRow::new(
+                        Side::Desks.label(),
+                        "›",
+                        Action::Side(Side::Desks),
                     ));
                 }
                 #[cfg(target_os = "linux")]
@@ -280,25 +296,20 @@ impl App {
                         key(Shortcut::Pins, ""),
                         Action::TogglePins,
                     ));
-                    if writing {
-                        rows.push(BarRow::new(
-                            "Open a scene beside…",
-                            "v",
-                            Action::BesidePicker,
-                        ));
-                    }
-                    rows.extend([
-                        BarRow::new(
-                            if self.views.secondary_visible {
-                                "Hide the second pane"
-                            } else {
-                                "Show the second pane"
-                            },
-                            key(Shortcut::Secondary, ""),
-                            Action::ToggleSecondary,
-                        ),
-                        BarRow::new("Choose second document…", "", Action::SecondaryPicker),
-                    ]);
+                    rows.push(BarRow::new(
+                        if self.views.secondary_visible {
+                            "Hide the second pane"
+                        } else {
+                            "Show the second pane"
+                        },
+                        key(Shortcut::Secondary, ""),
+                        Action::ToggleSecondary,
+                    ));
+                    rows.push(BarRow::new(
+                        Side::WritingView.label(),
+                        "›",
+                        Action::Side(Side::WritingView),
+                    ));
                 }
                 rows.extend([
                     BarRow::new("Themes…", "F9", Action::Themes),
@@ -486,7 +497,16 @@ impl App {
                 .collect(),
             Side::ArrangeViews => self
                 .pair
-                .arrange_choices()
+                .arrange_choices(self.desk_view)
+                .into_iter()
+                .map(|command| {
+                    let (name, keys) = command.text();
+                    BarRow::new(name, keys, Action::DeskPair(command))
+                })
+                .collect(),
+            Side::Desks => self
+                .pair
+                .desk_choices()
                 .into_iter()
                 .map(|command| {
                     let (name, keys) = command.text();
@@ -497,6 +517,26 @@ impl App {
                 BarRow::new("Where this project is kept…", "", Action::WhereKept),
                 BarRow::new("Save a copy (one file)", "", Action::SaveCopy),
                 BarRow::new("Goals…", "", Action::Goals),
+                BarRow::new("Forget history…", "", Action::ForgetHistory),
+            ],
+            Side::Format => crate::app::page::Format::ALL
+                .into_iter()
+                .map(|to| {
+                    BarRow::new(to.label(), to.key(), Action::Format(to))
+                        .dim_unless(writing, WRITE_FIRST)
+                })
+                .chain([BarRow::new("Insert picture…", "", Action::InsertPicture)
+                    .dim_unless(writing, WRITE_FIRST)])
+                .collect(),
+            Side::WritingView => vec![
+                BarRow::new("Page", "Ctrl-P", Action::Page).dim_unless(writing, WRITE_FIRST),
+                BarRow::new("Page beside", "Ctrl-Alt-P", Action::PageBeside)
+                    .dim_unless(writing, WRITE_FIRST),
+                BarRow::new("Source of this scene", "", Action::Source)
+                    .dim_unless(writing, WRITE_FIRST),
+                BarRow::new("Open a scene beside…", "v", Action::BesidePicker)
+                    .dim_unless(writing, WRITE_FIRST),
+                BarRow::new("Choose second document…", "", Action::SecondaryPicker),
             ],
             Side::Revision => {
                 let mut rows = vec![BarRow::new(
@@ -641,8 +681,9 @@ impl App {
     /// Open a menu with one of its side groups open beside it.
     pub fn open_side(&mut self, side: Side) {
         let title = match side {
-            Side::OpenView | Side::ArrangeViews => Title::View,
+            Side::OpenView | Side::ArrangeViews | Side::Desks | Side::WritingView => Title::View,
             Side::ThisProject => Title::Book,
+            Side::Format => Title::Edit,
             Side::Revision | Side::Notes | Side::Practice => Title::Tools,
         };
         let sel = self
@@ -659,6 +700,14 @@ impl App {
             sel,
             side: Some((side, 0)),
         };
+    }
+
+    /// The views with a tile: the four main ones, and any other that shows.
+    fn bar_views(&self) -> Vec<DeskView> {
+        let mut views = DeskView::MAIN.to_vec();
+        let shown = self.pair.shown(self.desk_view);
+        views.extend(shown.into_iter().filter(|v| !DeskView::MAIN.contains(v)));
+        views
     }
 
     fn select_bar_tile(&mut self, view: DeskView) {
@@ -691,6 +740,16 @@ impl App {
     pub fn close_bar(&mut self) {
         if matches!(self.overlay, Overlay::Bar { .. }) {
             self.overlay = Overlay::None;
+        }
+    }
+
+    /// Close the open menu or status panel, as a click away from it does.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_menu(&mut self) {
+        match self.overlay {
+            Overlay::Bar { .. } => self.close_bar(),
+            Overlay::Widget { .. } => self.overlay = Overlay::None,
+            _ => {}
         }
     }
 
@@ -828,7 +887,8 @@ impl App {
         if let Some(view) = tile {
             match key {
                 Key::Left | Key::Right => {
-                    let Some(at) = DeskView::ALL.iter().position(|&v| v == view) else {
+                    let views = self.bar_views();
+                    let Some(at) = views.iter().position(|&v| v == view) else {
                         return;
                     };
                     let next = if key == Key::Left {
@@ -836,7 +896,7 @@ impl App {
                     } else {
                         at + 1
                     };
-                    if let Some(&view) = DeskView::ALL.get(next) {
+                    if let Some(&view) = views.get(next) {
                         self.select_bar_tile(view);
                     } else {
                         self.open_bar(Some(Title::File), false);
@@ -973,6 +1033,13 @@ impl App {
         match (hit, &self.overlay) {
             (Some(BarHit::Tile(view)), Overlay::None | Overlay::Bar { .. }) => {
                 self.activate_bar_tile(view);
+                true
+            }
+            (Some(BarHit::Desk(desk)), Overlay::None | Overlay::Bar { .. }) => {
+                self.close_bar();
+                if desk != self.pair.desk() {
+                    self.pair_command(crate::app::pair::Command::Desk(desk));
+                }
                 true
             }
             (
