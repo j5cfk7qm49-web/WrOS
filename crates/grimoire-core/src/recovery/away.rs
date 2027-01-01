@@ -721,6 +721,9 @@ fn take_in(root: &Path, rel: &Path, file: &Path) -> Result<()> {
     let here = (!rel.starts_with(NO_SCENE) && fs::read(&saved).is_ok_and(|b| b == text.as_bytes()))
         .then_some(saved);
     if let Some(at) = here.or_else(|| set_aside_with(root, rel, &text)) {
+        // Whoever wrote them may not have waited for the disk.
+        crate::atomic::flush(&fs::File::open(&at)?)
+            .with_context(|| format!("making sure of {}", at.display()))?;
         make_sure(root, at.parent().context("the copy has no folder")?)?;
     } else {
         // Out of the way of the usual copy, and of whatever is saved meanwhile.

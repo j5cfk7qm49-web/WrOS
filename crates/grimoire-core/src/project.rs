@@ -3036,7 +3036,12 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
             other(&trash);
         }
         let settled = read_origins(&trash);
-        if settled.whole && settled.complete {
+        // What something else added meanwhile goes into the record as it is. If it changed the
+        // record itself, the lines that wait are enough.
+        let added = (settled.text)
+            .strip_prefix(&origins.text)
+            .and_then(|rest| rest.split_once(&changes));
+        if let Some((before, after)) = added.filter(|_| settled.whole && settled.complete) {
             // Keep the last entry in its original slot, including across undo.
             let mut kept = std::collections::HashSet::new();
             let mut lines: Vec<_> = origins
@@ -3053,7 +3058,7 @@ pub(crate) fn follow_trash_origins(root: &Path, renames: &[(PathBuf, PathBuf)]) 
                 })
                 .collect();
             lines.reverse();
-            let text = format!("{}\n", lines.join("\n"));
+            let text = format!("{}\n{before}{after}", lines.join("\n"));
             write_origins(&trash, &text, &settled.waiting, &|file| {
                 fs::remove_file(file)
             });

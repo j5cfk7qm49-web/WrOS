@@ -647,7 +647,9 @@ pub fn drift(
     };
     let mut out: Vec<Drift> = Vec::new();
     // Each word of the book is looked at once: where its slip is in `out`.
-    let mut seen: HashMap<Vec<char>, Option<usize>> = HashMap::new();
+    let mut seen: HashMap<String, Option<usize>> = HashMap::new();
+    // The same slip can be written in more than one way.
+    let mut slips: HashMap<Vec<char>, usize> = HashMap::new();
     for (i, n) in p.nodes.iter().enumerate() {
         if n.kind != Kind::Scene || !n.in_manuscript || p.in_trash(i) {
             continue;
@@ -656,19 +658,21 @@ pub fn drift(
         for (li, line) in n.body.split('\n').enumerate() {
             let mut shared = None;
             for (s, e, word) in capitalised_words(line) {
-                let signs = Reading::of(&word, true).signs;
-                let at = match seen.get(&signs) {
+                let at = match seen.get(&word) {
                     Some(at) => *at,
                     None => {
+                        let signs = Reading::of(&word, true).signs;
                         let at = slip(&word, &signs).map(|name| {
-                            out.push(Drift {
-                                variant: word,
-                                name: name.clone(),
-                                hits: Vec::new(),
-                            });
-                            out.len() - 1
+                            *slips.entry(signs).or_insert_with(|| {
+                                out.push(Drift {
+                                    variant: word.clone(),
+                                    name: name.clone(),
+                                    hits: Vec::new(),
+                                });
+                                out.len() - 1
+                            })
                         });
-                        seen.insert(signs, at);
+                        seen.insert(word, at);
                         at
                     }
                 };
