@@ -77,6 +77,15 @@ const REVIEWED: &[ReviewedSite] = &[
         count: 1,
         fn_hash: Some(0x03af_606d_b05c_ff4a),
     },
+    // `ui_tests::stop_anywhere::part`: an ignored test that `stop.py` runs in a
+    // process of its own, with a home folder made for it. Run any other way, it
+    // ends before this call.
+    ReviewedSite {
+        path: "src/ui_tests/stop_anywhere.rs",
+        line: "grimoire_core::paths::set_data_dir(home().join(\"data\"));",
+        count: 1,
+        fn_hash: Some(0x714d_aeb0_4395_41d7),
+    },
 ];
 
 const DEFINITION_PATH: &str = "crates/grimoire-core/src/paths.rs";
