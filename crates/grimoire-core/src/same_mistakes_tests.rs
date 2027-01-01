@@ -174,3 +174,23 @@ fn a_scene_named_for_a_letter_from_ada_in_june_is_the_writers_own() {
         assert_eq!(n.copy_of, None, "{}", n.path.display());
     }
 }
+
+/// A scene another program put at the new scene's name in the same moment.
+#[test]
+fn a_new_scene_never_takes_the_place_of_one_that_came_just_now() {
+    let d = book(&[("manuscript/01-One/01-Tide.md", "The tide went out.\n")]);
+    crate::sync::BEFORE_PUBLISH.with(|cb| {
+        cb.set(Some(|p| {
+            fs::write(p, "Written on the other laptop.\n").unwrap()
+        }))
+    });
+    let made = project::create(&d.path().join("manuscript/01-One"), "Wren", false);
+    crate::sync::BEFORE_PUBLISH.take();
+    assert!(
+        outline(d.path())
+            .iter()
+            .any(|(_, words)| words.contains("Written on the other laptop.")),
+        "create said {made:?}, and the outline has {:?}",
+        outline(d.path())
+    );
+}
