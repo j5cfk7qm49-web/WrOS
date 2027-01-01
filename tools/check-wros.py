@@ -119,7 +119,7 @@ def check_reader_guidance():
         check('F7' in settings and 'Plex' in settings, 'missing server player shortcut')
 
     if (compile_help := topic('18-compile')) is not None:
-        check('LibreOffice' in compile_help.split('## PDF')[-1], 'PDF fallback missing')
+        check('LibreOffice' in compile_help.partition('## PDF')[2], 'PDF fallback missing')
         check('changed PDF' in compile_help[:500], 'missing guidance on where WrOS keeps a changed PDF')
         check('copy the first export out of' in compile_help, 'missing way to keep both MLA exports')
 
@@ -145,7 +145,7 @@ def check_reader_guidance():
 
     if (history_scope := topic('21-writing-sessions')) is not None:
         check('whole `typst/` folder' in history_scope, 'timeline help omits writer files in the copies folder')
-        sessions = history_scope.split('`b` brings')[-1]
+        sessions = history_scope.partition('`b` brings')[2]
         check('created' in sessions[:190], 'missing session restore limit')
 
     if (menus := topic('27-the-menu')) is not None:
@@ -162,7 +162,7 @@ def check_reader_guidance():
                 check('Super+1 to Super+4 or **Open a view**' not in desk, 'unavailable desk menu')
 
     if (ownership := text('docs/INPUT_OWNERSHIP.md')) is not None:
-        keys = ownership.split('## Super')[-1]
+        keys = ownership.partition('## Super')[2]
         check('Super+Ctrl' in keys and 'Super+1' in keys, 'missing desk chords')
         check('Modifier(LeftSuper)' not in keys, 'Wayland cannot deliver a Super tap')
         check('empty desk' in keys and 'Shift' in keys, 'missing empty desk instructions')
@@ -177,7 +177,7 @@ def check_reader_guidance():
     if (installation := text('docs/INSTALLATION.md')) is not None:
         check('RC_RESCUE.md' in installation, 'rescue instructions unreachable')
     if (reference := text('docs/keyboard-reference.html')) is not None:
-        page = reference.split('<kbd>Ctrl-P</kbd>')[-1].split('</tr>')[0]
+        page = reference.partition('<kbd>Ctrl-P</kbd>')[2].split('</tr>')[0]
         check('desk' in page, 'printable page key missing graphical prerequisite')
     if (storage := text('docs/superpowers/specs/2026-12-24-rc37-book-storage-design.md')) is not None:
         check('whole project lives in one checked file' not in storage, 'snapshot described as complete')

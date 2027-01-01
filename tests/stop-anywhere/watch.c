@@ -228,7 +228,15 @@ int main(int argc, char **argv) {
         struct __ptrace_syscall_info info;
         ptrace(PTRACE_GET_SYSCALL_INFO, tid, sizeof info, &info);
         if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
-            if (t->flushes >= 0 && !t->fail && r.rax == 0) flushed(t->flushes);
+            if (t->flushes >= 0 && !t->fail && r.rax == 0) {
+                if (keep) flushed(t->flushes);
+                /* A completion is not another counted call. The file may
+                 * have moved since the flush started. */
+                char path[PATH_MAX];
+                behind(t->flushes, path);
+                fprintf(log, "%d\tflushed\t0\t\t%s\t\n", tid, path);
+                written(log);
+            }
             t->flushes = -1;
             if (t->gone && !t->fail && r.rax == 0) forget(t->gone);
             t->gone = 0;
@@ -277,6 +285,7 @@ int main(int argc, char **argv) {
             const char *did = "";
             if (c->nr == SYS_renameat2 && r.r8 && (plain || nfs || (exfat && r.r8 != 1))) t->fail = EINVAL;
             const char *name = c->nr == SYS_renameat2 && r.r8 & 2 ? "swap" : c->name;
+            if (c->nr == SYS_openat && (r.rdx & O_TRUNC)) name = "openat_trunc";
             if ((plain || exfat) && (c->nr == SYS_link || c->nr == SYS_linkat)) t->fail = EPERM;
             if (t->fail) did = "denied";
             int counts = !part || (!strncmp(c->name, only, strlen(only))
@@ -305,8 +314,9 @@ int main(int argc, char **argv) {
                 r.orig_rax = -1;
                 ptrace(PTRACE_SETREGS, tid, 0, &r);
             }
+            if (!end && !t->fail && (c->nr == SYS_fsync || c->nr == SYS_fdatasync))
+                t->flushes = (int)arg(&r, 0);
             if (keep && !end && !t->fail) {
-                if (c->nr == SYS_fsync || c->nr == SYS_fdatasync) t->flushes = (int)arg(&r, 0);
                 if (c->nr == SYS_unlink || c->nr == SYS_unlinkat) t->gone = only_name(paths[0]);
                 if (!strncmp(name, "rename", 6)) t->gone = only_name(paths[1]);
             }

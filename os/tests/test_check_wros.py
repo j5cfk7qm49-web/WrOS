@@ -107,3 +107,24 @@ class DocumentationGate(unittest.TestCase):
                 status, _, stderr = self.run_gate()
             self.assertEqual(status, 1)
             self.assertIn('tutorial must keep IDs 1–50', stderr)
+
+    def test_guidance_needs_its_own_row_or_section(self):
+        read = checker.read_input
+        for file, marker, message in (
+            ('docs/keyboard-reference.html', '<kbd>Ctrl-P</kbd>', 'printable page key'),
+            ('assets/help/18-compile.md', '## PDF', 'PDF fallback missing'),
+            ('assets/help/21-writing-sessions.md', '`b` brings', 'missing session restore limit'),
+            ('docs/INPUT_OWNERSHIP.md', '## Super', 'missing desk chords'),
+        ):
+            def changed(path):
+                data = read(path)
+                if path == ROOT / file:
+                    if file.endswith('.html'):
+                        return ''.join(line for line in data.splitlines(True) if marker not in line)
+                    return 'created ' + data.replace(marker, '')
+                return data
+
+            with self.subTest(file=file), patch.object(checker, 'read_input', changed):
+                checker.ERRORS.clear()
+                checker.check_reader_guidance()
+                self.assertIn(message, str(checker.ERRORS))
