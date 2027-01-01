@@ -326,7 +326,9 @@ def troubles(look):
         if what == "something else":
             continue
         if "error" in what:
-            out.append(f"{name} can't be opened: {what['error']}")
+            # A hidden folder is work that wasn't done. It was never shown to anyone.
+            if not Path(name).name.startswith("."):
+                out.append(f"{name} can't be opened: {what['error']}")
         for s in what.get("scenes") or []:
             if s["unreadable"]:
                 out.append(f"{name}: {s['title']} can't be read: {s['unreadable']}")
@@ -408,6 +410,10 @@ def judge(look, before, after, said, work, again=False):
         where = "only offered as recovered words" if w in offered else "LOST"
         out.append(f"{where}: {w}{' (WrOS had said it was saved)' if w in new else ''}")
     for w, there in now.items():
+        # Doing it again types some words again, and a note that is brought back
+        # twice is there twice.
+        again_too = again and (w in TYPED or work == "brain-recover")
+
         # In one project: a second copy of all of it is named below.
         def most(state):
             each = collections.Counter()
@@ -416,7 +422,7 @@ def judge(look, before, after, said, work, again=False):
                     each[p] += k
             return max(each.values(), default=0)
 
-        if most(now) > max(most(was), most(will), 1) + (again and w in TYPED):
+        if most(now) > max(most(was), most(will), 1) + again_too:
             out.append(f"doubled: {w} in {sorted(map(str, there))}")
         fine = set(was.get(w, ())) | set(will.get(w, ()))
         # Halfway between the two, a scene can have its new name in a chapter
