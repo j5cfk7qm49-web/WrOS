@@ -890,6 +890,20 @@ mod tests {
         assert_eq!(pending(&q).len(), 1);
     }
 
+    /// The power went before a record had its name, so there are no words yet.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_record_cut_short_never_stops_a_new_project() {
+        TEST_STORAGE.set(Some(tempfile::tempdir().unwrap()));
+        let old = on_this_computer().join("grimoire-old");
+        fs::create_dir_all(&old).unwrap();
+        let cut = crate::atomic::temp_path(&old.join(Record::FILE));
+        fs::write(cut, "project = ").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        crate::sessions::assign_id(root.path(), false).unwrap();
+        assert!(crate::sessions::id_of(root.path()).is_some());
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn r7c_first_id_survives_a_move_before_notification() {
@@ -1079,7 +1093,7 @@ mod tests {
         let q = Project::load(&root).unwrap();
         bring_home(&q).unwrap();
         assert!(pending(&q).is_empty());
-        fs::remove_dir_all(old).unwrap();
+        throw_away(&old);
         fs::remove_dir_all(gone).unwrap();
         fs::remove_dir_all(root).unwrap();
     }
@@ -1173,8 +1187,15 @@ mod tests {
             assert!(pending(&q).is_empty());
         }
         assert!(original.is_dir(), "still waiting for its own project");
-        fs::remove_dir_all(original).unwrap();
+        throw_away(&original);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Take away a folder that all tests share the parent of, in its turn.
+    fn throw_away(folder: &Path) {
+        #[cfg(target_os = "linux")]
+        let _turn = reservation().unwrap();
+        let _ = fs::remove_dir_all(folder);
     }
 
     /// Give the project at `root` the id a project has once WrOS has made or opened it.
@@ -1354,7 +1375,7 @@ mod tests {
             );
             let _ = fs::remove_dir_all(dir(&root));
         }
-        let _ = fs::remove_dir_all(folder(&root));
+        throw_away(&folder(&root));
         fs::remove_dir_all(&root).unwrap();
     }
 
