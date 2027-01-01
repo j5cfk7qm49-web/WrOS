@@ -84,9 +84,9 @@ If a file changes before WrOS can copy or delete it, sync can skip that file.
 Sync again to compare the versions.
 Drive gets your scenes, notes and the project's other files, but none whose name starts with a dot,
 or that are in a folder like that. Parked copies (*Scene (from WrOS, 2026-12-25).md*, say)
-stay on this laptop until you settle them. An encrypted backup has them too. The book file and the plain
-copies in `typst/` stay on this laptop, because WrOS makes them from those files. If
-those copies are on Drive already, sync leaves them as they are, and you can delete them
+stay on this laptop until you settle them. An encrypted backup has them too. Sync leaves out the book file and the plain
+copies in `typst/`, because WrOS makes them from those files. The complete copy below
+has the book file, with its past. If the plain copies are on Drive already, sync leaves them as they are, and you can delete them
 there. When you import a project from Drive, WrOS makes them again.
 Sync skips the top-level `typst` folder if Drive marks the project as having a book file, or
 if `typst/wros.typ` is here, on Drive or in the last sync record. Otherwise your own folder
@@ -122,8 +122,8 @@ as your files take here. The page says how much that is before you say yes.
   goes first, then Commonplace, then your other projects.
 - It finds the projects in your Documents folder, up to three folders deep, the last few you opened
   and every one it has copied before. It stops looking after 500 projects or 5,000 folders. If you
-  keep a project deeper, somewhere else or in a folder whose name starts with a dot, or have that
-  many, open it once and it's copied from then on.
+  keep a project deeper, somewhere else, inside another project or in a folder whose name starts
+  with a dot, or have that many, open it once and it's copied from then on.
 - When you quit or shut down, WrOS tries for up to three minutes to send your last changes.
   Anything left waits for the next run.
 - It waits while the battery is at 20% or less.

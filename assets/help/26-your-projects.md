@@ -68,7 +68,7 @@ If a move stops just before the new project appears, try the move again on this 
 
 *File › New project…* (or type *new project* in `Ctrl-K`).
 
-Type a name and press `Enter`. That's all it takes. If you don't have a name yet, leave it empty and it's *Untitled* until you know. `↓` goes to **Shape**, and `←` `→` change what it starts as:
+Type a name and press `Enter`, and you have a novel to start on. If you don't have a name yet, leave it empty and it's *Untitled* until you know. To start something else, go to **Shape** with `↓` before you press `Enter`. There `←` `→` change what it starts as:
 
 - **Novel**: three parts of nine chapters, three scenes in each, aiming for 80,000 words.
 - **Short story**: three chapters (a beginning, a middle and an end), three scenes in each, aiming for 5,000 words.

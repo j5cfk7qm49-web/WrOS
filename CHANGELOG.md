@@ -170,9 +170,10 @@
   folder. Behind them, WrOS now keeps one book file that knows each chapter and paragraph. It also
   keeps a plain Typst copy of every chapter, so your words can be read without WrOS. Change one of
   those copies in another program and WrOS asks before it takes the change in. Your dictionary,
-  pins and settings stay as they are when it does. The book file and the copies stay on the laptop.
-  Google Drive sync and the project's history leave them out, because they have your scenes and
-  notes already. When you import a project from Drive, WrOS makes them again.
+  pins and settings stay as they are when it does. Google Drive sync and the
+  project's history leave out the book file and the copies, because they have your scenes and
+  notes already. When you import a project from Drive, WrOS makes them again. The complete copy on
+  Google Drive, if you turn it on, has the book file too.
 
   New projects start this way. An older one moves when you say so, from *Project › This project ›
   Where this project is kept…*. WrOS makes a new project beside the old one, compares every word,
