@@ -1004,10 +1004,7 @@ fn the_wayland_window_draws_and_saves_unicode_without_a_terminal_reader() {
     let deadline = Instant::now() + WAIT;
     loop {
         let typed = typed(&home.dir.join("book"));
-        if typed
-            .as_ref()
-            .is_some_and(|t| t.starts_with(ALL))
-        {
+        if typed.as_ref().is_some_and(|t| t.starts_with(ALL)) {
             break;
         }
         assert!(
