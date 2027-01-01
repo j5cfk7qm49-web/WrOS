@@ -8,6 +8,7 @@
 - Signing in again right after you sign out no longer gets stuck while the sound shuts down.
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted.
 - Empty headings no longer add scene breaks to an export.
+- Cut the end of a long scene and you see the text above it, not an empty page.
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
 - Read aloud keeps a name like J. Smith in the same sentence.

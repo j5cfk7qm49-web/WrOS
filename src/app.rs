@@ -7493,6 +7493,8 @@ impl App {
         if cursor_moved {
             self.manual_scroll = false;
         }
+        // An edit forgets where the cursor was.
+        let changed = self.last_caret.is_none_or(|p| p.2 != key.2);
         self.last_caret = Some(key);
         if self.manual_scroll || !moved {
             // Clamp document bounds, NOT the stationary caret. Otherwise a
@@ -7501,7 +7503,15 @@ impl App {
         } else if focused_write && self.typewriter {
             self.editor.centre_on_cursor(rows, h);
         } else {
-            self.editor.keep_room_below(rows, h, 3.min(h / 4));
+            let (top, room) = (self.editor.scroll, 3.min(h / 4));
+            self.editor.keep_room_below(rows, h, room);
+            // The cursor went above what was in view, or what was below it is
+            // gone: the page would show its row and nothing else.
+            let now = self.editor.scroll;
+            let at_top = self.editor.cursor_vis(rows).0 == now;
+            if now < top || changed && at_top {
+                self.editor.fill_from_above(rows, h, room);
+            }
         }
     }
 

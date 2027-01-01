@@ -1538,6 +1538,15 @@ impl Editor {
         }
     }
 
+    /// Scroll up as long as the end of the text leaves rows empty below it,
+    /// but for the `below` that stay free.
+    pub fn fill_from_above(&mut self, rows: &[VisRow], height: usize, below: usize) {
+        let height = height.max(1);
+        let below = below.min(height.saturating_sub(1) / 2);
+        let most = (rows.len() + below).saturating_sub(height);
+        self.scroll = self.scroll.min(most);
+    }
+
     /// Typewriter scrolling: put the cursor's row in the middle of the pane
     /// (or as near as the top of the scene allows).
     pub fn centre_on_cursor(&mut self, rows: &[VisRow], height: usize) {

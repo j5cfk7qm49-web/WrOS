@@ -867,7 +867,8 @@ fn makes_marks(c: char) -> bool {
 /// Keep the words of an ordinary paragraph from beginning like something else.
 /// Returns the character position of the backslash that does it.
 pub(crate) fn protect(line: &Line, text: &mut String, at: At) -> Option<usize> {
-    if line.block != Block::Text {
+    // A scene break shows all it's made of, and so would the backslash.
+    if line.block != Block::Text || prose::is_scene_break(text) {
         return None;
     }
     let (side, _) = Side::of(text);
