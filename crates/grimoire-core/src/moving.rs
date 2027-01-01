@@ -223,7 +223,10 @@ fn numbered_name(n: usize, width: usize, rest: &str) -> String {
     } else {
         "-"
     };
-    format!("{n:0width$}{dash}{rest}")
+    let number = format!("{n:0width$}{dash}");
+    // A name that's as long as a disk takes has no room for a longer number.
+    names::squeezed(&number, rest, |name| Ok(name.to_string()))
+        .unwrap_or_else(|_| format!("{number}{rest}"))
 }
 
 pub(crate) fn increment_number(number: usize) -> Result<usize> {

@@ -32,6 +32,15 @@ pub fn note_ranges(text: &str) -> Vec<(usize, usize)> {
     note_ranges_with(text, false)
 }
 
+/// How much of the code that was found is out of date because of a note.
+enum Old {
+    No,
+    /// What's left of the paragraph after the note, which ends here.
+    Paragraph(usize),
+    /// Everything after it.
+    All(usize),
+}
+
 fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
     if !text.contains("%%") {
         return Vec::new();
@@ -43,10 +52,34 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut from = 0;
     let mut endless = Vec::new();
+    let mut old = Old::No;
     while let Some(a) = text[from..].find("%%").map(|i| from + i) {
         if !voice_v1 && let Some(end) = source_end(text, from, a, &mut endless) {
             from = end;
             continue;
+        }
+        // Code around it can only begin in between. If there's none, nothing
+        // has to be read again yet.
+        let between = text[from..a].contains('`');
+        let again = match old {
+            _ if !between => None,
+            Old::No => None,
+            Old::Paragraph(at) => Some(paragraph_around(text, at)),
+            Old::All(at) => Some((paragraph_around(text, at).0, text.len())),
+        };
+        if let Some((start, end)) = again.filter(|&(_, end)| from < end) {
+            while code.front().is_some_and(|range| range.start < end) {
+                code.pop_front();
+            }
+            let again = code_spans(&without_notes(&text[start..end], start, &out));
+            for range in again.into_iter().rev() {
+                if start + range.start >= from {
+                    code.push_front(start + range.start..start + range.end);
+                }
+            }
+        }
+        if between {
+            old = Old::No;
         }
         while code
             .front()
@@ -54,7 +87,7 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
         {
             code.pop_front();
         }
-        if let Some(span) = code.front().filter(|span| span.contains(&a)) {
+        if between && let Some(span) = code.front().filter(|span| span.contains(&a)) {
             from = span.end;
             continue;
         }
@@ -74,21 +107,15 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
             break;
         }
         // A backtick in a note makes no code with one after it. So what is
-        // left of the paragraph is read again without what the note says.
-        if !voice_v1 && text[a..from].contains('`') {
-            let (start, end) = paragraph_around(text, from);
-            let rest = &text[from..end];
-            if !rest.contains('`') || !rest.contains("%%") {
-                continue;
-            }
-            while code.front().is_some_and(|range| range.start < end) {
-                code.pop_front();
-            }
-            let again = code_spans(&without_notes(&text[start..end], start, &out));
-            for range in again.into_iter().rev() {
-                if start + range.start >= from {
-                    code.push_front(start + range.start..start + range.end);
-                }
+        // left of the paragraph has to be read again without what the note
+        // says, and all of the rest if the note opens a block.
+        if !voice_v1 {
+            let note = &text[out[out.len() - 1].0..from];
+            let opens = |sign: &str| note.contains(sign);
+            if note.contains('\n') && (opens("```") || opens("~~~") || opens("<")) {
+                old = Old::All(from);
+            } else if note.contains('`') && !matches!(old, Old::All(_)) {
+                old = Old::Paragraph(from);
             }
         }
     }

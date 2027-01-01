@@ -171,8 +171,10 @@ fn put_title(
         return Ok(None);
     }
     // A file that isn't UTF-8 keeps its bytes: renamed, never rewritten.
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Ok(None);
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     };
     let read = Fingerprint::of(&raw);
     let own = own.filter(|own| own.after == read);

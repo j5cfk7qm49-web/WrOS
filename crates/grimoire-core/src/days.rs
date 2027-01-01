@@ -186,13 +186,15 @@ const MONTHS: [&str; 12] = [
 /// "3/1" is March in one country and January in the next, so it isn't read.
 pub fn read_date(words: &str, today: NaiveDate) -> Option<NaiveDate> {
     let words = words.trim().to_lowercase().replace([',', '.'], " ");
-    if let Ok(date) = NaiveDate::parse_from_str(words.trim(), "%Y-%m-%d") {
-        return Some(date);
-    }
     let words: Vec<&str> = words
         .split_whitespace()
         .filter(|w| !matches!(*w, "in" | "by" | "the" | "of" | "from" | "now"))
         .collect();
+    if let [word] = words[..]
+        && let Ok(date) = NaiveDate::parse_from_str(word, "%Y-%m-%d")
+    {
+        return Some(date);
+    }
     if let [n, unit] = words[..]
         && let Ok(n) = n.parse::<u32>()
         && n <= 5000

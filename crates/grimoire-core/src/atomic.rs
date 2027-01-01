@@ -516,10 +516,7 @@ fn copy_access_acl(source: libc::c_int, staged: libc::c_int) -> io::Result<()> {
     let len = unsafe { libc::fgetxattr(source, name, std::ptr::null_mut(), 0) };
     if len < 0 {
         let e = io::Error::last_os_error();
-        if e.raw_os_error() == Some(libc::EOPNOTSUPP) {
-            return Ok(());
-        }
-        if e.raw_os_error() != Some(libc::ENODATA) {
+        if !matches!(e.raw_os_error(), Some(libc::ENODATA | libc::EOPNOTSUPP)) {
             return Err(e);
         }
         // The directory may have supplied a default ACL even when the old file had none.
@@ -1670,7 +1667,7 @@ pub(crate) fn restore_displacement(log: &Path, root: Option<&Path>) -> Option<Pa
             || !(if root.is_none() {
                 info.is_dir() && crate::projects_shelf::is_book(&kept)
             } else {
-                info.is_file() && is_staged_file(&kept)
+                (info.is_file() || info.is_symlink()) && is_staged_file(&kept)
             })
         {
             return None;
@@ -1681,10 +1678,11 @@ pub(crate) fn restore_displacement(log: &Path, root: Option<&Path>) -> Option<Pa
             use std::os::unix::ffi::OsStrExt;
             let was = Path::new(std::ffi::OsStr::from_bytes(&destination));
             let target = in_project(was, &root.canonicalize().ok()?);
-            if target
-                .symlink_metadata()
-                .is_ok_and(|m| m.dev() == info.dev() && m.ino() == info.ino())
-            {
+            // A link gets its new name by being made again.
+            let same_link = || fs::read_link(&target).ok() == fs::read_link(&kept).ok();
+            if target.symlink_metadata().is_ok_and(|m| {
+                (m.dev(), m.ino()) == (info.dev(), info.ino()) || info.is_symlink() && same_link()
+            }) {
                 fs::remove_file(&kept).ok()?;
                 finish_displacement(Some(log.to_owned()));
                 return None;

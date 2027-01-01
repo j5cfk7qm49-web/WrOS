@@ -326,6 +326,7 @@ pub fn merge_into(
             let incoming = fingerprint(&from, cancel)?;
             if incoming == fingerprint(&to, cancel)? {
                 here.push((from, incoming));
+                here.push((to, incoming));
                 continue;
             }
             if entry.path.extension().and_then(|ext| ext.to_str()) != Some("md") {
@@ -344,15 +345,16 @@ pub fn merge_into(
                     entry.insert(existing_conflicts(parent, cancel)?)
                 }
             };
-            let mut already_here = false;
+            let mut already_here = None;
             for path in by_stem.get(stem).into_iter().flatten() {
                 if fingerprint(path, cancel)? == incoming {
-                    already_here = true;
+                    already_here = Some(path.clone());
                     break;
                 }
             }
-            if already_here {
+            if let Some(copy) = already_here {
                 here.push((from, incoming));
+                here.push((copy, incoming));
                 continue;
             }
             let base = merge_copy_name(stem, source_label, when);
@@ -400,11 +402,11 @@ pub fn merge_into(
     for (i, (from, _)) in copies.iter().enumerate() {
         verify_file(from, &staging.0.join(i.to_string()), cancel)?;
     }
-    for (from, seen) in &here {
+    for (at, seen) in &here {
         ensure!(
-            fingerprint(from, cancel)? == *seen,
-            "source changed while copying {}",
-            from.display()
+            fingerprint(at, cancel)? == *seen,
+            "another program changed {} just now. Try again",
+            at.display()
         );
     }
     // Nothing local changes until every incoming file is checked. Roll back only

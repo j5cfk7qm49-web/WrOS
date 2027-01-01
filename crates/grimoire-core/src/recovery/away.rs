@@ -554,15 +554,15 @@ impl Record {
         let same_id = id.as_deref().is_some_and(|id| self.has_id(id));
         let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         if names::same_path(&real(&p.root), &real(old)) {
+            // Another window can have given it a new one that this one never
+            // heard of. It's still this folder, with the same scenes.
+            let same_folder = self.directory.is_some() && self.directory == directory(&p.root);
             if self.id.is_some() && id.is_some() {
-                return same_id;
+                return same_id || same_folder && self.looks_the_same(p);
             }
             return same_id
                 || self.shares_a_scene(p)
-                || (self.id.is_none()
-                    && self.directory.is_some()
-                    && self.directory == directory(&p.root)
-                    && self.looks_the_same(p));
+                || (self.id.is_none() && same_folder && self.looks_the_same(p));
         }
         // At another place, nothing of it is left at the old one, or `p` could
         // be a copy.
@@ -723,20 +723,30 @@ thread_local! {
 
 fn take_in(root: &Path, rel: &Path, file: &Path) -> Result<()> {
     let text = words(&fs::read(file)?).context("it isn't text")?;
-    let saved = root.join(rel);
-    let here = (!rel.starts_with(NO_SCENE) && fs::read(&saved).is_ok_and(|b| b == text.as_bytes()))
-        .then_some(saved);
-    #[cfg(test)]
-    if let Some(at) = &here
-        && let Some(other) = IS_THERE.take()
-    {
-        other(at);
-    }
-    if let Some(at) = here.or_else(|| set_aside_with(root, rel, &text)) {
-        // Whoever wrote them may not have waited for the disk.
-        crate::atomic::flush(&fs::File::open(&at)?)
+    // Whoever wrote them may not have waited for the disk.
+    let sure = |at: &Path| -> Result<()> {
+        crate::atomic::flush(&fs::File::open(at)?)
             .with_context(|| format!("making sure of {}", at.display()))?;
         make_sure(root, at.parent().context("the copy has no folder")?)?;
+        Ok(())
+    };
+    let saved = root.join(rel);
+    let here =
+        || !rel.starts_with(NO_SCENE) && fs::read(&saved).is_ok_and(|b| b == text.as_bytes());
+    let mut home = here();
+    if home {
+        #[cfg(test)]
+        if let Some(other) = IS_THERE.take() {
+            other(&saved);
+        }
+        sure(&saved)?;
+        // Another program can have saved there since.
+        home = here();
+    }
+    if home {
+        // They're in the scene, for good.
+    } else if let Some(at) = set_aside_with(root, rel, &text) {
+        sure(&at)?;
     } else {
         // Out of the way of the usual copy, and of whatever is saved meanwhile.
         let to = fresh_set_aside(root).join(rel);

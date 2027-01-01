@@ -326,6 +326,9 @@ fn whole_jpeg(bytes: &[u8]) -> Option<bool> {
                 // Validate the whole scan, holding only a small preview.
                 let options = DecoderOptions::default()
                     .set_strict_mode(true)
+                    // As long as a JPEG can be. `facts` counts the dots.
+                    .set_max_width(usize::from(u16::MAX))
+                    .set_max_height(usize::from(u16::MAX))
                     .jpeg_set_scale(JpegScale::Eighth);
                 let mut decoder =
                     zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(bytes), options);

@@ -951,24 +951,27 @@ impl<'a, 'i> Reader<'a, 'i> {
         let mut notes = Vec::new();
         let mut text = String::new();
         let mut ruled = false;
+        let mut next_line = false;
         let mut comments = Vec::new();
         for piece in pieces {
             match piece {
-                Piece::Words(run) => text.push_str(&run.text),
-                // "Chapter One" and "The Door" on two lines of one heading.
-                Piece::Line if !text.trim().is_empty() => {
-                    let end = text.trim_end().len();
-                    text.truncate(end);
-                    let sign = text.ends_with(|c: char| !c.is_alphanumeric());
-                    text.push_str(if sign { " " } else { ": " });
+                Piece::Words(run) => {
+                    // "Chapter One" and "The Door" on two lines of one heading.
+                    if next_line && !run.text.trim().is_empty() {
+                        text.truncate(text.trim_end().len());
+                        let sign = text.ends_with(|c: char| !c.is_alphanumeric());
+                        text.push_str(if sign || text.is_empty() { " " } else { ": " });
+                        next_line = false;
+                    }
+                    text.push_str(&run.text);
                 }
-                Piece::Line => {}
+                Piece::Line => next_line = true,
                 Piece::Rule | Piece::Ornament => ruled = true,
                 Piece::Comment(note) => comments.push(note),
                 Piece::Note(at) => notes.push(at),
             }
         }
-        let words = text.trim().trim_end_matches(':').trim_end();
+        let words = text.trim();
         let text = match number {
             _ if !words.is_empty() => words.split_whitespace().collect::<Vec<_>>().join(" "),
             Some(number) => number,

@@ -269,6 +269,19 @@ fn apart(value: &str) -> (&str, &str) {
     }
 }
 
+/// Could another program read this as a number, a yes or nothing at all when
+/// it stands there without quotes?
+fn isnt_text(value: &str) -> bool {
+    let digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "~" | "null" | ".inf" | ".nan"
+    ) || is_yes_or_no(value)
+        || digit(value)
+        || value.starts_with('+')
+        || value.strip_prefix('.').is_some_and(digit)
+}
+
 fn is_yes_or_no(word: &str) -> bool {
     let word = word.to_lowercase();
     ["true", "false", "yes", "no", "on", "off"].contains(&word.as_str())
@@ -280,12 +293,7 @@ pub fn get(front: &str, key: &str) -> Option<String> {
     let entry = entry(front, key)?;
     let value = entry.value;
     let text = if is_block_sign(value) {
-        // Under `|` or `>` everything is text, whatever it starts with.
-        let lines = entry.under.lines().map(str::trim);
-        lines
-            .filter(|l| !l.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ")
+        under_sign(&entry)
     } else if value.starts_with('[') {
         list_items(&entry).join(", ")
     } else if let Some(items) = items_under(&entry) {
@@ -316,7 +324,11 @@ fn list_items(entry: &Entry<'_>) -> Vec<String> {
         return items;
     }
     let lines = || lines_of(entry);
-    let mut text = joined(entry);
+    let mut text = if is_block_sign(entry.value) {
+        under_sign(entry)
+    } else {
+        joined(entry)
+    };
     if text.starts_with('[') && lines().nth(1).is_some() {
         text = without_remarks(lines());
     }
@@ -409,6 +421,15 @@ fn items_under(entry: &Entry<'_>) -> Option<Vec<String>> {
     Some(items)
 }
 
+/// What's under `|` or `>`. All of it is text, whatever it starts with.
+fn under_sign(entry: &Entry) -> String {
+    let lines = entry.under.lines().map(str::trim);
+    lines
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 fn lines_of<'a>(entry: &Entry<'a>) -> impl Iterator<Item = &'a str> + use<'a> {
     std::iter::once(entry.value)
         .chain(lines_under(entry))
@@ -479,8 +500,10 @@ pub fn set(front: Option<&str>, key: &str, value: &str) -> String {
     let front = front.unwrap_or("");
     let value = one_line(value);
     let remark = entry(front, key).is_some_and(|old| !old.remark.is_empty());
-    let line = if remark && !is_yes_or_no(&value) {
-        // Without quotes, the remark would be read as part of it.
+    let words = matches!(key, "title" | "status" | "pov" | "synopsis" | "aliases");
+    let line = if remark && !is_yes_or_no(&value) || words && isnt_text(&value) {
+        // Without quotes, the remark would be read as part of it, and `null`
+        // or `1984` wouldn't be words.
         format!("{key}: {}", quoted(&value))
     } else if value.is_empty() {
         format!("{key}:")
@@ -496,14 +519,12 @@ pub fn set_list(front: Option<&str>, key: &str, items: &[String]) -> String {
     let items = items.iter().map(|i| one_line(i)).filter(|i| !i.is_empty());
     let mut lines: Vec<String> = items
         .map(|i| {
-            let lower = i.to_ascii_lowercase();
-            let implicit = matches!(
-                lower.as_str(),
-                "~" | "null" | "true" | "false" | ".inf" | ".nan"
-            ) || i.starts_with(|c: char| c.is_ascii_digit() || c == '+')
-                || i.strip_prefix('.')
-                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
-            format!("  - {}", if implicit { quoted(&i) } else { written(&i) })
+            let item = if isnt_text(&i) {
+                quoted(&i)
+            } else {
+                written(&i)
+            };
+            format!("  - {item}")
         })
         .collect();
     if !lines.is_empty() {

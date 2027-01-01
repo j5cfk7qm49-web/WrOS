@@ -84,13 +84,6 @@ pub fn step_aside(root: &Path, path: &Path) -> Result<Option<PathBuf>> {
     }
 }
 
-/// Another program made the file at `path` for Grimoire just now.
-pub fn left(root: &Path, path: &Path) {
-    if let Some(now) = Fingerprint::read(path) {
-        remember(root, path, now);
-    }
-}
-
 /// The book that an export belongs to: it's in the book's `exports` folder.
 pub fn book_of(export: &Path) -> &Path {
     let dir = export.parent().unwrap_or(Path::new(""));

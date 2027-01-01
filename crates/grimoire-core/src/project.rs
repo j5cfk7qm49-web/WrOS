@@ -1545,8 +1545,9 @@ impl Project {
                 continue;
             }
             let now = if new.read_only { 0 } else { new.words() };
-            // Grimoire's own hand (a name in the links) never halves a scene.
-            if old.disk.pending.is_some() || now * 2 < old.words() {
+            // Grimoire's own hand only changes the names in links.
+            let other = but_for_links(&old.body) != but_for_links(&new.body);
+            if old.disk.pending.is_some() || other {
                 self.keep_replaced(i, now);
             }
         }
@@ -4539,11 +4540,27 @@ fn moving_host() -> String {
     if host.is_empty() { "here".into() } else { host }
 }
 
+/// The words without the names in links.
+fn but_for_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let mut rest = line;
+        while let Some((before, link)) = rest.split_once("[[")
+            && let Some((_, after)) = link.split_once("]]")
+        {
+            out.push_str(before);
+            out.push_str("[[]]");
+            rest = after;
+        }
+        out.push_str(rest);
+    }
+    out
+}
+
 /// What moves that didn't finish left in a project under hidden names. Linked folders aren't
 /// looked into.
 fn find_stranded(root: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    let trash = trash_dir(root);
     let mut to_do = vec![root.to_path_buf()];
     if let Ok(dir) = checked_trash(root) {
         to_do.push(dir);
@@ -4557,8 +4574,7 @@ fn find_stranded(root: &Path) -> Vec<PathBuf> {
                 || atomic::is_pending_pour(&e.path())
             {
                 out.push(e.path());
-            } else if dir != trash
-                && name != ".git"
+            } else if name != ".git"
                 && name != ".grimoire"
                 && e.file_type().is_ok_and(|t| t.is_dir())
             {

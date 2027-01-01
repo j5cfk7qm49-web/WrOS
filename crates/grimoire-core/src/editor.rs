@@ -649,26 +649,29 @@ impl Editor {
         // replace across the project, so both write the same signs.
         let old = (self.cy, self.cx);
         let mut count = 0;
+        // All of it is found before the first change: after one, the whole
+        // scene would be read again to know what the next line is part of.
+        let found: Vec<_> = (0..self.lines.len())
+            .filter_map(|line| {
+                let hits = matches(self, line);
+                (!hits.is_empty()).then(|| (line, self.at(line), hits))
+            })
+            .collect();
         // Work upwards so a replacement containing a line break cannot move
         // the original ranges still to be changed.
-        for line in (0..self.lines.len()).rev() {
-            let hits = matches(self, line);
-            if hits.is_empty() {
-                continue;
-            }
+        for (line, at, hits) in found.into_iter().rev() {
             if count == 0 {
                 self.remember(Edit::Whole);
             }
             count += hits.len();
             let (out, put) = crate::search::spliced(&self.lines[line], &hits, query, with);
-            let marked =
-                crate::clean::replace_marked(&self.lines[line], self.at(line), &hits, &put);
+            let marked = crate::clean::replace_marked(&self.lines[line], at, &hits, &put);
             if self.measuring {
                 for ((a, b), text) in hits.into_iter().zip(put).rev() {
                     self.measure_range((line, a), (line, b), &text, Origin::Replace);
                 }
             }
-            let keep = self.keep(line);
+            let keep = Form::Keep(at.kind(&self.lines[line]).0, line);
             let rows = marked.unwrap_or_else(|| out.split('\n').map(str::to_owned).collect());
             let parts: Vec<_> = rows
                 .into_iter()

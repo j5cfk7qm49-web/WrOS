@@ -24,11 +24,17 @@ pub fn same_scene(a: &str, b: &str) -> bool {
 }
 
 /// How much of the shorter text is in the longer one too, in percent. Headings
-/// are left out: a template gives every scene the same ones.
+/// are left out: a template gives every scene the same ones. In a block of source
+/// they are its words.
 fn shared(a: &str, b: &str) -> usize {
     let letters = |t: &str| {
-        let lines = t.lines().filter(|l| crate::prose::atx_heading(l).is_none());
-        let all = lines.flat_map(str::chars).filter(|c| !c.is_whitespace());
+        let lines: Vec<&str> = t.lines().collect();
+        let source = crate::clean::source_lines(&lines);
+        let said = lines.iter().zip(source);
+        let said = said.filter(|(l, source)| *source || crate::prose::atx_heading(l).is_none());
+        let all = said
+            .flat_map(|(l, _)| l.chars())
+            .filter(|c| !c.is_whitespace());
         all.collect::<Vec<char>>()
     };
     let (a, b) = (letters(a), letters(b));

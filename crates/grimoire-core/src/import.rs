@@ -950,7 +950,14 @@ fn named(number: &str, name: &str) -> Option<String> {
     let bare = |c: char| !c.is_alphanumeric();
     let is_name = name.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit())
         && !name.ends_with(['.', '!', '?', '…', ',', ';', ':', '-', '–', '—']);
-    let whole = format!("{}: {}", tidy(number.trim_end_matches(bare)), tidy(name));
+    // The name's capitals are a style only if the number has them too.
+    let typed = number.contains(char::is_lowercase);
+    let name = if typed {
+        name.trim().to_string()
+    } else {
+        tidy(name)
+    };
+    let whole = format!("{}: {name}", tidy(number.trim_end_matches(bare)));
     (is_name
         && Head::of(number).rest.chars().all(bare)
         && (is_typed_chapter(&whole) || is_typed_part(&whole)))
@@ -3769,7 +3776,7 @@ After.";
             chapters_of(&d),
             [
                 ("Chapter I: The Door", vec!["It was dark."]),
-                ("Chapter Two: The Lamp", vec!["She left."]),
+                ("Chapter Two: THE LAMP", vec!["She left."]),
                 ("Prologue: Before the Sea", vec!["It rained."]),
                 ("Chapter Three", vec!["She had it.\n\nIt burned."]),
                 (
