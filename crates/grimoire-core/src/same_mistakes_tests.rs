@@ -269,3 +269,16 @@ fn a_footnote_at_the_end_of_a_markdown_draft_goes_with_its_scene() {
         "the scenes are {bodies:?}"
     );
 }
+
+/// "every word lands somewhere", says the help.
+#[test]
+fn the_synopsis_of_a_markdown_draft_lands_somewhere() {
+    let d = tempfile::tempdir().unwrap();
+    let draft = d.path().join("lamp.md");
+    let text = "---\ntitle: The Lamp\nsynopsis: Wren keeps a lamp for the ships.\n---\n\n\
+                # Chapter One\n\nThe tide went out.\n";
+    fs::write(&draft, text).unwrap();
+    let draft = crate::import::read(&draft).unwrap();
+    let all = format!("{draft:?}");
+    assert!(all.contains("Wren keeps a lamp for the ships."), "{all}");
+}
