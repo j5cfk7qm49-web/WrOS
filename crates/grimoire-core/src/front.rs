@@ -62,7 +62,7 @@ fn is_front_matter(front: &str) -> bool {
 fn key_of(line: &str) -> Option<(&str, &str)> {
     let ends = |rest: &str| rest.is_empty() || rest.starts_with(char::is_whitespace);
     if line.starts_with(['"', '\'']) {
-        let end = 1 + line[1..].find(&line[..1])?;
+        let end = quote_end(line)? - 1;
         let rest = line[end + 1..].trim_start().strip_prefix(':')?;
         return (end > 1 && ends(rest)).then_some((&line[1..end], rest));
     }
@@ -135,7 +135,23 @@ impl<'a> Entry<'a> {
         let mut first = self.value.is_empty();
         let mut items = None;
         let mut item_waits = false;
+        // A list in brackets can have a quote open in any of its items.
+        let mut brackets = self.value.starts_with('[').then(Brackets::default);
+        if let Some(list) = &mut brackets {
+            list.read(self.value);
+        }
         self.under.split_inclusive('\n').map(move |line| {
+            if first && line.trim_start().starts_with('[') {
+                brackets = Some(Brackets::default());
+            }
+            if let Some(list) = &mut brackets {
+                let inside = list.quote.is_some();
+                if inside || !line.trim_start().starts_with('#') {
+                    list.read(line.trim());
+                }
+                first = false;
+                return (line, inside);
+            }
             let inside = quote.is_some();
             if let Some(q) = quote {
                 if quote_close(line, q).is_some() {
@@ -275,7 +291,12 @@ pub fn get(front: &str, key: &str) -> Option<String> {
     } else if let Some(items) = items_under(&entry) {
         items.join(", ")
     } else {
-        unquote(&joined(&entry))
+        let text = joined(&entry);
+        if text.starts_with('[') {
+            list_items(&entry).join(", ")
+        } else {
+            unquote(&text)
+        }
     };
     let text = one_line(&text);
     (!text.is_empty()).then_some(text)
@@ -402,20 +423,33 @@ fn joined(entry: &Entry) -> String {
 /// after its comma. A `#` after the words of an item is the writer's own, as in
 /// [`apart`], unless they are in quotes.
 fn without_remarks<'a>(lines: impl Iterator<Item = &'a str>) -> String {
-    let mut out = String::new();
-    let mut quote = None;
-    // Nothing of an item is there yet, or its quotes have closed.
-    let mut between = true;
-    for line in lines {
+    let mut list = Brackets::default();
+    lines.for_each(|line| list.read(line));
+    list.out
+}
+
+/// A list in brackets, read so far.
+#[derive(Default)]
+struct Brackets {
+    out: String,
+    /// The quote that is open.
+    quote: Option<char>,
+    /// Some of an item is there, and its quotes haven't closed.
+    within: bool,
+}
+
+impl Brackets {
+    fn read(&mut self, line: &str) {
+        let out = &mut self.out;
         if !out.is_empty() {
             out.push(' ');
         }
         let mut letters = line.chars();
         while let Some(c) = letters.next() {
-            match quote {
+            match self.quote {
                 Some(q) if c == q => {
-                    quote = None;
-                    between = true;
+                    self.quote = None;
+                    self.within = false;
                 }
                 Some('"') if c == '\\' => {
                     out.push(c);
@@ -423,15 +457,14 @@ fn without_remarks<'a>(lines: impl Iterator<Item = &'a str>) -> String {
                     continue;
                 }
                 Some(_) => {}
-                None if between && c == '#' && out.ends_with([' ', '\t']) => break,
-                None if between && matches!(c, '"' | '\'') => quote = Some(c),
-                None if c == ',' || out.is_empty() => between = true,
-                None => between &= c.is_whitespace(),
+                None if !self.within && c == '#' && out.ends_with([' ', '\t']) => break,
+                None if !self.within && matches!(c, '"' | '\'') => self.quote = Some(c),
+                None if c == ',' || out.is_empty() => self.within = false,
+                None => self.within |= !c.is_whitespace(),
             }
             out.push(c);
         }
     }
-    out
 }
 
 /// `|`, `>-`, `|2+`: the text of this key is on the lines under it.

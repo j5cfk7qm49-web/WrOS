@@ -14,6 +14,7 @@
 //! On disk they are kept exactly as typed.
 
 use std::borrow::Cow;
+use std::collections::VecDeque;
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,16 +36,10 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
     if !text.contains("%%") {
         return Vec::new();
     }
-    let code = (!voice_v1 && text.contains('`'))
-        .then(|| {
-            use pulldown_cmark::{Event, Options, Parser};
-            Parser::new_ext(text, Options::ENABLE_FOOTNOTES)
-                .into_offset_iter()
-                .filter_map(|(event, range)| matches!(event, Event::Code(_)).then_some(range))
-        })
-        .into_iter()
-        .flatten();
-    let mut code = code.peekable();
+    let mut code = VecDeque::new();
+    if !voice_v1 && text.contains('`') {
+        code.extend(code_spans(text));
+    }
     let mut out = Vec::new();
     let mut from = 0;
     let mut endless = Vec::new();
@@ -54,12 +49,12 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
             continue;
         }
         while code
-            .peek()
+            .front()
             .is_some_and(|range| range.end <= a || range.start < from)
         {
-            code.next();
+            code.pop_front();
         }
-        if let Some(span) = code.peek().filter(|span| span.contains(&a)) {
+        if let Some(span) = code.front().filter(|span| span.contains(&a)) {
             from = span.end;
             continue;
         }
@@ -78,8 +73,70 @@ fn note_ranges_with(text: &str, voice_v1: bool) -> Vec<(usize, usize)> {
         if from >= text.len() {
             break;
         }
+        // A backtick in a note makes no code with one after it. So what is
+        // left of the paragraph is read again without what the note says.
+        if !voice_v1 && text[a..from].contains('`') {
+            let (start, end) = paragraph_around(text, from);
+            let rest = &text[from..end];
+            if !rest.contains('`') || !rest.contains("%%") {
+                continue;
+            }
+            while code.front().is_some_and(|range| range.start < end) {
+                code.pop_front();
+            }
+            let again = code_spans(&without_notes(&text[start..end], start, &out));
+            for range in again.into_iter().rev() {
+                if start + range.start >= from {
+                    code.push_front(start + range.start..start + range.end);
+                }
+            }
+        }
     }
     out
+}
+
+/// Where the code in `text` stands, backticks included.
+fn code_spans(text: &str) -> Vec<Range<usize>> {
+    use pulldown_cmark::{Event, Options, Parser};
+    Parser::new_ext(text, Options::ENABLE_FOOTNOTES)
+        .into_offset_iter()
+        .filter_map(|(event, range)| matches!(event, Event::Code(_)).then_some(range))
+        .collect()
+}
+
+/// The lines around `at` up to the blank ones, from the first sign in them.
+fn paragraph_around(text: &str, at: usize) -> (usize, usize) {
+    let mut start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    while let Some(above) = text[..start].strip_suffix('\n') {
+        let line = above.rfind('\n').map_or(0, |i| i + 1);
+        if above[line..].trim().is_empty() {
+            break;
+        }
+        start = line;
+    }
+    start += text[start..at].len() - text[start..at].trim_start().len();
+    let mut end = at;
+    for (i, line) in text[at..].split_inclusive('\n').enumerate() {
+        if i > 0 && line.trim().is_empty() {
+            break;
+        }
+        end += line.len();
+    }
+    (start, end)
+}
+
+/// `part`, which starts at `start`, with an `x` for every byte in a note.
+fn without_notes(part: &str, start: usize, notes: &[(usize, usize)]) -> String {
+    let mut bytes = part.as_bytes().to_vec();
+    for &(a, b) in notes.iter().rev().take_while(|&&(_, b)| b > start) {
+        let from = a.max(start) - start;
+        for byte in &mut bytes[from..b - start] {
+            if *byte != b'\n' {
+                *byte = b'x';
+            }
+        }
+    }
+    String::from_utf8(bytes).unwrap_or_default()
 }
 
 /// The end of the first block of source that begins between `from` and `to`, by

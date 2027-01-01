@@ -47,6 +47,11 @@ pub fn step_aside(root: &Path, path: &Path) -> Result<Option<PathBuf>> {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return Ok(None);
     };
+    anyhow::ensure!(
+        !meta.is_dir(),
+        "there's a folder called {}, so the export can't have that name",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
     let now = Fingerprint::read(path);
     if now.is_some_and(|now| now.len == 0 || before == Some(now)) {
         return Ok(None);

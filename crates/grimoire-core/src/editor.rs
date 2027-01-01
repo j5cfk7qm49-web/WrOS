@@ -679,7 +679,12 @@ impl Editor {
                 self.cy = line;
                 self.cx = 0;
             }
-            self.write_rows(line..line + 1, parts);
+            if self.clean || self.scene_lists {
+                self.write_rows(line..line + 1, parts);
+            } else {
+                let rows = parts.into_iter().map(|(text, _)| text);
+                self.replace_raw_rows(line..line + 1, rows);
+            }
         }
         if count > 0 {
             self.place(old.0, old.1);

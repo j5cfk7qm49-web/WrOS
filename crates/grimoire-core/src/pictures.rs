@@ -266,9 +266,6 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
             }
             pixels = true;
             let mut input = &part[4..];
-            if picture && !input.is_empty() {
-                return None;
-            }
             let mut full = false;
             while (!input.is_empty() || full) && !picture {
                 let before = stream.total_in();
@@ -291,9 +288,10 @@ fn whole_png(bytes: &[u8]) -> Option<bool> {
                 }
                 input = &input[used..];
                 if status == Status::StreamEnd {
-                    if !input.is_empty() || stream.total_out() != expected {
+                    if stream.total_out() != expected {
                         return None;
                     }
+                    // Any bytes after it are nothing to a reader of pictures.
                     picture = true;
                 }
             }
@@ -507,8 +505,13 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
             n => format!("{stem}-{n}.{ext}"),
         };
         let to = folder.join(&name);
-        let free =
-            std::fs::symlink_metadata(&to).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound);
+        let free = match std::fs::symlink_metadata(&to) {
+            Ok(_) => false,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+            Err(e) => {
+                return Err(e).with_context(|| format!("couldn't look in the {FOLDER} folder"));
+            }
+        };
         if free {
             let put = put_new(&to, &picture.bytes);
             if put.with_context(|| format!("couldn't put {name} in the project"))? {

@@ -1165,7 +1165,9 @@ pub(crate) fn insert_pasted(text: &str, x: usize, typed: &str, look: Look, at: A
     let simply = insert(text, x, typed, look, at);
     let mut new = behind_words(typed, 0);
     let line = Line::read(text, at);
-    if new.cells.iter().all(|c| c.look == PLAIN)
+    if new.cells.is_empty()
+        || new.cells.iter().all(|c| c.look == PLAIN)
+            && !pairs_up(&line, &new, &simply.line, look, at)
         || new.goes_on
         || x < line.front
         || line.wrap_at(x).is_some()
@@ -1212,6 +1214,15 @@ pub(crate) fn insert_pasted(text: &str, x: usize, typed: &str, look: Look, at: A
     simply
 }
 
+/// Whether a mark that came in with `new`, which has no italics or bold of its
+/// own, made some with one that was there, now that `line` reads as `made`.
+fn pairs_up(line: &Line, new: &Line, made: &str, look: Look, at: At) -> bool {
+    let styled = |cells: &[Cell]| cells.iter().filter(|c| c.look != PLAIN).count();
+    let inside = if look == PLAIN { 0 } else { new.cells.len() };
+    new.cells.iter().any(|c| matches!(c.c, '*' | '_'))
+        && styled(&Line::read(made, at).cells) > styled(&line.cells) + inside
+}
+
 /// `a` with `b` right behind it, each with its own marks, and the place where
 /// they meet.
 pub(crate) fn beside(a: &str, b: &str, at: At) -> (String, usize) {
@@ -1221,7 +1232,7 @@ pub(crate) fn beside(a: &str, b: &str, at: At) -> (String, usize) {
     if one.goes_on
         || one.cells.is_empty()
         || two.cells.is_empty()
-        || want.iter().all(|c| c.look == PLAIN)
+        || want.iter().all(|c| c.look == PLAIN) && !pairs_up(&one, &two, &simple.0, PLAIN, at)
         || same(&Line::read(&simple.0, at).cells, &want)
     {
         return simple;

@@ -197,7 +197,8 @@ fn ways(text: &str, table: &str, key: &str, value: Option<&Value>) -> Vec<String
             .find(|(k, _)| k.get_ref() == table)
             .and_then(|(_, v)| Some((v.span(), v.get_ref().as_table()?))),
     };
-    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |n| n + 1);
+    let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    let line_start = |at: usize| text[..at].rfind('\n').map_or(bom, |n| n + 1);
     let line_end = |at: usize| text[at..].find('\n').map_or(text.len(), |n| at + n + 1);
 
     if let Some((name, old)) = group.as_ref().and_then(|(_, t)| named(t, key)) {
@@ -235,15 +236,11 @@ fn ways(text: &str, table: &str, key: &str, value: Option<&Value>) -> Vec<String
     if let Some(end) = last {
         ways.push(insert(line_end(end), &line));
     }
-    let body = text.trim_end_matches(['\n', '\r']);
     if table.is_empty() {
         // Above the first table, or on its own in an empty file.
         let first = file.get_ref().iter().map(|(k, _)| k.span().start).min();
         match first {
-            Some(at) => {
-                let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
-                ways.push(insert(line_start(at).max(bom), &format!("{line}{nl}")));
-            }
+            Some(at) => ways.push(insert(line_start(at), &format!("{line}{nl}"))),
             None => ways.push(insert(text.len(), &line)),
         }
         return ways;
@@ -253,12 +250,15 @@ fn ways(text: &str, table: &str, key: &str, value: Option<&Value>) -> Vec<String
     if let Some((header, _)) = &group {
         ways.push(insert(line_end(header.end), &line));
     }
-    let gap = if body.is_empty() {
+    // One blank line above it, or as many as are there.
+    let gap = if text[bom..].is_empty() || text.ends_with(&format!("{nl}{nl}")) {
         String::new()
+    } else if text.ends_with('\n') {
+        nl.to_string()
     } else {
         format!("{nl}{nl}")
     };
-    ways.push(format!("{body}{gap}[{table}]{nl}{line}"));
+    ways.push(format!("{text}{gap}[{table}]{nl}{line}"));
     if let Some(end) = last {
         ways.push(insert(line_end(end), &format!("{table}.{line}")));
     }
