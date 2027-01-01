@@ -4056,6 +4056,7 @@ mod tests {
         let (key, media) = imported(&mut brain, &library, &source);
         let backed = library.join(backup_path(&media.sha256));
         fs::remove_file(library.join("Books/Rao_Mira/Tide.epub")).unwrap();
+        fs::remove_file(&backed).unwrap();
         fs::write(&backed, b"damaged").unwrap();
         let kept = library.join(DAMAGED);
         let pending = kept.join(format!(".{}.replace.pending", media.sha256));
