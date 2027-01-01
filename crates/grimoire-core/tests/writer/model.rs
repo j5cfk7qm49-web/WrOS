@@ -823,6 +823,23 @@ impl Edit {
             self.text[y].letters[k..k + n].clone_from_slice(&new.letters);
             return;
         }
+        // Behind a line break there are no items, so the first that's pasted
+        // there is words, and so can those be that count on from it.
+        let item = |p: &Para| matches!(p.block, Block::Number(_));
+        if k == 0 && y > 0 && self.text[y - 1].goes_on && item(&lines[0].0) {
+            for (i, (line, touch)) in lines.iter_mut().enumerate() {
+                if !item(line) {
+                    continue;
+                }
+                if i > 0 && line.block == Block::Number(1) {
+                    break;
+                }
+                let sign = line.block.sign();
+                line.letters.splice(0..0, sign.chars().map(Letter::new));
+                line.block = Block::Text;
+                *touch = Touch::Item;
+            }
+        }
         let mut new = lines.clone();
         let alone: Vec<String> = lines.iter().map(|l| l.0.words()).collect();
         let mut listed = false;
