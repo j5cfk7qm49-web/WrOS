@@ -191,3 +191,47 @@ fn another_notes_links_never_stand_under_this_ones_title() {
     assert!(said(d, "Gamma"), "{}", d.rows().join("\n"));
     assert!(!said(d, "LINKS  1"), "{}", d.rows().join("\n"));
 }
+
+/// A tall window shows more links than there are numbers, with nothing below
+/// them. `Page Down` still gives each one a number.
+#[test]
+fn every_link_in_the_details_gets_a_number_on_some_page() {
+    let ports: Vec<String> = ('A'..='L').map(|c| format!("Port {c}")).collect();
+    let mut all = vec!["Alpha"];
+    all.extend(ports.iter().map(String::as_str));
+    let mut o = outlined("numbers", 150, 60, &all);
+    let d = &mut o.d;
+    let alpha = note(d, "Alpha");
+    for port in &ports {
+        let port = note(d, port);
+        let store = d.app.outline_store_for_test().unwrap();
+        store.add_link(alpha, port).unwrap();
+    }
+    for _ in 0..3 {
+        select(d, "Alpha");
+    }
+    d.key(KeyCode::Char('i'));
+    assert!(said(d, "LINKS  12"), "{}", d.rows().join("\n"));
+    let numbered = |d: &Desk| -> Vec<(char, String)> {
+        let rows = pane(d).into_iter().filter(|r| r.contains("link "));
+        rows.filter_map(|r| {
+            let r = r.trim_start_matches(['│', ' ']).to_string();
+            let number = r.chars().next().filter(char::is_ascii_digit)?;
+            let port = ports.iter().find(|p| r.contains(*p))?;
+            Some((number, port.clone()))
+        })
+        .collect()
+    };
+    let mut seen: Vec<String> = numbered(d).into_iter().map(|(_, port)| port).collect();
+    assert_eq!(seen.len(), 9);
+    d.key(KeyCode::PageDown);
+    let after = numbered(d);
+    seen.extend(after.iter().map(|(_, port)| port.clone()));
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen, ports, "{}", pane(d).join("\n"));
+
+    let (number, port) = after.last().unwrap();
+    d.key(KeyCode::Char(*number));
+    assert!(d.info().contains(&format!("› {port}")), "{}", d.info());
+}

@@ -4788,6 +4788,21 @@ fn r5_retrying_the_last_merge_choice_after_a_save_failure() {
     assert_eq!(fs::read_to_string(&scene).unwrap(), mine);
     assert_eq!(fs::read_to_string(&copy).unwrap(), theirs);
 
+    // Nor are they lost when only the scene itself can't be written.
+    #[cfg(unix)]
+    {
+        let chapter = scene.parent().unwrap();
+        set_mode(chapter, 0o555);
+        d.key(KeyCode::Char('1'));
+        set_mode(chapter, 0o755);
+        assert!(
+            d.app.msg.contains("left both as they were"),
+            "{}",
+            d.app.msg
+        );
+        assert!(matches!(d.app.overlay, Overlay::Merge { .. }));
+    }
+
     d.key(KeyCode::Char('2'));
     assert!(!copy.exists(), "{}", d.screen());
     let merged = fs::read_to_string(&scene).unwrap();
