@@ -88,6 +88,7 @@ fn a_project_is_moved_once() {
     // Without the note, this computer still knows.
     fs::remove_file(old.join(NOTE)).unwrap();
     assert_eq!(moved_to(&old), Some(new.clone()));
+    assert!(!can_move(&old), "it would only be refused");
     assert!(go(&new).unwrap_err().to_string().contains("already"));
     assert_eq!(beside(&old).len(), 2);
 }

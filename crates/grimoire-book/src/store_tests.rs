@@ -181,6 +181,34 @@ fn a_save_cut_off_at_any_byte_loses_nothing() {
     }
 }
 
+/// A save that failed couldn't take back its half, or the saves that came
+/// before are gone.
+#[test]
+fn a_save_never_builds_on_changes_it_does_not_know() {
+    for left in ["half", "nothing", "other"] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        change(&root, WREN, "old", "older");
+        store.take_in(false).unwrap();
+        let path = book_file(&root, CHANGES);
+        let mut all = fs::read(&path).unwrap();
+        match left {
+            "half" => all.extend_from_slice(&all.clone()[..40]),
+            "nothing" => all.clear(),
+            _ => all.truncate(all.len() - 1),
+        }
+        fs::write(&path, all).unwrap();
+        change(&root, WREN, "older", "oldest");
+        store.take_in(false).unwrap();
+        let (state, version) = (store.book.state(), store.book.version());
+        drop(store);
+        let store = Store::open(&root).unwrap();
+        assert_eq!(store.book.state(), state, "{left}");
+        assert_eq!(store.book.version(), version, "{left}");
+    }
+}
+
 #[test]
 fn a_damaged_book_falls_back_to_the_one_before() {
     let dir = tempfile::tempdir().unwrap();
@@ -195,6 +223,7 @@ fn a_damaged_book_falls_back_to_the_one_before() {
     drop(store);
     let path = book_file(&root, BOOK);
     let good = fs::read(&path).unwrap();
+    let mut kept = Vec::new();
     for at in [0, 5, 20, 60, good.len() / 2, good.len() - 1] {
         let mut bad = good.clone();
         bad[at] ^= 0x20;
@@ -206,10 +235,9 @@ fn a_damaged_book_falls_back_to_the_one_before() {
         drop(store);
         // The next opening has nothing to say.
         assert!(Store::open(&root).unwrap().notice.is_none());
-        assert_eq!(
-            fs::read(book_file(&root, "book.damaged.wros")).unwrap(),
-            bad
-        );
+        kept.push(bad);
+        let left: Vec<_> = files(&root).into_values().collect();
+        assert!(kept.iter().all(|bad| left.contains(bad)), "byte {at}");
     }
 }
 
@@ -443,6 +471,39 @@ fn a_scene_put_in_another_chapters_copy_takes_no_other_ones_place() {
     store.take_in(true).unwrap();
     let folder = Reader::default().read(&root).unwrap();
     assert_eq!(store.book.working().prose(), folder.prose());
+}
+
+/// A scene gets its file's name from its ID when nobody described it.
+#[test]
+fn a_scene_typed_into_a_copy_stays_in_its_chapter() {
+    for id in ["foo/bar", "../../notes/bar", "", "a\\b", &"long".repeat(99)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        let before = own(&root);
+        let copy = fs::read_to_string(root.join(STORM)).unwrap();
+        let typed = format!("{copy}\n\n#scene(\"{id}\")\n\nTyped in Typst.\n");
+        fs::write(root.join(STORM), typed).unwrap();
+        let edited = store.edited_copies().unwrap();
+        store.take_copy(&edited[0], guarded).unwrap();
+        let now = own(&root);
+        let new: Vec<&String> = now.keys().filter(|at| !before.contains_key(*at)).collect();
+        assert_eq!(new.len(), 1, "{id}: {new:?}");
+        let at = Path::new(new[0]);
+        assert_eq!(
+            at.parent(),
+            Some(Path::new("manuscript/01-Part/02-Storm")),
+            "{id}"
+        );
+        assert!(
+            fs::read_to_string(root.join(at))
+                .unwrap()
+                .contains("Typed in Typst.")
+        );
+        let state = store.book.state();
+        store.take_in(true).unwrap();
+        assert_eq!(store.book.state(), state, "{id}");
+    }
 }
 
 /// Typst reads an example in backticks, or a comment, as it stands.
@@ -1094,6 +1155,30 @@ fn with_no_good_book_file_left_a_new_one_is_made_from_the_folder() {
         assert!(store.notice.is_none());
         assert_eq!(store.book.working().words(), words);
     }
+}
+
+/// The first damaged one may know the most of the past.
+#[test]
+fn damaged_files_never_replace_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = with_all_three(dir.path());
+    for n in 1..4 {
+        for name in [BOOK, BEFORE, CHANGES] {
+            fs::write(book_file(&root, name), format!("{name}, time {n}")).unwrap();
+        }
+        drop(Store::open(&root).unwrap());
+    }
+    let left: Vec<_> = files(&root).into_values().collect();
+    for n in 1..4 {
+        for name in [BOOK, BEFORE, CHANGES] {
+            let bytes = format!("{name}, time {n}").into_bytes();
+            assert!(left.contains(&bytes), "{name}, time {n}");
+        }
+    }
+    let mut store = Store::open(&root).unwrap();
+    store.forget(false).unwrap();
+    let left = files(&root).into_keys().collect::<Vec<_>>();
+    assert!(!left.iter().any(|at| at.contains("damaged")), "{left:?}");
 }
 
 /// The ID of the first text of a kind.

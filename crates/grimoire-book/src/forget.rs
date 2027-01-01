@@ -592,6 +592,38 @@ mod tests {
         assert_eq!((store.book.state(), store.notice.clone()), (state, None));
     }
 
+    /// The book has them too, once it took in the folder.
+    #[test]
+    fn saved_variants_leave_the_book_too() {
+        for cut in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = project(dir.path());
+            let mut store = talkative(&root);
+            store.take_in(true).unwrap();
+            store.put_together().unwrap();
+            assert!(store.book.state().files.contains_key(DRAFTS[2]));
+            if cut {
+                let note = Note {
+                    number: store.book.number().0,
+                    keep_drafts: false,
+                    drive: false,
+                };
+                let note = serde_json::to_string(&note).unwrap();
+                put(&root, &format!("{DIR}/{NOTE}"), &note);
+                drop(store);
+                store = Store::open(&root).unwrap();
+            } else {
+                store.forget(false).unwrap();
+            }
+            assert_eq!(rare(&root), Vec::<String>::new(), "cut off: {cut}");
+            assert_eq!(count(&root), store.book.number().0);
+            assert!(store.take_in(true).unwrap().texts.is_empty());
+            drop(store);
+            drop(Store::open(&root).unwrap());
+            assert_eq!(rare(&root), Vec::<String>::new(), "cut off: {cut}");
+        }
+    }
+
     #[test]
     fn what_the_writer_put_away_can_stay() {
         let dir = tempfile::tempdir().unwrap();
@@ -677,6 +709,14 @@ mod tests {
             ("01-Harbour.changed-12.typ", true),
             ("01-Harbour (from laptop, 2026-12-24 08-00).typ", true),
             ("01-Harbour (from laptop, 2026-12-24 08-00) 2.typ", true),
+            (
+                "01-Harbour.changed-course (from laptop, 2026-12-24 08-00).typ",
+                true,
+            ),
+            (
+                "01-Harbour (from my.changed-laptop, 2026-12-24 08-00).typ",
+                true,
+            ),
             ("01-Harbour.typ", false),
             ("01-Harbour.changed-.typ", false),
             ("A letter (from Ada, my sister).typ", false),
