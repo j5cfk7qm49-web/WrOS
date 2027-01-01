@@ -343,7 +343,9 @@ fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
 #[test]
 fn a_line_that_starts_with_a_private_note_is_checked_too() {
     for start in ["", "%%check%%", "%%check%% ", "- %%check%%"] {
-        let scene = format!("One.\n\n{start}See [the map]() and [[Nobody]], TK.");
+        let scene = format!(
+            "%%A note that is longer than the lines below it.%%One.\n\n{start}See [the map]() and [[Nobody]], TK."
+        );
         let links = inspect_markdown_links_and_assets(&scene, None, None, &mut Default::default());
         let links = links.unwrap();
         assert_eq!(links.len(), 1, "{scene}");
@@ -366,8 +368,13 @@ fn a_line_that_starts_with_a_private_note_is_checked_too() {
 fn a_picture_beside_a_private_note_is_one_that_prints() {
     let root = crate::atomic::drive::scratch("note-picture");
     std::fs::write(root.join("map.png"), "no picture").unwrap();
-    for line in ["![](map.png)", "%%mine%%![](map.png)", "![](map.png) %%mine%%"] {
-        let found = inspect_markdown_links_and_assets(line, None, Some(&root), &mut Default::default());
+    for line in [
+        "![](map.png)",
+        "%%mine%%![](map.png)",
+        "![](map.png) %%mine%%",
+    ] {
+        let found =
+            inspect_markdown_links_and_assets(line, None, Some(&root), &mut Default::default());
         let found = found.unwrap();
         assert_eq!(found.len(), 1, "{line}");
         assert!(found[0].3.contains("can't be printed"), "{}", found[0].3);
@@ -426,21 +433,13 @@ fn inspect_markdown_links_and_assets(
     project_root: Option<&Path>,
     checked: &mut std::collections::BTreeMap<String, Option<String>>,
 ) -> Result<Vec<(PreflightSeverity, &'static str, usize, String)>> {
-    let mut masked = content.as_bytes().to_vec();
-    for (a, b) in crate::notes::note_ranges(content) {
-        for byte in &mut masked[a..b] {
-            if *byte != b'\n' && *byte != b'\r' {
-                *byte = b' ';
-            }
-        }
-    }
-    let parsed = String::from_utf8(masked)?;
+    let parsed = crate::notes::Public::of(content).text;
     let mut out = Vec::new();
     for (event, range) in Parser::new_ext(&parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
         match event {
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let dest = dest_url.trim();
-                let line = content[..range.start]
+                let line = parsed[..range.start]
                     .bytes()
                     .filter(|&b| b == b'\n')
                     .count()
@@ -490,7 +489,7 @@ fn inspect_markdown_links_and_assets(
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let dest = dest_url.trim();
-                let line = content[..range.start]
+                let line = parsed[..range.start]
                     .bytes()
                     .filter(|&b| b == b'\n')
                     .count()
@@ -517,7 +516,7 @@ fn inspect_markdown_links_and_assets(
                     ));
                 } else if let Some(root) = project_root {
                     let why = if let Some(shown) =
-                        content.lines().nth(line - 1).and_then(pictures::alone)
+                        parsed.lines().nth(line - 1).and_then(pictures::alone)
                     {
                         checked
                             .entry(shown.file.to_owned())
@@ -552,15 +551,7 @@ fn unresolved_wiki_links(
     content: &str,
     known_targets: &BTreeSet<String>,
 ) -> Result<Vec<(usize, String)>> {
-    let mut masked = content.as_bytes().to_vec();
-    for (a, b) in crate::notes::note_ranges(content) {
-        for byte in &mut masked[a..b] {
-            if *byte != b'\n' && *byte != b'\r' {
-                *byte = b' ';
-            }
-        }
-    }
-    let parsed = String::from_utf8(masked)?;
+    let parsed = crate::notes::Public::of(content).text;
     let mut excluded = Vec::new();
     let mut code = false;
     for (event, range) in Parser::new_ext(&parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
@@ -601,7 +592,7 @@ fn unresolved_wiki_links(
                 out.len() < 512 && target.len() <= 4096,
                 "wiki-link review limit exceeded; no partial report"
             );
-            let line = content[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+            let line = parsed[..start].bytes().filter(|&b| b == b'\n').count() + 1;
             out.push((line, target.to_string()));
         }
     }
@@ -609,17 +600,7 @@ fn unresolved_wiki_links(
 }
 
 fn editorial_lines(content: &str) -> BTreeSet<usize> {
-    let mut masked = content.as_bytes().to_vec();
-    for (a, b) in crate::notes::note_ranges(content) {
-        for byte in &mut masked[a..b] {
-            if *byte != b'\n' && *byte != b'\r' {
-                *byte = b' ';
-            }
-        }
-    }
-    let Ok(parsed) = String::from_utf8(masked) else {
-        return BTreeSet::new();
-    };
+    let parsed = crate::notes::Public::of(content).text;
     let mut code = false;
     let mut visible = Vec::new();
     for (event, range) in Parser::new_ext(&parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
@@ -633,7 +614,7 @@ fn editorial_lines(content: &str) -> BTreeSet<usize> {
     let mut lines = BTreeSet::new();
     for (a, b) in crate::notes::tk_ranges(&parsed) {
         if visible.iter().any(|r| r.start <= a && r.end >= b) {
-            lines.insert(content[..a].bytes().filter(|b| *b == b'\n').count() + 1);
+            lines.insert(parsed[..a].bytes().filter(|b| *b == b'\n').count() + 1);
         }
     }
     for range in visible {
@@ -641,7 +622,7 @@ fn editorial_lines(content: &str) -> BTreeSet<usize> {
         for token in parsed[range].split_inclusive(|c: char| !c.is_alphanumeric()) {
             let word = token.trim_end_matches(|c: char| !c.is_alphanumeric());
             if matches!(word, "TODO" | "FIXME") {
-                lines.insert(content[..offset].bytes().filter(|b| *b == b'\n').count() + 1);
+                lines.insert(parsed[..offset].bytes().filter(|b| *b == b'\n').count() + 1);
             }
             offset += token.len();
         }

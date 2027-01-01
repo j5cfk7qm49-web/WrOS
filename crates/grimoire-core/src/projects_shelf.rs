@@ -19,7 +19,15 @@ fn is_directory(path: &Path) -> bool {
 
 /// A book has a manuscript directory; neither directory may be a symlink.
 pub fn is_book(dir: &Path) -> bool {
-    is_directory(dir) && is_directory(&dir.join("manuscript"))
+    is_directory(dir) && is_directory(&dir.join("manuscript")) && !is_copies(dir)
+}
+
+/// A project's plain Typst copies repeat its folders, so there's a manuscript
+/// in them too. WrOS's own file says that the folder is that.
+fn is_copies(dir: &Path) -> bool {
+    dir.file_name().is_some_and(|name| name == "typst")
+        && dir.join("wros.typ").is_file()
+        && (dir.parent()).is_some_and(|project| is_directory(&project.join("manuscript")))
 }
 
 /// Check the nearest existing path before creating any folders. Resolve
@@ -69,14 +77,19 @@ pub fn check_project_destination(root: &Path) -> anyhow::Result<()> {
 }
 
 /// Deletion has no shelf depth or visibility cutoff. Never descend through
-/// a link and never treat an incomplete scan as permission to delete.
+/// a link and never treat an incomplete scan as permission to delete. What's in
+/// the project's own `.grimoire` is part of it: history and recovery repeat its
+/// folders there.
 pub fn check_for_inner_projects(root: &Path) -> anyhow::Result<()> {
     let mut pending = vec![root.to_owned()];
     while let Some(folder) = pending.pop() {
         for entry in fs::read_dir(&folder)? {
             let entry = entry?;
             if entry.file_type()?.is_dir() {
-                if folder != root && entry.file_name() == "manuscript" {
+                if folder == root && entry.file_name() == ".grimoire" {
+                    continue;
+                }
+                if folder != root && entry.file_name() == "manuscript" && !is_copies(&folder) {
                     anyhow::bail!(
                         "Another project is inside this folder at {}",
                         folder.display()

@@ -380,6 +380,56 @@ fn is_sign(token: &str) -> bool {
     token.starts_with(['•', '{']) && matches!(token, "•" | "{.center}" | "{.right}")
 }
 
+/// A scene without its private notes, line for line as it was, and where each
+/// of its places is in the scene. Spaces in a note's stead would make code of
+/// a line that starts with one.
+pub(crate) struct Public {
+    pub text: String,
+    /// Where each piece starts, here and in the scene.
+    pieces: Vec<(usize, usize)>,
+}
+
+impl Public {
+    pub fn of(scene: &str) -> Self {
+        let mut public = Self {
+            text: String::with_capacity(scene.len()),
+            pieces: Vec::new(),
+        };
+        let mut from = 0;
+        for (a, b) in note_ranges(scene) {
+            public.add(scene, from..a);
+            for (i, _) in scene[a..b].match_indices(['\n', '\r']) {
+                public.add(scene, a + i..a + i + 1);
+            }
+            from = b;
+        }
+        public.add(scene, from..scene.len());
+        // The end of both, also when a note is the last thing.
+        public.pieces.push((public.text.len(), scene.len()));
+        public
+    }
+
+    fn add(&mut self, scene: &str, piece: Range<usize>) {
+        if !piece.is_empty() {
+            self.pieces.push((self.text.len(), piece.start));
+            self.text.push_str(&scene[piece]);
+        }
+    }
+
+    /// Where the byte at `at` is in the scene: after a note that comes before it.
+    pub fn start(&self, at: usize) -> usize {
+        let next = self.pieces.partition_point(|&(here, _)| here <= at);
+        let (here, there) = self.pieces[next - 1];
+        there + at - here
+    }
+
+    /// Where something that ends at `at` ends in the scene: before a note that
+    /// comes after it.
+    pub fn end(&self, at: usize) -> usize {
+        at.checked_sub(1).map_or(0, |last| self.start(last) + 1)
+    }
+}
+
 /// `text` with the notes taken out. A line that held nothing but a note goes
 /// with it (and one blank line beside it, so no empty paragraph is left), and
 /// the gap a note leaves mid-sentence is closed to one space.

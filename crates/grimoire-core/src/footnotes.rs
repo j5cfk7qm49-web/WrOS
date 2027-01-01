@@ -42,28 +42,27 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
     let mut code = false;
     // The line of the last definition, and where that was.
     let (mut line, mut counted) = (1, 0);
-    // Preserve source offsets when removing private notes, so a definition
-    // inside a non-exported comment cannot satisfy a public reference.
-    let mut masked = markdown.as_bytes().to_vec();
-    for (start, end) in crate::notes::note_ranges(markdown) {
-        for byte in &mut masked[start..end] {
-            if *byte != b'\n' && *byte != b'\r' {
-                *byte = b' ';
-            }
-        }
-    }
-    let Ok(parsed) = String::from_utf8(masked) else {
-        return analysis;
-    };
-    for (event, range) in Parser::new_ext(&parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
+    // Without the private notes: a definition inside a non-exported comment
+    // cannot satisfy a public reference. Every place below is one in `parsed`
+    // until it goes into the analysis.
+    let public = crate::notes::Public::of(markdown);
+    let parsed = public.text.as_str();
+    for (event, range) in Parser::new_ext(parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_)) => code = true,
             Event::End(TagEnd::CodeBlock) => code = false,
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 let key = normalize(&label);
+                // To the end of its last line, with a private note there. One on
+                // the next line isn't part of it.
+                let last = range.start + parsed[range.clone()].trim_end().len();
+                let end = match parsed[last..range.end].find('\n') {
+                    Some(n) => public.start(last + n) + 1,
+                    None => public.start(range.end),
+                };
                 analysis
                     .definition_ranges
-                    .push((key.clone(), range.clone()));
+                    .push((key.clone(), public.start(range.start)..end));
                 // Use the offset-preserving public source. A private note may
                 // cross a definition boundary; slicing original text first and
                 // then stripping notes can expose its unmatched trailing half.
@@ -75,7 +74,7 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
                     .to_string();
                 #[cfg(test)]
                 COUNTED.set(COUNTED.get() + range.start - counted);
-                let above = &markdown.as_bytes()[counted..range.start];
+                let above = &parsed.as_bytes()[counted..range.start];
                 line += above.iter().filter(|b| **b == b'\n').count();
                 counted = range.start;
                 let definition = FootnoteDef {
@@ -94,8 +93,8 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
             }
             Event::FootnoteReference(label) => analysis.references.push(FootnoteRef {
                 label: label.to_string(),
-                offset: range.start,
-                end_offset: range.end,
+                offset: public.start(range.start),
+                end_offset: public.end(range.end),
             }),
             Event::Text(_) if !code => {
                 if let Some(last) = visible.last_mut().filter(|last| last.end == range.start) {
@@ -133,8 +132,8 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
             }
             analysis.references.push(FootnoteRef {
                 label: label.into(),
-                offset: absolute,
-                end_offset: range.start + end + 1,
+                offset: public.start(absolute),
+                end_offset: public.end(range.start + end + 1),
             });
         }
     }

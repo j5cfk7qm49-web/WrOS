@@ -586,6 +586,24 @@ impl Backups {
             .iter_mut()
             .find_map(|(root, sync)| sync.poll_shelved(root).then(|| root.clone()))
     }
+    /// The syncs kept for the project in the folder `real`, by the name it was
+    /// opened under. An error when one of them still runs.
+    pub(crate) fn shelved_at(&mut self, real: &Path) -> Result<Vec<PathBuf>, ()> {
+        let mut there = Vec::new();
+        for (root, sync) in &mut self.shelved_sync {
+            if std::fs::canonicalize(root).is_ok_and(|r| r == real) {
+                if sync.poll_shelved(root) {
+                    return Err(());
+                }
+                there.push(root.clone());
+            }
+        }
+        Ok(there)
+    }
+    /// What a deleted project's syncs said isn't about the next one in its place.
+    pub(crate) fn forget_shelved(&mut self, roots: &[PathBuf]) {
+        self.shelved_sync.retain(|root, _| !roots.contains(root));
+    }
     /// One line for each project switched away from whose last sync ended without
     /// syncing, said once; its reply is still handled when that project reopens.
     fn shelved_sync_news(&mut self) -> Vec<String> {

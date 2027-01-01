@@ -161,7 +161,7 @@ In *Open another project…*, move to a project and press `x`. A box names the p
 
 If another project is inside the folder, WrOS leaves both alone. Move the inner project out first.
 
-Deleting removes the project's folder and everything in it from this laptop, and it can't be undone here. Backups of it, and any copy on Google Drive, are kept. The project you have open can't be deleted: open another one first.
+Deleting removes the project's folder and everything in it from this laptop, and it can't be undone here. Backups of it, and any copy on Google Drive, are kept. The project you have open can't be deleted: open another one first. If a project is still syncing after you switched away, WrOS asks you to wait for that.
 
 ## Which project opens when WrOS starts
 

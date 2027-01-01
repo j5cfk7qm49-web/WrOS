@@ -330,12 +330,15 @@ impl App {
         }
         grimoire_core::projects_shelf::check_for_inner_projects(&real)
             .map_err(|e| format!("Left {shown} alone. {e}"))?;
+        let syncs = (self.deck.shell.backup.shelved_at(&real))
+            .map_err(|()| format!("{shown} is still syncing · delete it when that finishes"))?;
         let hidden = parent.join(format!(
             ".deleting-{}-{}",
             name.to_string_lossy(),
             std::process::id()
         ));
         fs::rename(&real, &hidden).map_err(|e| format!("couldn't delete {shown}: {e}"))?;
+        self.deck.shell.backup.forget_shelved(&syncs);
         if let Some(state) = &self.state_file {
             books::forget(state, root);
             books::forget(state, &real);
