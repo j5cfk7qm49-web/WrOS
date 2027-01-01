@@ -23,6 +23,31 @@ reviews:
     - "!nixos/firmware/*.txt"
     - "!**/*.lock"
   path_instructions:
+    - path: "**"
+      instructions: |
+        Decided by the owner. Report code that doesn't do this, not the decision itself:
+        - WrOS runs only on Linux (NixOS, x86_64). Code for Windows and macOS only has to compile.
+        - WrOS says "project" where Grimoire, which it is a fork of, says "book".
+        - Sway is the desk, and the plain console is the fallback. There is no other renderer.
+        - Typst makes the PDFs and paperbacks. No PDF is made if Typst says it left words out.
+        - An edit made elsewhere to a project's plain `.typ` copy is offered, never taken silently.
+        - Moving a project to the new format keeps its old folder until the owner deletes it.
+        - "Forget history" clears everything WrOS controls and lists what it can't reach.
+        - The copy on Google Drive isn't encrypted, and the help has to say so plainly.
+        - WrOS may close while a project's folder is away: its words are kept on the computer.
+        - Importing the same thing again makes a second copy, with no question first.
+        - Chapters and parts keep their name exactly as typed. Only the folder's name on disk is tidied.
+        - A numbered list begins only with "1. ". A higher number is an item only if the last item
+          above it, past ordinary paragraphs but not past a heading or scene break, has the number
+          before it. "1984. That was the year" is plain text.
+        - With formatting shown, one line pasted alone on an empty line becomes a heading, list item
+          or quotation. Typed signs, and lines pasted beside other words, stay as words.
+        What matters most, in this order: words a writer could lose, a book file or Drive copy that
+        can't be opened again, a laptop that can't start, sign in, lock or sleep, then the rest.
+    - path: "site/**"
+      instructions: |
+        Grimoire's own site, kept as it came. WrOS neither changes nor publishes it. Report only
+        that a pull request changes something here.
     - path: "{nixos/scripts/**,os/scripts/**,os/helpers/**,crates/wros-sys/**,crates/wros-greeter/**,crates/wros-boot/**}"
       instructions: |
         This code runs as root, as the wros-keys account, or before login. Review it line by line.
