@@ -161,21 +161,23 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
     // What's left of `gap` without the titles, and without the words just before
     // `i` that are too short to look for.
     let stray = |gap: &str, i: usize| {
-        let mut gap = gap.to_string();
-        for title in titles {
-            // A title that is only digits or punctuation (a chapter named after
-            // its number, "3") can sit inside a body word ("w3"); striking it out
-            // would break the word and leave the rest looking like a word from
-            // nowhere. Such a title is no stray word anyway, since the check below
-            // only looks for letters, so leave it where it is.
-            if title.chars().any(char::is_alphabetic) {
-                gap = gap.replace(title.as_str(), " ");
-            }
-        }
         let first = want[..i]
             .iter()
             .rposition(|w| !short(w))
             .map_or(0, |k| k + 1);
+        let shorts = &want[first..i];
+        let mut gap = gap.to_string();
+        for title in titles {
+            // Don't strike out a title that sits inside one of the short
+            // paragraphs we expect here: a chapter titled after its number
+            // ("3" inside "w3") or a one-letter title ("é" inside "éà"). Taking
+            // it out would break the word and leave its rest looking like a word
+            // from nowhere. There the title is part of the word, not a stray.
+            if !title.is_empty() && shorts.iter().any(|w| w.contains(title.as_str())) {
+                continue;
+            }
+            gap = gap.replace(title.as_str(), " ");
+        }
         let mut rest = gap.as_str();
         for words in &want[first..i] {
             if let Some((before, after)) = rest.split_once(words.as_str()) {
