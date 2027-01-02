@@ -100,7 +100,9 @@ pkgs.testers.runNixOSTest {
     installed.wait_until_fails("pgrep -x vlock-main")
     installed.succeed("pgrep -u writer grimoire")
 
-    # 8. Confirm keys typed while locked never reached tty1 or any manuscript file
+    # 8. Confirm keys typed while locked never reached tty1 or any manuscript file. Words are
+    #    saved 2 seconds after the last key, so look once that is over.
+    time.sleep(4)
     tty1_text = installed.get_tty_text("1")
     assert "LEAKED_WHILE_LOCKED" not in tty1_text, tty1_text
     assert "writer-lock-password" not in tty1_text, tty1_text

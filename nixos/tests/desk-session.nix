@@ -475,6 +475,7 @@ pkgs.testers.runNixOSTest {
         desk.send_key("ctrl-alt-tab")
         wait_pair("splitv", 0.60, 0)
         desk.send_key("ctrl-s")
+        time.sleep(4)  # saving has had its time
         desk.fail(marker_in("waterwheel"))
         desk.fail(marker_in("ziggurat"))
 
