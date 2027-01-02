@@ -354,6 +354,21 @@ mod tests {
         );
     }
 
+    fn restored(log: &str) -> bool {
+        log.ends_with("restore 0\nrestore 1\n")
+    }
+
+    #[test]
+    fn r14_cleanup_waits_for_both_outputs_after_setting() {
+        let init = "restore 0\nrestore 1\n";
+        for (a, b) in [(1, 0), (0, 1)] {
+            let first = format!("{init}set 0 65535 65535 65535\nrestore {a}\n");
+            assert!(!restored(&first));
+            assert!(restored(&format!("{first}restore {b}\n")));
+        }
+        assert!(!restored(init));
+    }
+
     #[test]
     fn partial_failure_hotplug_and_disconnect_release_all_outputs() {
         for mode in ["partial", "remove", "disconnect"] {
@@ -362,7 +377,7 @@ mod tests {
             assert!(screen.identity().is_err(), "{mode}");
             drop(screen);
             let deadline = Instant::now() + Duration::from_secs(60);
-            while !server.log().ends_with("restore 0\nrestore 1\n") && Instant::now() < deadline {
+            while !restored(&server.log()) && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let log = server.log();

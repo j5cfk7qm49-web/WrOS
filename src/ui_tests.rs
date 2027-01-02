@@ -19124,6 +19124,29 @@ fn r5_first_copy_notice_accounts_for_low_battery() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn r14_second_does_not_inherit_heading_positions_from_write() {
+    if !shelf_home("r14_second_does_not_inherit_heading_positions_from_write") {
+        return;
+    }
+    let root = book("heading-places", true);
+    fs::write(first_scene(&root), "# Rain\n").unwrap();
+    let mut d = Desk::open(root, 100, 25);
+    d.app.headings = grimoire_core::settings::Headings::Big;
+    d.app.formatting = true;
+    d.app.dress_editors();
+    let mut has_heading = |view| {
+        d.app.desk_view = view;
+        d.term
+            .draw(|f| ui::draw_desk_tile(f, &mut d.app, Some(&mut Vec::new()), None, true, false))
+            .unwrap();
+        (0..25).any(|y| (0..100).any(|x| d.app.big_letters.at(x, y, 0).is_some()))
+    };
+    assert!(has_heading(app::outline::DeskView::Write));
+    assert!(!has_heading(app::outline::DeskView::Second));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn r5_console_heading_keeps_whole_graphemes() {
     if !shelf_home("r5_console_heading_keeps_whole_graphemes") {
         return;

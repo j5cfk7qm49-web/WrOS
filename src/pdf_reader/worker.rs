@@ -2468,6 +2468,44 @@ mod tests {
     const RDF: &str = "<rdf:RDF><prism:doi>10.1000/one</prism:doi></rdf:RDF>";
 
     #[test]
+    fn r14_bad_metadata_header_cannot_revive_an_old_packet() {
+        for body in ["stream \n", "stream\r", ""] {
+            let pdf = format!(
+                "2 0 obj\n{RDF}\nendobj\n3 0 obj\n<< /Type /Metadata >>\n{body}endstream\nendobj"
+            );
+            assert_eq!(read_raw_doi(pdf.as_bytes()), None);
+        }
+    }
+
+    #[test]
+    fn r14_tail_inside_a_stream_keeps_document_details() {
+        let window = 2 * 1024 * 1024;
+        let mut pdf = format!("2 0 obj\n{RDF}\nendobj\n").into_bytes();
+        pdf.resize(window + 10, b' ');
+        pdf.extend_from_slice(b"3 0 obj\n<< /Length 1024 >>\nstream\n");
+        let end = pdf.len() + 1024;
+        pdf.resize(end - 100, b' ');
+        pdf.extend_from_slice(b"<< <rdf:RDF>wrong</rdf:RDF>");
+        pdf.resize(end, b' ');
+        pdf.extend_from_slice(b"\nendstream\nendobj\n");
+        pdf.resize(end - 110 + window, b' ');
+        assert_eq!(read_raw_doi(&pdf).as_deref(), Some("10.1000/one"));
+    }
+
+    #[test]
+    fn r14_fallback_checks_indirect_lengths_before_and_after_the_stream() {
+        let stream = "3 0 obj\n<< /Length 4 0 R >>\nstream\nabc\nendstream\nendobj";
+        let length = "4 0 obj\n+3\nendobj";
+        for pair in [format!("{length}\n{stream}"), format!("{stream}\n{length}")] {
+            let pdf = format!("%PDF-1.5\n2 0 obj\n{RDF}\nendobj\n{pair}\n");
+            assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+            for bad in ["+1", "3 junk", "-3"] {
+                assert_eq!(read_raw_doi(pdf.replace("+3", bad).as_bytes()), None);
+            }
+        }
+    }
+
+    #[test]
     fn r5_pdf_metadata_rewrites_allow_comments_in_the_object_header() {
         for header in [
             "2 % first\n0 obj",

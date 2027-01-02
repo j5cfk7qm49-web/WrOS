@@ -640,6 +640,21 @@ impl Jukebox {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn failed_next_track(&mut self) {
+        let (tx, result) = std::sync::mpsc::channel();
+        tx.send(Err(anyhow!("track missing"))).unwrap();
+        self.started = true;
+        self.playing = Some(0);
+        self.idx = 1;
+        self.download = Some(Download {
+            index: 1,
+            paused: false,
+            result,
+            cancelled: Arc::default(),
+        });
+    }
+
     pub fn queue_len(&self) -> usize {
         self.queue.len()
     }

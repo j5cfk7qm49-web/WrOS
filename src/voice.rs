@@ -941,6 +941,17 @@ mod tests {
     }
 
     #[test]
+    fn r14_only_the_inner_link_protects_sentence_breaks() {
+        let prefix = "[[draft First. ";
+        let line = format!("{prefix}[[people|Rain. Snow]] came.");
+        let parts = sentences(&[line], str::to_owned);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].text, "[[draft First.");
+        assert_eq!(parts[1].start, prefix.len());
+        assert_eq!(parts[1].text, "Rain. Snow came.");
+    }
+
+    #[test]
     fn r4_app_unfinished_links_are_read_without_repeated_scans() {
         let line = "[[draft ".repeat(1000) + "here. Two.";
         LINK_STEPS.set(0);

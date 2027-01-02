@@ -2075,6 +2075,21 @@ mod tests {
     }
 
     #[test]
+    fn r14_retry_after_read_access_returns_without_editing() {
+        let mut red = Laptop::new();
+        let root = red.project("The Lamp");
+        let file = root.join("images/shut.png");
+        fs::write(&file, "shut").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+        red.run();
+        assert_eq!(red.thing(&root).left, 1);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        red.run();
+        assert_eq!(red.thing(&root).left, 0);
+        assert!(!red.copier.stamp(&root).is_empty());
+    }
+
+    #[test]
     fn a_file_nobody_can_read_is_counted_and_doesnt_hold_up_the_rest() {
         let mut red = Laptop::new();
         let lamp = red.project("The Lamp");

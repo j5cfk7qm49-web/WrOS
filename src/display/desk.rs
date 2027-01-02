@@ -2396,6 +2396,41 @@ mod tests {
     }
 
     #[test]
+    fn r14_pointer_keeps_each_offset_through_the_last_move() {
+        if !crate::ui_tests::shelf_home_exact(
+            "display::desk::tests::r14_pointer_keeps_each_offset_through_the_last_move",
+        ) {
+            return;
+        }
+        let (_dir, mut app) = paired_app();
+        let (_, _, [mut primary, _], _wire) = crate::display::bars::two_screens();
+        let window = wayland(&primary).unwrap().id;
+        let mut desk = Desk::default();
+        let movement = |n| InputEvent::Wayland(WindowEvent::PointerMove {
+            window,
+            cell: CellPos { column: 4, row: 1 },
+            pixel: (32 + n, 16 + n),
+        });
+        let mut moves = std::collections::VecDeque::from([movement(3), movement(7)]);
+        app.page_view.in_cell = Some((1, 1));
+        let mut offsets = Vec::new();
+        let last = crate::settle_moves(
+            &mut moves,
+            &mut app,
+            movement(1),
+            |queue| !queue.is_empty(),
+            std::collections::VecDeque::pop_front,
+            |_, app, ev| {
+                desk.input(&mut primary, app, ev);
+                offsets.push(app.page_view.in_cell.unwrap());
+            },
+        );
+        desk.input(&mut primary, &mut app, last.unwrap());
+        offsets.push(app.page_view.in_cell.unwrap());
+        assert_eq!(offsets, [(1, 1), (3, 3), (7, 7)]);
+    }
+
+    #[test]
     fn rc36_cr249_045_inactive_read_updates_pixel_before_click() {
         let (_dir, mut app) = paired_app();
         app.desk_view = DeskView::Write;

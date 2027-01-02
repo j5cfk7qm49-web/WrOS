@@ -96,3 +96,24 @@ impl Backend for Local {
             .collect())
     }
 }
+
+#[test]
+fn r14_delayed_failure_keeps_the_current_track() {
+    struct Queue;
+    impl library::Catalog for Queue {
+        fn fetch(&self, _: usize) -> Result<Vec<library::TrackRef>> {
+            Ok(["Rain", "Snow"]
+                .map(|title| library::TrackRef {
+                    title: title.into(),
+                    artist: String::new(),
+                    duration: 10.0,
+                    url: String::new(),
+                })
+                .into())
+        }
+    }
+    let mut local = Local::new(Box::new(Queue));
+    local.player.ensure_queue().unwrap();
+    local.player.failed_next_track();
+    assert!(matches!(local.state(), Ok(State::Playing(t)) if t.title == "Rain"));
+}

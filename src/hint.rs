@@ -288,6 +288,16 @@ mod tests {
     }
 
     #[test]
+    fn r14_source_shortcuts_include_their_descriptions() {
+        let hits = spots("^Z undo  ^S save", 0, 1, 40);
+        assert_eq!(hits.len(), 2);
+        for ((area, key), (x, c)) in hits.into_iter().zip([(0, 'z'), (9, 's')]) {
+            assert_eq!(area, Rect::new(x, 1, 7, 1));
+            assert_eq!(key, KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL));
+        }
+    }
+
+    #[test]
     fn a_click_lands_on_the_hint_under_it() {
         let s = spots(" Enter save   ↑↓ choose", 10, 5, 60);
         assert_eq!(
