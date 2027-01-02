@@ -422,6 +422,13 @@ fn carry(from: &Path, to: &Path, scene: bool) {
     let _ = fs::create_dir_all(to);
     for entry in own {
         let mut free = to.join(entry.file_name().unwrap_or_default());
+        // What was kept there since, under the same name, stays beside it.
+        if !scene && free.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+            carry(&entry, &free, true);
+            carry(&entry, &free, false);
+            let _ = fs::remove_dir(&entry);
+            continue;
+        }
         // Another one can be from the same second.
         let stamp = entry.file_stem().unwrap_or_default().to_string_lossy();
         let stamp = stamp.split('-').take(3).collect::<Vec<_>>().join("-");
@@ -513,19 +520,25 @@ fn flush_histories(root: &Path, carried: &[Carried]) {
 fn have_moved(
     moves: Vec<(PathBuf, PathBuf, Option<crate::recovery::Which>)>,
 ) -> Vec<(PathBuf, PathBuf)> {
-    let moved = |from: &Path, to: &Path, is: Option<crate::recovery::Which>| {
-        let now = crate::recovery::which(to);
-        let same = now.is_some_and(|now| is.is_some_and(|is| crate::recovery::same_which(now, is)));
-        from != to
-            && now.is_some()
-            && (same
-                || from
-                    .symlink_metadata()
-                    .is_err_and(|e| e.kind() == io::ErrorKind::NotFound))
+    let still = |at: &Path, is: Option<crate::recovery::Which>| {
+        let now = crate::recovery::which(at);
+        now.is_some_and(|now| is.is_some_and(|is| crate::recovery::same_which(now, is)))
     };
-    (moves.into_iter())
+    // A file that was made anew on the way has another number. Its old name is
+    // free then, and no other of these is still where it goes.
+    let gone = |from: &Path| {
+        let there = from.symlink_metadata();
+        there.is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+    };
+    let taken = |to: &Path| moves.iter().any(|(at, _, is)| at == to && still(at, *is));
+    let moved = |from: &Path, to: &Path, is: Option<crate::recovery::Which>| {
+        from != to
+            && crate::recovery::which(to).is_some()
+            && (still(to, is) || gone(from) && !taken(to))
+    };
+    (moves.iter())
         .filter(|(from, to, is)| moved(from, to, *is))
-        .map(|(from, to, _)| (from, to))
+        .map(|(from, to, _)| (from.clone(), to.clone()))
         .collect()
 }
 
@@ -645,27 +658,37 @@ fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
     // A scene before the folder it is in, or it would leave with the folder.
     renames.sort_by_key(|(from, _)| std::cmp::Reverse(from.components().count()));
     let mut out = Vec::new();
-    for (i, (from, to)) in renames.into_iter().enumerate() {
+    for (from, to) in renames {
         let scene = is_scene(from);
         let has = |dir: &PathBuf| has(dir, scene);
-        // Kept under the composed spelling, or under the one on disk if an
-        // older Grimoire wrote it before names were normalised.
-        let old = [dir_for(root, from), history.join(raw_rel(root, from))];
-        let (old, new) = (old.into_iter().find(has), dir_for(root, to));
-        if old.is_none() && !has(&new) {
-            continue;
+        // Kept under the composed spelling, and also under the one on disk if an
+        // older Grimoire wrote some before names were normalised.
+        let (composed, spelled) = (dir_for(root, from), history.join(raw_rel(root, from)));
+        let one = spelled == composed || crate::names::same_file(&spelled, &composed);
+        let mut old = vec![composed.clone()];
+        old.extend((!one).then_some(spelled));
+        old.retain(has);
+        let new = dir_for(root, to);
+        if old.is_empty() {
+            if !has(&new) {
+                continue;
+            }
+            old.push(composed);
         }
-        // A crash can have left one there. It's another scene's.
-        let free = |n: &u32| !history.join(format!(".moving-{i}-{n}")).exists();
-        let n = (1..).find(free).unwrap_or_default();
         let rel = |path: &Path| path.strip_prefix(root).unwrap_or(path).to_path_buf();
-        out.push(Carried {
-            from: rel(&old.unwrap_or_else(|| dir_for(root, from))),
-            over: rel(&history.join(format!(".moving-{i}-{n}"))),
-            to: rel(&new),
-            scene,
-            waited: false,
-        });
+        for old in old {
+            // A crash can have left one there. It's another scene's.
+            let i = out.len();
+            let free = |n: &u32| !history.join(format!(".moving-{i}-{n}")).exists();
+            let n = (1..).find(free).unwrap_or_default();
+            out.push(Carried {
+                from: rel(&old),
+                over: rel(&history.join(format!(".moving-{i}-{n}"))),
+                to: rel(&new),
+                scene,
+                waited: false,
+            });
+        }
     }
     out
 }

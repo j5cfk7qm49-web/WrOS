@@ -504,6 +504,9 @@ pub fn bring(root: &Path, from: &Path) -> Result<String> {
     }
     let stem = crate::names::stem(&from.file_stem().unwrap_or_default().to_string_lossy());
     let ext = picture.facts.kind.ext();
+    // Another window can be putting one in under a name that differs only by
+    // capitals. Without a turn the name is still never one that's taken.
+    let _turn = crate::recovery::take_turn(root).ok();
     for n in 1..10_000 {
         let name = match n {
             1 => format!("{stem}.{ext}"),

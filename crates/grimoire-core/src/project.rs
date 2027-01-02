@@ -230,8 +230,9 @@ impl ProjectMeta {
     fn from_value(v: &Value) -> ProjectMeta {
         let usual = ProjectMeta::default();
         let words = |key, usual| novel_toml::words(v, key).unwrap_or(usual);
-        let count = |key, usual| match novel_toml::figure(v, key) {
-            Some(n) if n >= 0.0 => n as usize,
+        let count = |key, usual| match (v.get(key), novel_toml::figure(v, key)) {
+            (Some(Value::Integer(n)), _) => usize::try_from(*n).unwrap_or(usual),
+            (_, Some(n)) if n >= 0.0 => n as usize,
             _ => usual,
         };
         let empty = Value::Table(toml::Table::new());
