@@ -111,6 +111,8 @@ pub(crate) fn empty_section(
 /// "Chapter" and 2 make "Chapter Two" — how the book names its own divisions,
 /// both when one is created and when the template lays them out.
 pub fn numbered(what: &str, n: usize) -> String {
+    #[cfg(test)]
+    NUMBERED.set(NUMBERED.get() + 1);
     let word: Vec<String> = spell(n)
         .split('-')
         .map(|w| {
@@ -123,6 +125,9 @@ pub fn numbered(what: &str, n: usize) -> String {
         .collect();
     format!("{what} {}", word.join("-"))
 }
+
+#[cfg(test)]
+thread_local! { pub(crate) static NUMBERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 pub fn project_file(root: &Path) -> PathBuf {
     root.join("project.md")

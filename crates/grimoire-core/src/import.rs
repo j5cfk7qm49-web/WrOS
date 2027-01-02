@@ -3888,6 +3888,27 @@ After.";
         assert_eq!(chapters[0].1, ["7. Seven\n\nA pause\n\n8. Eight"]);
     }
 
+    /// A number can have a bracket behind it, wherever the list stands.
+    #[test]
+    fn a_numbered_list_comes_in_with_either_sign() {
+        for list in [
+            "1. First\n2. Second",
+            "  1. First\n  2. Second",
+            "1.\tFirst\n2.\tSecond",
+            "1.   First\n2.   Second",
+            "- Low\n  1. First\n  2. Second",
+            "> 1. First\n> 2. Second",
+            "> Low\n>\n>  1. First\n>  2. Second",
+        ] {
+            let other = list.replace("1.", "1)").replace("2.", "2)");
+            assert_eq!(all_text(&md(&other)), all_text(&md(list)), "{other:?}");
+        }
+        for words in ["He said\n 1\\) First", "1)First", "I had\n2) apples"] {
+            let text = all_text(&md(words));
+            assert!(text.contains(')'), "{words:?}: {text:?}");
+        }
+    }
+
     #[test]
     fn numbered_lists_import_keep_markdown_prose_escaped() {
         use crate::{clean::Block, editor::Editor};
@@ -4250,6 +4271,18 @@ After.";
                 .iter()
                 .any(|(_, scenes)| scenes.iter().any(|s| s.contains("Stone.")))
         );
+    }
+
+    /// 99 numbers were written out for each short paragraph.
+    #[test]
+    fn a_plain_paragraph_is_no_work_for_the_numbers() {
+        use crate::manuscript::NUMBERED;
+        let _ = txt("Twelve\n\nShe waited.");
+        NUMBERED.set(0);
+        let _ = txt("She waited.\n\nShe waited.\n\nShe waited.");
+        assert_eq!(NUMBERED.get(), 0);
+        let d = txt("One\n\nShe waited.\n\nTWO\n\nShe waited.");
+        assert_eq!(chapters_of(&d).len(), 2, "they are counted");
     }
 
     #[test]

@@ -1511,6 +1511,52 @@ mod tests {
         assert_eq!(flushed.last().map(PathBuf::as_path), dest.parent());
     }
 
+    /// The note about it goes only once both new names are on the disk. Before
+    /// that, a power cut can leave nothing under the project's name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_replacement_is_on_the_disk_before_its_note_goes() {
+        use crate::atomic::drive::AT_FLUSH;
+        let root = Fixture::new("replace-flush");
+        let (source, local) = (root.book("Theirs"), root.book("Mine"));
+        put(&source, "scenes/one.md", "theirs");
+        put(&local, "scenes/one.md", "mine");
+        let (home, one) = (root.0.clone(), local.join("scenes/one.md"));
+        let seen = std::rc::Rc::new(std::cell::Cell::new(false));
+        let found = seen.clone();
+        AT_FLUSH.set(Some(Box::new(move |dir| {
+            let noted = || fs::read_dir(&home).unwrap().flatten();
+            let noted = noted().any(|e| crate::atomic::is_displacement(&e.path()));
+            let replaced = fs::read_to_string(&one).is_ok_and(|t| t == "theirs");
+            found.set(found.get() || dir == home && noted && replaced);
+        })));
+        let day = NaiveDate::from_ymd_opt(2027, 1, 1).unwrap();
+        let done = replace_with_copy(&source, &local, day, &AtomicBool::new(false), &mut |_| {});
+        AT_FLUSH.set(None);
+        done.unwrap();
+        assert!(seen.get(), "nothing was flushed while the note was there");
+    }
+
+    /// A slow drive can take long over each folder.
+    #[test]
+    fn a_copy_can_be_stopped_between_two_folders() {
+        use crate::atomic::drive::{AT_FLUSH, FLUSHED};
+        let root = Fixture::new("stop-flush");
+        let source = root.book("Theirs");
+        for n in 0..20 {
+            put(&source, &format!("scenes/{n}/one.md"), "words");
+        }
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let stop = cancel.clone();
+        AT_FLUSH.set(Some(Box::new(move |_| stop.store(true, Ordering::Relaxed))));
+        FLUSHED.take();
+        let dest = root.0.join("Copy");
+        let done = copy_book(&source, &dest, &cancel, &mut |_| {});
+        AT_FLUSH.set(None);
+        assert!(done.is_err() && !dest.exists());
+        assert_eq!(FLUSHED.take().len(), 1);
+    }
+
     #[test]
     fn rc36_maj_c_003_excludes_sync_identity_before_publish() {
         let root = Fixture::new("maj-c-003");

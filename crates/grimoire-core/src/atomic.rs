@@ -1785,6 +1785,12 @@ pub(crate) fn restore_displacement(log: &Path, root: Option<&Path>) -> Option<Pa
 pub fn sync_parent(path: &Path) {
     #[cfg(test)]
     drive::FLUSHED.with_borrow_mut(|all| all.extend(path.parent().map(Path::to_path_buf)));
+    #[cfg(test)]
+    drive::AT_FLUSH.with_borrow_mut(|look| {
+        if let (Some(look), Some(dir)) = (look, path.parent()) {
+            look(dir);
+        }
+    });
     #[cfg(unix)]
     if let Some(dir) = path.parent()
         && let Ok(d) = fs::File::open(if dir.as_os_str().is_empty() {
@@ -1900,6 +1906,9 @@ pub(crate) mod drive {
         pub(crate) static STAGING: Cell<Option<fn(&Path)>> = const { Cell::new(None) };
         /// The drive knows how to get a file onto the disk, and fails at it.
         pub(crate) static FLUSH_FAILS: Cell<bool> = const { Cell::new(false) };
+        /// Look around right before a folder is told to reach the disk.
+        pub(crate) static AT_FLUSH: std::cell::RefCell<Option<Look>> =
+            const { std::cell::RefCell::new(None) };
         /// The folders that were told to reach the disk.
         pub(crate) static FLUSHED: std::cell::RefCell<Vec<std::path::PathBuf>> =
             const { std::cell::RefCell::new(Vec::new()) };
@@ -1912,6 +1921,8 @@ pub(crate) mod drive {
             std::fs::write(to, b"theirs").unwrap();
         }
     }
+
+    type Look = Box<dyn FnMut(&Path)>;
 
     thread_local! { pub(crate) static LATE: Cell<bool> = const { Cell::new(false) }; }
 
