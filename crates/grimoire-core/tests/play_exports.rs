@@ -99,6 +99,18 @@ fn apart(there: &str, want: &[String], at: &str) -> Result<(), Fault> {
 }
 
 #[test]
+fn r13_short_paragraphs_count_once() {
+    for (good, bad, want) in [
+        ("a red lamp", "a a red lamp", ["a", "redlamp"]),
+        ("red lamp ab", "red lamp ab ab", ["redlamp", "ab"]),
+    ] {
+        let want = want.map(String::from);
+        assert!(in_order(good, &want, &[], "test").is_ok());
+        assert!(in_order(bad, &want, &[], "test").is_err());
+    }
+}
+
+#[test]
 fn two_words_that_became_one_are_a_fault() {
     let want = ["the red lamp".to_string()];
     assert!(apart("So the red\nlamp went out.", &want, "a test").is_ok());

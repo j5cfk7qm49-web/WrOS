@@ -998,6 +998,23 @@ mod tests {
     }
 
     #[test]
+    fn r13_long_quoted_replacement() {
+        crate::dice::ends_within(15, || {
+            let words = "'a' ".repeat(200_000);
+            assert!(replaced("Dʼawn", (0, 5), "D'awn", &words) == words);
+        });
+    }
+
+    #[test]
+    fn r13_quotes_around_formatted_names() {
+        for mark in ["*", "**", "_"] {
+            let with = format!("'{mark}D'usk{mark}'");
+            let want = format!("‘{mark}Dʼusk{mark}’");
+            assert_eq!(replaced("“Dʼawn”", (0, 7), "D'awn", &with), want);
+        }
+    }
+
+    #[test]
     fn quotes_around_a_name_with_a_modifier_apostrophe_stay_quotes() {
         let put = |line: &str, with| replaced(line, (0, line.chars().count()), line, with);
         assert_eq!(put("“Dʼawn”", "'D'usk'"), "‘Dʼusk’");

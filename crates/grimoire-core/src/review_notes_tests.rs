@@ -19,6 +19,30 @@ fn add(store: &mut Store<ReviewNotes>, path: &str, text: &str) -> u64 {
 }
 
 #[test]
+fn r13_rejected_chapter_move_checks_each_scene() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::write(root.join("novel.toml"), "title = 'Untitled'").unwrap();
+    let chapter = root.join("chapter");
+    fs::create_dir(&chapter).unwrap();
+    for scene in ["chapter/a.md", "chapter/b.md"] {
+        fs::write(root.join(scene), "Original").unwrap();
+        add(&mut ReviewNotes::load(root).unwrap(), scene, "Original");
+    }
+    AFTER_MOVE_PREPARE.set(Some(|to| {
+        let chapter = to.parent().unwrap().join("chapter");
+        fs::rename(chapter.join("a.md"), chapter.join("old.md")).unwrap();
+        fs::write(chapter.join("a.md"), "Replacement").unwrap();
+        fs::create_dir(to).unwrap();
+        fs::write(to.join("taken"), "Outside").unwrap();
+    }));
+    assert!(tracked_rename(&chapter, &root.join("other")).is_err());
+    let mut store = ReviewNotes::load(root).unwrap();
+    assert_eq!(store.value.register("chapter/b.md").unwrap(), 2);
+    assert!(store.value.register("chapter/a.md").is_err());
+}
+
+#[test]
 fn r5_a_rejected_move_leaves_revision_notes_connected() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

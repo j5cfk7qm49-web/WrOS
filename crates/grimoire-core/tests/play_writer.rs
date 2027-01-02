@@ -10,6 +10,18 @@ use alone::Alone;
 use writer::hunt::{Dice, Round, hunt};
 use writer::page::{Act, Page, Scene, Words, any};
 
+#[test]
+fn r13_typed_bullet_is_literal() {
+    use grimoire_core::clean::Block;
+    use writer::model::{Para, Touch, agree};
+    let want = vec![Para::plain("• ")];
+    let mut page = vec![Para::plain("")];
+    page[0].block = Block::Bullet;
+    let before = vec![Para::plain("•")];
+    assert!(agree(&want, &want, &[Touch::Typed], &before).is_ok());
+    assert!(agree(&page, &want, &[Touch::Typed], &before).is_err());
+}
+
 fn play(acts: &[(Act, u64)], round: &mut Round) {
     let mut alone = Alone::new("");
     let mut scene = Scene::new("");
