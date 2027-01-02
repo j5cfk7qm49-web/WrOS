@@ -323,8 +323,8 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             &mut self.queue,
             &mut self.state,
             Duration::ZERO,
-            true,
         )
+        .map(|_| ())
     }
 
     pub fn flush(&self) -> io::Result<()> {

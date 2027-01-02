@@ -70,8 +70,7 @@ pub(crate) fn poll_queue<State>(
     queue: &mut EventQueue<State>,
     state: &mut State,
     timeout: Duration,
-    allow_empty_read: bool,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     queue
         .dispatch_pending(state)
         .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
@@ -100,17 +99,20 @@ pub(crate) fn poll_queue<State>(
                 // The Rust backend can consume only wl_display.delete_id messages
                 // and reach WouldBlock without dispatching an event.
                 Err(wayland_client::backend::WaylandError::Io(err))
-                    if allow_empty_read && err.kind() == io::ErrorKind::WouldBlock => {}
+                    if err.kind() == io::ErrorKind::WouldBlock => {}
                 Err(err) => return Err(map_wayland_err("Wayland read failed", err)),
             }
             queue
                 .dispatch_pending(state)
                 .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
-        } else {
-            drop(guard);
+            return Ok(true);
+        }
+        // An interrupted poll does not establish that input has drained.
+        if rc < 0 {
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) struct ShmPool {
@@ -865,6 +867,25 @@ impl WaylandPresenter {
         self.state.repeat_info
     }
 
+    /// Before changing a sign-in prompt, also discard input already readable
+    /// on the socket. Never accept a new answer behind a continuous backlog.
+    pub fn drain_prompt_input(&mut self) -> io::Result<()> {
+        for _ in 0..64 {
+            let read = poll_queue(
+                &self.connection,
+                &mut self.queue,
+                &mut self.state,
+                Duration::ZERO,
+            )?;
+            self.drain_input()?;
+            if !read {
+                self.state.xkb.reset_compose();
+                return Ok(());
+            }
+        }
+        Err(io::Error::other("Wayland input did not drain"))
+    }
+
     /// Dispatch pending Wayland traffic and drop only queued keyboard/pointer input,
     /// preserving lifecycle events (Resized, Focus, CloseRequested, FrameDone).
     pub fn drain_input(&mut self) -> io::Result<()> {
@@ -988,29 +1009,7 @@ impl WaylandPresenter {
 
     /// Dispatch pending Wayland events, optionally waiting up to `timeout` for readable input.
     pub fn poll_events(&mut self, timeout: Duration) -> io::Result<Vec<WindowEvent>> {
-        self.poll_window_events(timeout, false)
-    }
-
-    /// Also accept a readable batch that only acknowledges destroyed objects.
-    pub fn poll_events_allow_empty_read(
-        &mut self,
-        timeout: Duration,
-    ) -> io::Result<Vec<WindowEvent>> {
-        self.poll_window_events(timeout, true)
-    }
-
-    fn poll_window_events(
-        &mut self,
-        timeout: Duration,
-        allow_empty_read: bool,
-    ) -> io::Result<Vec<WindowEvent>> {
-        poll_queue(
-            &self.connection,
-            &mut self.queue,
-            &mut self.state,
-            timeout,
-            allow_empty_read,
-        )?;
+        poll_queue(&self.connection, &mut self.queue, &mut self.state, timeout)?;
         self.present_pending()?;
         let mut events = self.state.table.drain_events();
         if !self.state.before_detach.is_empty() {
@@ -1019,6 +1018,14 @@ impl WaylandPresenter {
             return Ok(first);
         }
         Ok(events)
+    }
+
+    /// Kept for callers that explicitly allow delete-only batches.
+    pub fn poll_events_allow_empty_read(
+        &mut self,
+        timeout: Duration,
+    ) -> io::Result<Vec<WindowEvent>> {
+        self.poll_events(timeout)
     }
 
     fn present_pending(&mut self) -> io::Result<()> {
@@ -1654,13 +1661,14 @@ mod tests {
     use wayland_client::{DispatchError, backend::WaylandError};
 
     #[test]
-    fn changing_prompt_discards_keys_waiting_on_the_socket() -> Result<(), Box<dyn std::error::Error>>
-    {
+    fn changing_prompt_discards_keys_waiting_on_the_socket()
+    -> Result<(), Box<dyn std::error::Error>> {
         let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
-        p.state.set_devices(&seat, wl_seat::Capability::Keyboard, &qh);
+        p.state
+            .set_devices(&seat, wl_seat::Capability::Keyboard, &qh);
         let keyboard = p.state.keyboard.as_ref().unwrap().id().protocol_id();
         let id = p
             .state
@@ -1675,12 +1683,15 @@ mod tests {
             std::io::Result::Ok(())
         };
         press(30)?;
-        p.drain_input()?;
+        p.drain_prompt_input()?;
         press(31)?;
         let events = p.poll_events(Duration::ZERO)?;
         assert!(matches!(
             &events[..],
-            [WindowEvent::FocusGained { .. }, WindowEvent::Key { keysym: 31, .. }]
+            [
+                WindowEvent::FocusGained { .. },
+                WindowEvent::Key { keysym: 31, .. }
+            ]
         ));
         Ok(())
     }
@@ -1692,7 +1703,7 @@ mod tests {
         assert!(xkb.load_named_layout("us", "intl"));
         assert!(xkb.load_compose_buffer(b"<dead_acute> <e> : \"\xc3\xa9\" eacute\n".to_vec()));
         assert!(xkb.translate_key(40, true).is_none());
-        p.drain_input()?;
+        p.drain_prompt_input()?;
         let (_, text, _) = p.state.xkb.translate_key(18, true).unwrap();
         assert_eq!(text.as_deref(), Some("e"));
         Ok(())
