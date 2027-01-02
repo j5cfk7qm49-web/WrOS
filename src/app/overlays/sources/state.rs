@@ -314,10 +314,16 @@ pub(super) fn used_keys(project: &Project) -> std::collections::BTreeSet<String>
         .nodes
         .iter()
         .filter(|node| node.kind == Kind::Scene && node.area != Area::Trash)
-        .flat_map(|node| citations::markers(&node.body))
-        .filter_map(|citation| citation.items.ok())
-        .flatten()
-        .map(|cite| cite.key.to_owned())
+        .flat_map(|node| {
+            // Those in private notes too.
+            let public = grimoire_core::notes::covered(&node.body);
+            (citations::markers(&node.body).into_iter())
+                .chain(citations::markers(&public))
+                .filter_map(|citation| citation.items.ok())
+                .flatten()
+                .map(|cite| cite.key.to_owned())
+                .collect::<Vec<_>>()
+        })
         .collect()
 }
 

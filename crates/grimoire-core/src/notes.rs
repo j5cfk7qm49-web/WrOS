@@ -364,6 +364,25 @@ fn may_have_marks(text: &str) -> bool {
     text.contains("%%") || text.contains("TK")
 }
 
+/// The same text with letters in the place of every closed note, for what looks
+/// for code: what a note says starts none. Each place stays where it is.
+pub fn covered(text: &str) -> Cow<'_, str> {
+    let notes = note_ranges(text);
+    let closed = |&&(from, to): &&(usize, usize)| text[from + 2..to].ends_with("%%");
+    if !notes.iter().any(|note| closed(&note)) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = text.as_bytes().to_vec();
+    for &(from, to) in notes.iter().filter(closed) {
+        for byte in &mut out[from..to] {
+            if !matches!(byte, b'\n' | b'\r') {
+                *byte = b'x';
+            }
+        }
+    }
+    Cow::Owned(String::from_utf8_lossy(&out).into_owned())
+}
+
 /// Words, not counting notes or TKs.
 pub fn count_words(text: &str) -> usize {
     if !may_have_marks(text) {

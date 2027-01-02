@@ -320,16 +320,7 @@ pub fn run_unified_preflight(
 fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
     let notes = crate::notes::note_ranges(content);
     let is_open = |&(open, end): &(usize, usize)| !content[open + 2..end].ends_with("%%");
-    // What a closed note says starts no code. Everything stays in its place.
-    let mut public = content.as_bytes().to_vec();
-    for &(from, to) in notes.iter().filter(|note| !is_open(note)) {
-        for byte in &mut public[from..to] {
-            if !matches!(byte, b'\n' | b'\r') {
-                *byte = b'x';
-            }
-        }
-    }
-    let public = String::from_utf8_lossy(&public);
+    let public = crate::notes::covered(content);
     let mut code = Vec::new();
     let mut block = None;
     for (event, range) in Parser::new_ext(&public, Options::ENABLE_FOOTNOTES).into_offset_iter() {

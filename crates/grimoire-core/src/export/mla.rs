@@ -93,7 +93,7 @@ pub(super) fn issues(p: &Project, b: &Book, options: &ExportOptions) -> Vec<Pref
             issues.push(issue);
         }
         let kept = notes::note_ranges(&n.body);
-        for marker in citations::markers(&n.body) {
+        for marker in citations::markers(&notes::covered(&n.body)) {
             if kept
                 .iter()
                 .any(|&(a, z)| marker.range.start < z && a < marker.range.end)
