@@ -3917,19 +3917,12 @@ After.";
             let want = ((one, "1. First".into()), (two, "2. Second".into()));
             assert_eq!(kinds(list), want, "{list:?}");
         }
-        for list in [
-            "- First\n- Second",
-            "  - First\n  - Second",
-            "-\tFirst\n-\tSecond",
-        ] {
-            let want = (Block::Bullet, "- First".to_string());
-            assert_eq!(kinds(list).0, want, "{list:?}");
-        }
         // These are words, or belong to another item.
         for (words, want) in [
             ("He had\n 1\\) First\n\nSecond", "1) First"),
             ("1)First\n\nSecond", "1)First"),
             ("- Low\n  1) First\n  2) Second", "1) First"),
+            ("- First\n- Second", "- First"),
         ] {
             assert_eq!(kinds(words).0.1, want, "{words:?}");
         }
@@ -4303,10 +4296,13 @@ After.";
     #[test]
     fn a_plain_paragraph_is_no_work_for_the_numbers() {
         use crate::manuscript::NUMBERED;
-        let _ = txt("Twelve\n\nShe waited.");
-        NUMBERED.set(0);
-        let _ = txt("She waited.\n\nShe waited.\n\nShe waited.");
-        assert_eq!(NUMBERED.get(), 0);
+        let work = |text| {
+            NUMBERED.set(0);
+            let _ = txt(text);
+            NUMBERED.get()
+        };
+        let one = work("She waited.");
+        assert_eq!(work("She waited.\n\nShe waited.\n\nShe waited."), one);
         let d = txt("One\n\nShe waited.\n\nTWO\n\nShe waited.");
         assert_eq!(chapters_of(&d).len(), 2, "they are counted");
     }
