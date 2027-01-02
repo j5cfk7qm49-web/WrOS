@@ -115,8 +115,9 @@ everything on Google Drive*. It starts only after you say yes there.
 WrOS needs the laptop's saved ID to keep adding to its copies. If the ID file can't be read, WrOS stops and reports the problem.
 
 **The complete copy isn't encrypted.** Anyone who can open your Google account can read it. For a
-copy that only you can read, use the encrypted backups above. It also takes as much room on Drive
-as your files take here. The page says how much that is before you say yes. If it can't read some folders, it says *at least*.
+copy that only you can read, use the encrypted backups above. It also takes about as much room on Drive
+as your files take here, and some more for the copy before it: when a file changes, its older version stays until that copy goes.
+The page says how much your files take before you say yes. If it can't read some folders, it says *at least*.
 
 - WrOS looks for changes every ten minutes, and sends only what is new. The project you have open
   goes first, then Commonplace, then your other projects.
@@ -153,9 +154,9 @@ WrOS leaves them alone and reports the problem.
 **To bring something back,** open Backups › *Bring back from Google Drive* and choose *See which
 copies are on Google Drive*. On a new laptop you can also get there with *File › Open another
 project… › Import a project… › A complete copy on Google Drive*. Each one says its date, its size and the laptop it's from. There can be
-two of each project. WrOS keeps the newest copy and prefers a complete older one.
+two of each project, or three. WrOS keeps the newest copy and the one before. If something was missing in that one, it keeps the last complete one too.
 Keep project sync on until Drive confirms that Forget history has cleared earlier copies. With sync off, old copies can stay on Drive. If the newest copy is
-damaged, try the other one.
+damaged, try another one.
 If several files have the same name, WrOS looks for one that matches the copy. To unpack your notes, you need 512 MiB free plus twice the size of your notes.
 WrOS can keep using a verified file on Drive even if another file has the same name. If a file changes while WrOS is packing it, it may wait for the next copy.
 The latest copy from the same laptop comes first even if its clock went back or you renamed the project.

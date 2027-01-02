@@ -66,7 +66,8 @@ My Novel/
 ```
 
 `book.wros` starts with a line naming the format, its version and a checksum; the rest is Loro's own snapshot.
-A file with an unknown version is refused, never guessed at. One program at a time may write (a lock in the folder).
+A file with an unknown version is refused, never guessed at. One program at a time may write (a lock in the folder). A drive without file locks, such as some network
+drives, can't hold a second program off, only a second window of the same one.
 
 ## In the book file
 

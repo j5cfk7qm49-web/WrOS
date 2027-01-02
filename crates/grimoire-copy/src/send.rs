@@ -400,7 +400,8 @@ pub fn send_recording(
     })
 }
 
-/// Delete what no copy needs any more. Keep the newest copy and a fallback.
+/// Delete what no copy needs any more. Keep the newest copy and the one before.
+/// If something is missing in that one, keep the last complete one too.
 fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) -> Result<()> {
     let good = mine
         .iter()
@@ -410,10 +411,7 @@ fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) ->
     let book = keep.values().map(|m| m.book).max();
     keep.retain(|_, m| Some(m.book) == book);
     // A list with missing files is no fallback either.
-    let mut complete = |m: &Manifest| -> Result<bool> {
-        if !m.waiting.is_empty() {
-            return Ok(false);
-        }
+    let mut all_there = |m: &Manifest| -> Result<bool> {
         for file in &m.files {
             let mark = Mark {
                 size: file.size,
@@ -426,13 +424,18 @@ fn tidy(there: &mut There, device: &str, mine: &[(String, Option<Manifest>)]) ->
         Ok(true)
     };
     if keep.len() == 2
-        && let Some((_, previous)) = good.clone().nth(1)
-        && !complete(previous)?
+        && let Some((before, previous)) = good.clone().nth(1)
     {
-        for (name, older) in good.clone().skip(2) {
-            if Some(older.book) == book && complete(older)? {
-                keep = good.clone().take(1).chain([(name, older)]).collect();
-                break;
+        let there = all_there(previous)?;
+        if !there || !previous.waiting.is_empty() {
+            for (name, older) in good.clone().skip(2) {
+                if Some(older.book) == book && older.waiting.is_empty() && all_there(older)? {
+                    if !there {
+                        keep.remove(before);
+                    }
+                    keep.insert(name, older);
+                    break;
+                }
             }
         }
     }

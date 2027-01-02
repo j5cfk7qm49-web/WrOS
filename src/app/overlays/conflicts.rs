@@ -132,6 +132,8 @@ impl App {
             .iter()
             .find(|p| root.join(&p.parked) == copy)
             .and_then(|p| p.merge_base.as_ref().map(PathBuf::from))
+            // *Forget history* clears it.
+            .filter(|base| base.is_file())
     }
 
     /// Paragraph pieces of the scene against the Drive copy, from their shared base.

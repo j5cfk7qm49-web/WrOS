@@ -62,7 +62,8 @@ views in that split now show one at a time, with their names along the top.
 Press it again for **Show as a stack**, with one name on each line, and once
 more for **Show side by side**, which puts them back as they were.
 
-Click a name to see that view, or use Ctrl-Alt-Tab or Super+1 to Super+4.
+Click a name to see that view. Ctrl-Alt-Tab goes through all of them in order.
+Super+1 to Super+4 go to Write, read, Outline and Study, not to Help or Music.
 If you started typing an accent, Super and a number cancel it.
 Views behind a tab keep their place. **Close this view** closes only the one
 you're looking at. If there are too many views by then to stand side by side, WrOS

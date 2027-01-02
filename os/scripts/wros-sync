@@ -1002,6 +1002,8 @@ class Service:
                 (root / entry['parked']).lstat()
             except FileNotFoundError:
                 continue
+            if entry.get('merge_base') and not Path(entry['merge_base']).is_file():
+                entry = entry | {'merge_base': None}  # cleared with the history
             pending.append(entry)
         summary = {'status': 'synced', 'uploaded': 0, 'downloaded': 0, 'deleted': 0, 'parked': [], 'skipped': [],
                    'deletes': 0, 'pending': [e for e in pending if mergeable(root, e, base)], 'changed': [], 'message': ''}
