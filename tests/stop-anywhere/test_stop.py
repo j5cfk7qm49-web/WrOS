@@ -195,6 +195,11 @@ class Harness(unittest.TestCase):
                 self.assertEqual(watch.wait(), 0)
             self.assertEqual(child.returncode, 0)
 
+    def test_a_watcher_that_cannot_start_is_told_at_once(self):
+        code = "import signal; print('ready', flush=True); input(); signal.pause()"
+        with self.assertRaises(AssertionError):
+            self.trace("true", self.root / "calls", dict(os.environ), code, self.root / "file", "fsync")
+
     def test_write_during_flush_is_not_in_the_snapshot(self):
         # Deliver the flush exit stop only after the second thread writes.
         # The syscall has finished but the watcher hasn't seen its answer.

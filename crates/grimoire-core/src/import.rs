@@ -3175,6 +3175,82 @@ mod tests {
         assert_eq!(two_items("list-round", lists), "Low\n\nHigh");
     }
 
+    /// A list style's numbers come from the list that the style names, and
+    /// that list can change some of its plan.
+    #[test]
+    fn a_word_list_style_keeps_what_its_own_list_changes() {
+        let style = "<w:style w:type='numbering' w:styleId='Steps'><w:name w:val='Steps'/><w:pPr><w:numPr><w:numId w:val='4'/></w:numPr></w:pPr></w:style>";
+        let count = |tag, own: &str, steps: &str| {
+            let lists = format!(
+                "<w:abstractNum w:abstractNumId='0'><w:numStyleLink w:val='Steps'/></w:abstractNum>\
+                <w:abstractNum w:abstractNumId='1'><w:styleLink w:val='Steps'/><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='(%1)'/></w:lvl></w:abstractNum>\
+                <w:num w:numId='3'><w:abstractNumId w:val='0'/>{own}</w:num><w:num w:numId='4'><w:abstractNumId w:val='1'/>{steps}</w:num>"
+            );
+            let item = |words| wps("<w:numPr><w:numId w:val='3'/></w:numPr>", words);
+            let parts = [("word/numbering.xml", &*lists), ("word/styles.xml", style)];
+            let d = word_with(tag, &(item("Low") + &item("High")), &parts);
+            chapters_of(&d)[0].1[0].to_string()
+        };
+        let start =
+            |n| format!("<w:lvlOverride w:ilvl='0'><w:startOverride w:val='{n}'/></w:lvlOverride>");
+        let level = "<w:lvlOverride w:ilvl='0'><w:lvl w:ilvl='0'><w:start w:val='2'/><w:numFmt w:val='decimal'/><w:lvlText w:val='[%1]'/></w:lvl></w:lvlOverride>";
+        assert_eq!(count("steps", "", ""), "(1) Low\n\n(2) High");
+        assert_eq!(count("steps-start", "", &start(5)), "(5) Low\n\n(6) High");
+        assert_eq!(
+            count("steps-own", &start(8), &start(5)),
+            "(8) Low\n\n(9) High"
+        );
+        assert_eq!(count("steps-level", "", level), "[2] Low\n\n[3] High");
+    }
+
+    /// Word numbers a paragraph that names no style as the usual one says.
+    #[test]
+    fn a_word_list_on_the_usual_style_keeps_its_numbers() {
+        let style = "<w:style w:type='paragraph' w:default='1' w:styleId='Normal'><w:name w:val='Normal'/><w:pPr><w:numPr><w:numId w:val='3'/></w:numPr></w:pPr></w:style>";
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='(%1)'/></w:lvl></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>";
+        let without = wps("<w:numPr><w:numId w:val='0'/></w:numPr>", "Plain");
+        let body = wp("Low") + &without + &wps("<w:pStyle w:val='Normal'/>", "High");
+        let parts = [("word/numbering.xml", lists), ("word/styles.xml", style)];
+        let d = word_with("usual-list", &body, &parts);
+        assert_eq!(chapters_of(&d)[0].1, ["(1) Low\n\nPlain\n\n(2) High"]);
+    }
+
+    /// Word leaves out a label that wants the number of a deeper level.
+    #[test]
+    fn a_word_label_with_a_deeper_number_is_left_out() {
+        let lists = |label: &str| {
+            format!(
+                "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='{label}'/></w:lvl></w:abstractNum>\
+                <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>"
+            )
+        };
+        assert_eq!(two_items("list-deep", &lists("%1.%2")), "Low\n\nHigh");
+        assert_eq!(
+            two_items("list-percent", &lists("5% %1:")),
+            "5% 1: Low\n\n5% 2: High"
+        );
+    }
+
+    /// What a list writes are words of the draft too.
+    #[test]
+    fn a_word_label_is_whole_or_the_draft_is_refused() {
+        let lists = |label: &str| {
+            format!(
+                "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='{label}'/></w:lvl></w:abstractNum>\
+                <w:num w:numId='3'><w:abstractNumId w:val='0'/></w:num>"
+            )
+        };
+        let label = "a".repeat(100);
+        assert_eq!(
+            two_items("list-long", &lists(&label)),
+            format!("{label} Low\n\n{label} High")
+        );
+        let label = lists(&"a".repeat(101));
+        let read = std::panic::catch_unwind(|| two_items("list-longer", &label));
+        assert!(read.is_err(), "{read:?}");
+    }
+
     #[test]
     fn r6_text_word_part_headings_keep_their_names_and_annotations() {
         let part = |name| {
