@@ -172,3 +172,31 @@ fn a_chapter_with_too_many_letters_says_so_and_the_pages_stay() {
     };
     assert!(engine.draw(cut).is_some());
 }
+
+/// A camera held upright writes the photo lying down, and says so beside it.
+#[test]
+fn a_photo_kept_smaller_stays_the_right_way_up() {
+    let mut photo = std::io::Cursor::new(Vec::new());
+    // Red at its left, which is the top once it's turned.
+    image::RgbImage::from_fn(400, 200, |x, _| {
+        image::Rgb(if x < 200 {
+            [220, 20, 20]
+        } else {
+            [20, 20, 220]
+        })
+    })
+    .write_to(&mut photo, image::ImageFormat::Jpeg)
+    .unwrap();
+    let mut photo = photo.into_inner();
+    let turned = [
+        b"\xff\xe1\x00\x22Exif\0\0MM\0\x2a\0\0\0\x08\0\x01".as_slice(),
+        b"\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0",
+    ];
+    photo.splice(2..2, turned.concat());
+    let (small, unpacked) = crate::engine::fitted(photo, 100);
+    let small = image::load_from_memory(&small).unwrap().into_rgb8();
+    assert_eq!(small.dimensions(), (50, 100));
+    assert_eq!(unpacked, 50 * 100 * 3);
+    let (top, bottom) = (small.get_pixel(25, 10).0, small.get_pixel(25, 90).0);
+    assert!(top[0] > 180 && bottom[2] > 180, "{top:?} {bottom:?}");
+}

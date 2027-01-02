@@ -2,7 +2,9 @@
 //! It has no packages, no clock, and no files but the pictures it was given.
 
 use crate::protocol::{Letter, MAX_LETTERS, MAX_PAGES, MAX_PIXELS, MAX_SIDE};
+use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, ImageResult};
 use std::collections::HashMap;
+use std::io::Cursor;
 use typst::diag::{FileError, FileResult, SourceDiagnostic, Warned};
 use typst::foundations::{Bytes, Datetime, Duration};
 use typst::layout::{Frame, FrameItem, Point, Transform};
@@ -16,6 +18,13 @@ use typst_render::RenderOptions;
 /// How many layouts Typst remembers its steps from. More makes typing quicker
 /// and takes more memory.
 const REMEMBERS: usize = 5;
+
+/// The longer side of a picture that is kept, in dots. A page shows no more.
+const SIDE: u32 = 1600;
+/// Once the pictures of a chapter take this much unpacked, the ones after them
+/// are kept smaller still.
+const ROOM: usize = 200 * 1024 * 1024;
+const SMALL_SIDE: u32 = 600;
 
 struct Desk {
     library: LazyHash<Library>,
@@ -82,6 +91,8 @@ pub struct Cut {
 
 pub struct Engine {
     desk: Desk,
+    /// What the pictures take, unpacked.
+    unpacked: usize,
     laid: Option<PagedDocument>,
     /// The page drawn last, whole: its number, its scale and its pixels.
     drawn: Option<(u32, u32, Drawn)>,
@@ -109,6 +120,7 @@ impl Engine {
                 chapter: Source::detached(String::new()),
                 pictures: HashMap::new(),
             },
+            unpacked: 0,
             laid: None,
             drawn: None,
         }
@@ -116,7 +128,14 @@ impl Engine {
 
     /// A picture that chapters may show from now on.
     pub fn take_picture(&mut self, name: String, bytes: Vec<u8>) {
-        self.desk.pictures.insert(name, Bytes::new(bytes));
+        let side = if self.unpacked < ROOM {
+            SIDE
+        } else {
+            SMALL_SIDE
+        };
+        let (picture, unpacked) = fitted(bytes, side);
+        self.unpacked += unpacked;
+        self.desk.pictures.insert(name, Bytes::new(picture));
     }
 
     /// Lay the chapter out. If Typst can't read it, say why, and keep the
@@ -264,4 +283,36 @@ impl Engine {
         }
         Some(out)
     }
+}
+
+/// A picture no larger than this, the right way up, and what it takes unpacked.
+/// The chapter says how large it is on the page, so that stays. One that can't
+/// be read stays as it is: Typst says what is wrong with it.
+pub(crate) fn fitted(picture: Vec<u8>, side: u32) -> (Vec<u8>, usize) {
+    match smaller(&picture, side) {
+        Ok((Some(small), unpacked)) => (small, unpacked),
+        Ok((None, unpacked)) => (picture, unpacked),
+        Err(_) => (picture, 0),
+    }
+}
+
+/// Not with Typst's own reader, which would remember the large one.
+fn smaller(picture: &[u8], side: u32) -> ImageResult<(Option<Vec<u8>>, usize)> {
+    let reader = ImageReader::new(Cursor::new(picture)).with_guessed_format()?;
+    let mut decoder = reader.into_decoder()?;
+    let (width, height) = decoder.dimensions();
+    if width.max(height) <= side {
+        return Ok((None, decoder.total_bytes() as usize));
+    }
+    let turned = decoder.orientation()?;
+    let mut small = DynamicImage::from_decoder(decoder)?.thumbnail(side, side);
+    small.apply_orientation(turned);
+    let small = if small.color().has_alpha() {
+        DynamicImage::from(small.into_rgba8())
+    } else {
+        DynamicImage::from(small.into_rgb8())
+    };
+    let mut png = Cursor::new(Vec::new());
+    small.write_to(&mut png, ImageFormat::Png)?;
+    Ok((Some(png.into_inner()), small.as_bytes().len()))
 }
