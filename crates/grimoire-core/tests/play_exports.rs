@@ -63,7 +63,12 @@ fn bare(words: &str) -> String {
             c => out.push(c),
         }
     }
-    out
+    // Compose again at the end so `bare` is idempotent: dropping a star between a
+    // letter and its accent (`o*̈`) leaves them side by side but still apart, and
+    // a second pass would join them. The EPUB and Markdown text is bared once
+    // here and once more inside `in_order`, so without this the two passes differ
+    // and a clean round reads as a lost word (seed 942653).
+    out.nfc().collect()
 }
 
 /// The same with the spaces between words, each as one. A dash goes out with
