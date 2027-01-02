@@ -986,10 +986,15 @@ impl Edit {
         new[end].0.goes_on =
             old.goes_on && !alone && (at > 0 || !rest.is_empty() || new[end - 1].0.goes_on);
         let fresh = !rest.is_empty() && new[end].1 == Touch::Fresh;
+        // What was cut of a heading or an item can be nothing but signs. With
+        // words behind them it's one again, as when they are typed there.
+        let signs = |p: &Para| p.block == Block::Text && all_signs(&p.words().replace('\\', ""));
+        let bare = signs(&new[end].0);
         new[end].0.letters.extend(rest);
+        let again = bare && !signs(&new[end].0) && sign_of(&new[end].0.words()) > 0;
         // Half a sign can meet the other half: "1" before ". ".
         let met = new[end].0.block == Block::Text && at > 0 && at < sign_of(&new[end].0.words());
-        if fresh || met {
+        if fresh || met || again {
             new[end].1 = Touch::Either;
         }
         self.put(y..y + 1, new);
