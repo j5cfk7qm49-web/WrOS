@@ -302,3 +302,45 @@ fn r2_box_details_warning() {
     let d = in_the_newest(&root, 120, 40);
     assert!(d.shows("scene details"), "{}", d.screen());
 }
+
+#[test]
+fn r14_session_names_the_removed_scene_at_a_reused_path() {
+    if !shelf_home("sessions::r14_session_names_the_removed_scene_at_a_reused_path") {
+        return;
+    }
+    let (root, scene) = two_sessions("removed-title").unwrap();
+    fs::remove_file(&scene).unwrap();
+    sessions::commit_session(&root, chrono::Local::now()).unwrap();
+    fs::write(&scene, "---\ntitle: The Lantern\n---\nA light.").unwrap();
+    let mut d = desk(&root, 100, 32);
+    d.app.open_sessions();
+    d.key(KeyCode::Enter);
+    assert!(d.shows("The Crossing"), "{}", d.screen());
+    d.key(KeyCode::Enter);
+    assert!(d.shows("THE CROSSING"), "{}", d.screen());
+}
+
+#[test]
+fn r14_session_names_and_restores_a_scene_moved_twice() {
+    if !shelf_home("sessions::r14_session_names_and_restores_a_scene_moved_twice") {
+        return;
+    }
+    let (root, scene) = two_sessions("twice-moved").unwrap();
+    let renamed = scene.with_file_name("08-River.md");
+    fs::rename(&scene, &renamed).unwrap();
+    sessions::commit_session(&root, chrono::Local::now()).unwrap();
+    let moved = root.join("manuscript/05-Quay.md");
+    fs::rename(&renamed, &moved).unwrap();
+    sessions::commit_session(&root, chrono::Local::now()).unwrap();
+    fs::write(&moved, FIRST).unwrap();
+    fs::write(&renamed, "---\ntitle: The Lantern\n---\nA light.").unwrap();
+    let mut d = desk(&root, 100, 32);
+    d.app.open_sessions();
+    d.keys(&[KeyCode::Down, KeyCode::Enter]);
+    let list = d.screen();
+    d.keys(&[KeyCode::Enter, KeyCode::Char('b')]);
+    assert_eq!(said_and_wrote(&mut d, &moved), SECOND, "{}", d.app.msg);
+    assert!(!scene.exists());
+    assert!(fs::read_to_string(renamed).unwrap().contains("A light."));
+    assert!(list.contains("The Crossing"), "{list}");
+}
