@@ -710,6 +710,41 @@ fn emptying_the_trash_of_a_book_thats_away_deletes_nothing() {
 /// A new book's first scenes are all alike, and none is another one moved: when
 /// the open one is deleted elsewhere, its words don't land in the next chapter.
 #[test]
+fn undo_does_not_cross_a_scene_that_disappeared_and_was_replaced() {
+    if !shelf_home("keeping::undo_does_not_cross_a_scene_that_disappeared_and_was_replaced") {
+        return;
+    }
+    let root = book("reused-scene", true);
+    let scene = first_scene(&root);
+    fs::write(&scene, "The old lantern.").unwrap();
+    let mut d = Desk::open(root, 120, 35);
+    d.key(KeyCode::Tab);
+    d.typed("Cold ");
+    assert!(d.app.commit_saves());
+    let open = |d: &mut Desk, path: &Path| {
+        let i = d.app.project.nodes.iter().position(|n| n.path == path).unwrap();
+        d.app.reveal(i);
+        d.app.focus = Focus::Tree;
+        d.key(KeyCode::Enter);
+        assert_eq!(d.app.open, Some(i));
+    };
+    let other = d.app.project.nodes.iter().find(|n| {
+        n.kind == grimoire_core::project::Kind::Scene && n.path != scene
+    }).unwrap().path.clone();
+    open(&mut d, &other);
+    fs::remove_file(&scene).unwrap();
+    d.app.reload_tree().unwrap();
+    assert!(!d.app.project.nodes.iter().any(|n| n.path == scene));
+    fs::write(&scene, "Fresh snow.").unwrap();
+    d.app.reload_tree().unwrap();
+    open(&mut d, &scene);
+    let now = d.app.editor.text();
+    assert!(now.contains("Fresh snow."));
+    d.ctrl('z');
+    assert_eq!(d.app.editor.text(), now);
+}
+
+#[test]
 fn a_scene_deleted_elsewhere_is_not_taken_for_another_empty_one() {
     let root = book("alike", true);
     let scene = first_scene(&root);
