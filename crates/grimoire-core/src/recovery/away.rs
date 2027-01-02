@@ -580,17 +580,16 @@ impl Record {
         let id = crate::sessions::id_of(&p.root);
         let same_id = id.as_deref().is_some_and(|id| self.has_id(id));
         let real = |p: &Path| fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        // Another window can have given it a new one that this one never
+        // heard of. It's still this folder, with the same scenes.
+        let here = directory(&p.root);
+        let same_folder =
+            same_directory(here.as_deref(), self.directory.as_deref()) && self.looks_the_same(p);
         if names::same_path(&real(&p.root), &real(old)) {
-            // Another window can have given it a new one that this one never
-            // heard of. It's still this folder, with the same scenes.
-            let here = directory(&p.root);
-            let same_folder = same_directory(here.as_deref(), self.directory.as_deref());
             if self.id.is_some() && id.is_some() {
-                return same_id || same_folder && self.looks_the_same(p);
+                return same_id || same_folder;
             }
-            return same_id
-                || self.shares_a_scene(p)
-                || (self.id.is_none() && same_folder && self.looks_the_same(p));
+            return same_id || self.shares_a_scene(p) || (self.id.is_none() && same_folder);
         }
         // At another place, nothing of it is left at the old one, or `p` could
         // be a copy.
@@ -599,7 +598,7 @@ impl Record {
             _ => self.scenes.keys().any(|at| old.join(at).is_file()),
         };
         let no_ids = self.id.is_none() || id.is_none();
-        !still_there && (same_id || (no_ids && self.shares_a_scene(p)))
+        !still_there && (same_id || same_folder || (no_ids && self.shares_a_scene(p)))
     }
 
     /// Not a short one: every new project starts out with the same page.

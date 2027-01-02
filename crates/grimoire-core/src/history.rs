@@ -465,7 +465,8 @@ pub(crate) fn while_moving<T>(
     // The note about histories that wait for room stays if this one can't be
     // written. Then the move is only less safe from a power cut.
     let waiting = still_waiting(&root);
-    if follow || !waiting.is_empty() {
+    let noted = follow || !waiting.is_empty();
+    if noted {
         let rel = |path: &Path| path.strip_prefix(&root).unwrap_or(path).to_path_buf();
         let moves = moves.iter().map(|(from, to, is)| (rel(from), rel(to), *is));
         if !waiting.is_empty() {
@@ -475,7 +476,7 @@ pub(crate) fn while_moving<T>(
         }
     }
     let done = files();
-    if follow {
+    if noted {
         // The next note says that the scenes have moved.
         flush(renames.iter().flat_map(|(from, to)| [from, to]));
     }
@@ -671,6 +672,14 @@ fn carried(root: &Path, renames: &[(PathBuf, PathBuf)]) -> Vec<Carried> {
 
 fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
     let at = |path: &Path| root.join(path);
+    // Without a note they go back, each unless another is there by now.
+    let go_back = || {
+        for one in &carried {
+            if has(&at(&one.over), one.scene) && !has(&at(&one.from), one.scene) {
+                carry(&at(&one.over), &at(&one.from), one.scene);
+            }
+        }
+    };
     let mut left = carried.clone();
     if !waiting && !carried.is_empty() {
         let waited = !still_waiting(root).is_empty();
@@ -695,6 +704,9 @@ fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
                     .iter()
                     .any(|other| other.to == one.from && other.scene == one.scene)
             {
+                if !noted {
+                    go_back();
+                }
                 flush_histories(root, &carried);
                 return;
             }
@@ -707,6 +719,9 @@ fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
             // A scene can take free version names. A folder cannot merge
             // occupied child directories. Retry isolation before publishing.
             if !one.scene && has(&at(&one.to), false) {
+                if !noted {
+                    go_back();
+                }
                 flush_histories(root, &carried);
                 return;
             }
@@ -722,17 +737,12 @@ fn carry_all(root: &Path, carried: Vec<Carried>, waiting: bool) {
     }
     flush_histories(root, &carried);
     // No room where one goes, say on a full disk. The note brings it there
-    // later. Without a note it goes back, unless another is there by now.
+    // later.
     let log = root.join(".grimoire/history").join(MOVING);
-    let has = |dir: &Path, one: &Carried| has(&at(dir), one.scene);
     if left.iter().any(|one| waits(root, one)) && log.symlink_metadata().is_ok() {
         return;
     }
-    for one in &carried {
-        if has(&one.over, one) && !has(&one.from, one) {
-            carry(&at(&one.over), &at(&one.from), one.scene);
-        }
-    }
+    go_back();
     drop_note(root);
 }
 

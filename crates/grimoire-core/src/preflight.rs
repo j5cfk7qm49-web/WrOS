@@ -318,9 +318,21 @@ pub fn run_unified_preflight(
 /// it export. Markers are paired exactly as export pairs them; one inside code
 /// is not reported.
 fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
+    let notes = crate::notes::note_ranges(content);
+    let is_open = |&(open, end): &(usize, usize)| !content[open + 2..end].ends_with("%%");
+    // What a closed note says starts no code. Everything stays in its place.
+    let mut public = content.as_bytes().to_vec();
+    for &(from, to) in notes.iter().filter(|note| !is_open(note)) {
+        for byte in &mut public[from..to] {
+            if !matches!(byte, b'\n' | b'\r') {
+                *byte = b'x';
+            }
+        }
+    }
+    let public = String::from_utf8_lossy(&public);
     let mut code = Vec::new();
     let mut block = None;
-    for (event, range) in Parser::new_ext(content, Options::ENABLE_FOOTNOTES).into_offset_iter() {
+    for (event, range) in Parser::new_ext(&public, Options::ENABLE_FOOTNOTES).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_)) => block = Some(range.start),
             Event::End(TagEnd::CodeBlock) => {
@@ -332,10 +344,9 @@ fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
             _ => {}
         }
     }
-    let notes = crate::notes::note_ranges(content);
-    let (open, _) = notes.into_iter().find(|&(open, end)| {
-        !content[open + 2..end].ends_with("%%") && !code.iter().any(|r| r.contains(&open))
-    })?;
+    let (open, _) = notes
+        .into_iter()
+        .find(|note| is_open(note) && !code.iter().any(|r| r.contains(&note.0)))?;
     Some(content[..open].bytes().filter(|&b| b == b'\n').count() + 1)
 }
 
