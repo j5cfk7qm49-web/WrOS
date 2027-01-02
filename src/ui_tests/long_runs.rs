@@ -4,6 +4,7 @@
 
 use super::player_faults::{open_all, outline, pick, small};
 use super::*;
+use crate::palette::Action;
 
 /// A scene goes to the Trash, and then the part it was in. The chapter is
 /// brought back out of that part, and then the scene. The scene isn't in its
@@ -76,4 +77,51 @@ fn a_moved_project_is_found_when_its_disk_has_another_number() {
     fs::write(&record, moved.to_string()).unwrap();
     assert_eq!(crate::books::last(&state), Some(to));
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// They make a scene, write in it, and replace a word in the whole project.
+/// Then they make another scene, which reads the project again. Ctrl-Z in the
+/// outline takes that scene back, but not the replacement: "1 scene changed
+/// since, left as it is", and nobody changed it. The same in an older scene
+/// when it begins with an empty line.
+#[test]
+fn a_replacement_is_undone_in_a_scene_made_today() {
+    let scene = |d: &mut Desk, title: &str| {
+        pick(d, "Ferry", 0);
+        d.key(KeyCode::Char('n'));
+        d.typed(title);
+        d.key(KeyCode::Enter);
+        open_all(d);
+    };
+    for made in [true, false] {
+        let scenes = [("Ferry", "The boat burned."), ("Lamp", "It burned.")];
+        let mut d = small("replace-today", &scenes[..2 - usize::from(made)]);
+        if made {
+            scene(&mut d, "Lamp");
+        }
+        pick(&mut d, "Lamp", 0);
+        d.key(KeyCode::Enter);
+        if made {
+            d.typed("It burned.");
+        } else {
+            d.key(KeyCode::Enter);
+        }
+        d.run(Action::FindInBook);
+        d.typed("burned");
+        d.key(KeyCode::Tab);
+        d.typed("sank");
+        d.ctrl('r');
+        d.keys(&[KeyCode::Char('y'), KeyCode::Esc, KeyCode::Esc]);
+        scene(&mut d, "Storm");
+        for _ in 0..2 {
+            pick(&mut d, "Ferry", 0);
+            d.ctrl('z');
+            open_all(&mut d);
+        }
+        assert!(!outline(&d).contains(&"Storm".to_string()));
+        for (title, words) in scenes {
+            let node = d.app.project.nodes.iter().find(|n| n.title == title);
+            assert_eq!(node.unwrap().body.trim(), words, "{}", d.app.msg);
+        }
+    }
 }
