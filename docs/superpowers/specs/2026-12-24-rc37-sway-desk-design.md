@@ -49,7 +49,7 @@ those belong to the app and not to the window.
 | Tabs and stacks are sway layouts | WrOS draws the strip | Above |
 | Music in sway's scratchpad | A box over the desk, and also a view | Above |
 | Floating boxes are sway windows named `wros.grimoire.box` | Layer-shell surfaces | No sway rules, can't be tiled or lost |
-| A view can be open once on each desk | A view is open once in all | The app has one place in a book and one cursor in a scene. Two of the same would fight over them. Opening a view that's on another desk goes there |
+| A view can be open once on each desk | A view is open once in all | The app has one place in a project and one cursor in a scene. Two of the same would fight over them. Opening a view that's on another desk goes there |
 | Each screen has its own desks | A desk covers all screens | One arrangement to think about, and the keys for moving around cross screens |
 | Unplugged screen: its desks go past the limit of four for a while | They wait in the saved setup | Each screen setup has its own arrangements. Views from the unplugged screen come back with it. Nothing is open only there: the same views can be opened on the screen that's left |
 | New views everywhere | The console gets none of them | It shows one view at a time, with the boxes it has |

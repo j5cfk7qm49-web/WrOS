@@ -2436,6 +2436,33 @@ fn book_let_go(root: &std::path::Path) -> grimoire_book::store::Store {
     }
 }
 
+/// An older version from Scene history is in the book file too, also after the project was closed.
+#[test]
+fn a_restored_version_is_in_the_book_file() {
+    let (mut desk, _dir) = with_book_file("restored-in-the-book");
+    let scene = first_scene(&desk.root);
+    let now = "Wren lit the lamp.\n";
+    grimoire_core::history::snapshot(&desk.root, &scene, now, None).unwrap();
+    assert!(!plain_copies(&desk.root).contains("Wren lit the lamp."));
+    desk.app.run_action(palette::Action::History);
+    desk.key(KeyCode::Enter);
+    assert!(desk.app.prepare_sync_after_close(), "{}", desk.app.msg);
+    let end = Instant::now() + Duration::from_secs(60);
+    desk.app.finish_sync_after_close(end);
+    assert_eq!(std::fs::read_to_string(&scene).unwrap(), now);
+    drop(desk.app.book_file.take());
+    drop(book_let_go(&desk.root));
+    let copies = plain_copies(&desk.root);
+    assert!(copies.contains("Wren lit the lamp."), "{copies}");
+    assert!(!copies.contains("The book is open."), "{copies}");
+
+    // What the book file says goes into the folder when the project opens again.
+    let _book = crate::book_file::BookFile::start(&desk.root);
+    let project = project::Project::load(&desk.root).unwrap();
+    let node = project.nodes.iter().find(|n| n.path == scene).unwrap();
+    assert_eq!(node.body, now);
+}
+
 #[test]
 fn closing_takes_the_last_words_into_the_book_before_the_final_sync() {
     for already_syncing in [false, true] {
