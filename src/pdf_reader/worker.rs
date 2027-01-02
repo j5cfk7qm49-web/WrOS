@@ -1279,12 +1279,16 @@ fn read_active_catalog_xmp(
     };
     let &meta_offset = offsets.get(&meta_ref)?;
     let meta_raw = read_slice_at(source, meta_offset, max_packet + 4096)?;
-    let (dict_start, dict_end) = parse_pdf_dict_slice(&meta_raw)?;
+    let Some((dict_start, dict_end)) = parse_pdf_dict_slice(&meta_raw) else {
+        return Some(Default::default());
+    };
     let dict = &meta_raw[dict_start..dict_end];
     if find_top_level_dict_value(dict, b"/Filter").is_some() {
         return Some((XmpMetadata::default(), ShortenedMetadata::default()));
     }
-    let data_start = stream_data_start(&meta_raw, dict_end)?;
+    let Some(data_start) = stream_data_start(&meta_raw, dict_end) else {
+        return Some(Default::default());
+    };
     let rest = &meta_raw[data_start..];
     let Ok(declared) = parse_stream_length(dict, |id| {
         let raw = read_indirect_object(source, &offsets, id, 256)?;
@@ -1363,6 +1367,71 @@ impl<'a> FoundPackets<'a> {
     }
 }
 
+/// A gap can hide the beginning of a stream. If the first stream boundary
+/// is a closing one, resume at its end, past any apparent PDF or XML in it.
+fn tail_start(buf: &[u8]) -> usize {
+    let mut gap_end = 0;
+    for (at, &byte) in buf.iter().enumerate() {
+        if byte == b'>' && buf[at..].starts_with(b">>") {
+            let next = skip_pdf_gap(buf, at + 2, &mut gap_end);
+            if pdf_keyword(buf, next, b"stream") {
+                break;
+            }
+        }
+        if byte == b'e' && pdf_keyword(buf, at, END_STREAM) {
+            let end = skip_pdf_gap(buf, at + END_STREAM.len(), &mut gap_end);
+            if pdf_keyword(buf, end, b"endobj") {
+                return end + b"endobj".len();
+            }
+        }
+    }
+    0
+}
+
+/// A forward reference needs a candidate before we can skip the data.
+/// Index small integer objects once. Don't trust a candidate until the
+/// ordinary scan also reaches its header outside strings and streams.
+#[derive(Default)]
+struct Lengths {
+    candidates: std::collections::HashMap<(u32, u16), Option<usize>>,
+    seen: std::collections::HashMap<(u32, u16), Option<usize>>,
+    used: std::collections::HashSet<(u32, u16)>,
+}
+
+fn integer_object(buf: &[u8], after: usize) -> Option<usize> {
+    let (len, end) = parse_length_at(buf, after)?;
+    pdf_keyword(buf, skip_pdf_ws(buf, end), b"endobj").then_some(())?;
+    len.try_into().ok()
+}
+
+impl Lengths {
+    fn resolve(&mut self, buf: &[u8], id: (u32, u16)) -> Option<usize> {
+        if self.used.is_empty() {
+            for (pos, &b) in buf.iter().enumerate() {
+                if b.is_ascii_digit() && (pos == 0 || pdf_word_end(buf[pos - 1])) {
+                    let part = &buf[pos..buf.len().min(pos + 256)];
+                    if let Some((key, after)) = object_header(part, 0)
+                        && let Some(len) = integer_object(part, after)
+                    {
+                        self.candidates
+                            .entry(key)
+                            .and_modify(|v| *v = None)
+                            .or_insert(Some(len));
+                    }
+                }
+            }
+        }
+        self.used.insert(id);
+        self.candidates.get(&id).copied().flatten()
+    }
+
+    fn confirmed(&self) -> bool {
+        self.used
+            .iter()
+            .all(|id| self.seen.get(id) == self.candidates.get(id))
+    }
+}
+
 /// Without an object list, accept only packets that agree after rewrites.
 /// Each window starts a new scan. Only object identities cross a gap.
 fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&str> {
@@ -1370,6 +1439,11 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
     let mut inside_data_until = 0u64;
     for (window, (offset, buf)) in windows.iter().enumerate() {
         let mut pos = (inside_data_until.saturating_sub(*offset)).min(buf.len() as u64) as usize;
+        if window > 0 && pos == 0 {
+            pos = tail_start(buf);
+        }
+        let searchable = &buf[pos..];
+        let mut lengths = Lengths::default();
         found.object(None);
         let mut scan = XmpScan::default();
         while pos < buf.len() {
@@ -1385,16 +1459,13 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                     let Some((_, end)) = parse_pdf_dict_slice(&buf[pos..]) else {
                         // A dictionary can straddle the gap. Its object header
                         // already invalidated an earlier version, if any.
-                        if window + 1 < windows.len() {
+                        if windows.len() > 1 {
                             break;
                         }
                         return None;
                     };
                     let dict = &buf[pos..pos + end];
                     pos += end;
-                    let Some(data) = stream_data_start(buf, pos) else {
-                        continue;
-                    };
                     let typed = find_top_level_dict_value(dict, b"/Type")
                         .filter(|&at| dict.get(at) == Some(&b'/'))
                         .map(|at| decode_pdf_name_at(dict, at).0);
@@ -1402,7 +1473,14 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                     if let Some(id) = found.header.filter(|_| metadata) {
                         found.named.insert(id, None);
                     }
-                    let declared = parse_stream_length(dict, |_| None).ok()?;
+                    let Some(data) = stream_data_start(buf, pos) else {
+                        if metadata || pdf_keyword(buf, skip_pdf_ws(buf, pos), b"stream") {
+                            return None;
+                        }
+                        continue;
+                    };
+                    let declared =
+                        parse_stream_length(dict, |id| lengths.resolve(searchable, id)).ok()?;
                     let rest = &buf[data..];
                     if let Some(len) = declared {
                         if len > rest.len() {
@@ -1443,6 +1521,12 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                         if let Some(old) = found.named.get_mut(&id) {
                             *old = None;
                         }
+                        let value = integer_object(buf, after);
+                        lengths
+                            .seen
+                            .entry(id)
+                            .and_modify(|v| *v = None)
+                            .or_insert(value);
                         found.object(Some(id));
                         pos = after;
                     } else {
@@ -1451,6 +1535,9 @@ fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&st
                 }
                 _ => pos += 1,
             }
+        }
+        if !lengths.confirmed() {
+            return None;
         }
     }
     let mut agreed = found.unnamed;
@@ -2485,7 +2572,7 @@ mod tests {
         pdf.extend_from_slice(b"3 0 obj\n<< /Length 1024 >>\nstream\n");
         let end = pdf.len() + 1024;
         pdf.resize(end - 100, b' ');
-        pdf.extend_from_slice(b"<< <rdf:RDF>wrong</rdf:RDF>");
+        pdf.extend_from_slice(b"stream << <rdf:RDF>wrong</rdf:RDF>");
         pdf.resize(end, b' ');
         pdf.extend_from_slice(b"\nendstream\nendobj\n");
         pdf.resize(end - 110 + window, b' ');
@@ -2496,6 +2583,10 @@ mod tests {
     fn r14_fallback_checks_indirect_lengths_before_and_after_the_stream() {
         let stream = "3 0 obj\n<< /Length 4 0 R >>\nstream\nabc\nendstream\nendobj";
         let length = "4 0 obj\n+3\nendobj";
+        for fake in [format!("({length})"), format!("{length}\n{length}")] {
+            let pdf = format!("2 0 obj\n{RDF}\nendobj\n{stream}\n{fake}");
+            assert_eq!(read_raw_doi(pdf.as_bytes()), None);
+        }
         for pair in [format!("{length}\n{stream}"), format!("{stream}\n{length}")] {
             let pdf = format!("%PDF-1.5\n2 0 obj\n{RDF}\nendobj\n{pair}\n");
             assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));

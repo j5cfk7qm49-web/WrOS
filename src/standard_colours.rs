@@ -355,7 +355,9 @@ mod tests {
     }
 
     fn restored(log: &str) -> bool {
-        log.ends_with("restore 0\nrestore 1\n")
+        log.split_once("set ").is_some_and(|(_, after)| {
+            after.contains("restore 0\n") && after.contains("restore 1\n")
+        })
     }
 
     #[test]
@@ -381,11 +383,7 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(5));
             }
             let log = server.log();
-            let after_write = &log[log.find("set ").unwrap()..];
-            assert!(
-                after_write.contains("restore 0\n") && after_write.contains("restore 1\n"),
-                "{mode}: {log}"
-            );
+            assert!(restored(&log), "{mode}: {log}");
         }
     }
 }

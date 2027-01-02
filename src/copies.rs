@@ -635,8 +635,10 @@ impl Kept {
     /// Empty when it's time to look at everything again.
     fn stamp(&self, root: &Path) -> String {
         let thing = self.things.get(root).filter(|t| {
-            t.made
-                .is_some_and(|made| (Utc::now() - made).abs() < LOOK_AGAIN)
+            t.left == 0
+                && t.waiting == 0
+                && t.made
+                    .is_some_and(|made| (Utc::now() - made).abs() < LOOK_AGAIN)
         });
         thing.map(|t| t.stamp.clone()).unwrap_or_default()
     }
@@ -1034,7 +1036,7 @@ impl Run {
             thing.behind = None;
         }
         // It's looked at again next time if something is left to do.
-        let whole = thing.waiting == 0 && sent.untidy.is_none();
+        let whole = sent.waiting.is_empty() && sent.untidy.is_none();
         thing.stamp = if whole { ready.stamp } else { String::new() };
         Ok(())
     }
@@ -2080,7 +2082,7 @@ mod tests {
         let root = red.project("The Lamp");
         let file = root.join("images/shut.png");
         fs::write(&file, "shut").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0)).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
         red.run();
         assert_eq!(red.thing(&root).left, 1);
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();

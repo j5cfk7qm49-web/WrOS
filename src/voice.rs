@@ -82,6 +82,23 @@ fn heard(chars: &[char], name: impl Fn(&str) -> String) -> Vec<Heard> {
             }
         }
         let end = link.unwrap_or(at + 1);
+        if link.is_some() {
+            // Only the innermost opener belongs to the link, even in [[[...]].
+            let inner = chars[at..end - 2]
+                .windows(2)
+                .rposition(|w| w == ['[', '['])
+                .unwrap_or(0);
+            for (i, &c) in chars[at..at + inner].iter().enumerate() {
+                if !matches!(c, '*' | '_' | '#') {
+                    out.push(Heard {
+                        c,
+                        at: at + i,
+                        linked: false,
+                    });
+                }
+            }
+            at += inner;
+        }
         let mut said: String = chars[at..end].iter().collect();
         if link.is_some() {
             said = grimoire_core::prose::without_links(&said, &name).into_owned();

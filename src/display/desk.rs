@@ -1302,6 +1302,10 @@ impl Desk {
             };
             return Some(event);
         };
+        // Every move passes here, including the ones between redraws.
+        if let WindowEvent::PointerMove { pixel: (x, y), .. } = &event {
+            app.page_view.in_cell = Some((x.rem_euclid(8) as u16, y.rem_euclid(16) as u16));
+        }
         if let Some(passed_on) = self.bars.input(app, &event) {
             return passed_on;
         }
@@ -2406,11 +2410,13 @@ mod tests {
         let (_, _, [mut primary, _], _wire) = crate::display::bars::two_screens();
         let window = wayland(&primary).unwrap().id;
         let mut desk = Desk::default();
-        let movement = |n| InputEvent::Wayland(WindowEvent::PointerMove {
-            window,
-            cell: CellPos { column: 4, row: 1 },
-            pixel: (32 + n, 16 + n),
-        });
+        let movement = |n| {
+            InputEvent::Wayland(WindowEvent::PointerMove {
+                window,
+                cell: CellPos { column: 4, row: 1 },
+                pixel: (32 + n, 16 + n),
+            })
+        };
         let mut moves = std::collections::VecDeque::from([movement(3), movement(7)]);
         app.page_view.in_cell = Some((1, 1));
         let mut offsets = Vec::new();

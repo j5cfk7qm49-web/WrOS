@@ -7,6 +7,7 @@ use std::time::Duration;
 
 pub(super) struct Local {
     player: Jukebox,
+    updates: std::sync::mpsc::Sender<super::Update>,
     /// A dead server shouldn't be hammered every 1.5s — but it also shouldn't
     /// stay dead forever once it comes back, so back off and retry.
     failed: Option<String>,
@@ -16,9 +17,13 @@ pub(super) struct Local {
 const RETRY_AFTER: Duration = Duration::from_secs(30);
 
 impl Local {
-    pub(super) fn new(catalog: Box<dyn library::Catalog>) -> Local {
+    pub(super) fn new(
+        catalog: Box<dyn library::Catalog>,
+        updates: std::sync::mpsc::Sender<super::Update>,
+    ) -> Local {
         Local {
             player: Jukebox::new(catalog),
+            updates,
             failed: None,
             retry_at: None,
         }
@@ -44,7 +49,9 @@ impl Backend for Local {
             self.retry_at = Some(std::time::Instant::now() + RETRY_AFTER);
             return Err(e);
         }
-        self.player.advance_if_finished()?;
+        if let Err(error) = self.player.advance_if_finished() {
+            let _ = self.updates.send(super::Update::Note(error.to_string()));
+        }
 
         let Some(track) = self.player.current().cloned() else {
             return Ok(State::Idle);
@@ -112,8 +119,12 @@ fn r14_delayed_failure_keeps_the_current_track() {
                 .into())
         }
     }
-    let mut local = Local::new(Box::new(Queue));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut local = Local::new(Box::new(Queue), tx);
     local.player.ensure_queue().unwrap();
     local.player.failed_next_track();
     assert!(matches!(local.state(), Ok(State::Playing(t)) if t.title == "Rain"));
+    assert!(matches!(rx.try_recv(), Ok(super::Update::Note(n)) if n == "track missing"));
+    assert!(matches!(local.state(), Ok(State::Playing(t)) if t.title == "Rain"));
+    assert!(rx.try_recv().is_err());
 }

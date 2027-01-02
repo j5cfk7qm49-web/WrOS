@@ -15,7 +15,8 @@ Open a scene from the outline and press `Tab` (or click the page) to write in it
 ## Selecting, cutting and pasting
 
 - **Drag** with the mouse to select. **Double-click** picks the whole word you see, even if only part of it is italic or bold. A third click picks the paragraph.
-- In page view, a raised letter stays on the same row when you click or move up and down.
+- In Write and Second, click a large heading to put the cursor there.
+- In page view, a click places the cursor at the nearest letter. A raised letter stays on the same row when you click or move up and down.
 - In page view, if a word wraps, End stops before the last letter on the row so you stay on that row.
 - Hold `Shift` with the arrows, `Home`, `End`, `PgUp` or `PgDn` to select as you go.
 - Typing over a selection replaces it. `Backspace` or `Delete` removes it.
@@ -103,7 +104,7 @@ If Typst can't read something, its line number is marked and the last row says w
 
 ## Undo
 
-`Ctrl-Z` takes back typing in Source separately from the typing you did on the page.
+`Ctrl-Z` takes back typing in Source separately from the typing you did on the page. You can also click `^Z undo` or `^S save` at the bottom.
 
 `Ctrl-Z` undoes, a word at a time, and `Ctrl-Y` (or `Ctrl-Shift-Z`) redoes. Each scene keeps its own undo, even after you switch to another scene and back. If WrOS sees that a scene has gone, a new scene with the same name starts with its own undo.
 

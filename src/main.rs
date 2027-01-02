@@ -1231,15 +1231,6 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
             }
         };
         #[cfg(target_os = "linux")]
-        if let display::InputEvent::Wayland(wros_wayland::WindowEvent::PointerMove {
-            pixel: (x, y),
-            ..
-        }) = &ev
-        {
-            // A letter on the page is narrower than a cell.
-            app.page_view.in_cell = Some((x.rem_euclid(8) as u16, y.rem_euclid(16) as u16));
-        }
-        #[cfg(target_os = "linux")]
         let ev = if splash_wait.is_none()
             && matches!(
                 ev,

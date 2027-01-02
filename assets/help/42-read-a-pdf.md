@@ -22,7 +22,8 @@ other up.
 Press Enter on a file to check a copy. For a PDF or audio file, choose
 **Review details…**. Choose a new work or an existing edition. An existing
 edition keeps its credits. For a new work, check the suggestions from the
-filename or PDF. Press Tab to switch between conflicting PDF Info and XMP
+filename or PDF. WrOS skips XMP details if it can’t read the latest copy.
+Press Tab to switch between conflicting PDF Info and XMP
 values. Press e to edit a field and Enter to finish editing. The date
 someone made the file may differ from the publication date.
 

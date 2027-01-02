@@ -50,7 +50,11 @@ fn key_of(hint: &str) -> &str {
 fn presses(key: &str) -> Vec<(std::ops::Range<usize>, KeyEvent)> {
     let plain = |code| KeyEvent::new(code, KeyModifiers::NONE);
     let whole = |ev| vec![(0..width(key), ev)];
-    if let Some(rest) = key.strip_prefix("Ctrl-").or_else(|| key.strip_prefix('⌘')) {
+    if let Some(rest) = key
+        .strip_prefix("Ctrl-")
+        .or_else(|| key.strip_prefix('⌘'))
+        .or_else(|| key.strip_prefix('^').filter(|s| !s.is_empty()))
+    {
         return match one(rest) {
             Some(KeyCode::Char(c)) => whole(KeyEvent::new(
                 KeyCode::Char(c.to_ascii_lowercase()),

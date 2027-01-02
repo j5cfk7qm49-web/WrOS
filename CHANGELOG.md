@@ -2,6 +2,8 @@
 
 ## Next release
 
+- When you bring in a PDF, WrOS leaves out old details if it can’t read the ones that replaced them.
+
 - Spellcheck remembers words you teach it or take back while the dictionary loads.
 - Draft milestones can take up to 64 MB instead of 1 MB, so a long novel can have more than two. If you go back to RC36, it can't open milestones over 1 MB, or ones you keep of text with a `•` list or a centred line. Your files stay as they are.
 - If WrOS can't move a project's own Git history out of its folder, the project keeps the timeline it had.

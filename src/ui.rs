@@ -304,6 +304,10 @@ fn draw_surface(
     } else {
         app.draw_strip(f, main, &t)
     };
+    #[cfg(target_os = "linux")]
+    if !nonwriting_view {
+        app.big_letters.begin(app.headings);
+    }
     if nonwriting_view {
         app.rect_tree = Rect::default();
         app.create_hits.clear();
@@ -399,8 +403,6 @@ fn draw_write(
     compact: bool,
     mut pictures: Option<&mut crate::display::FramePictures>,
 ) {
-    #[cfg(target_os = "linux")]
-    app.big_letters.begin(app.headings);
     #[cfg(target_os = "linux")]
     app.text_pictures.begin();
     app.path_hits = Default::default();

@@ -25,7 +25,7 @@ Start in a scene with something to read. When reading a chapter or manuscript, W
 
 Notes (`%% … %%`) are never read out, and neither are the `*` and `_` around italics. A `[[link]]` is read as its words.
 
-Read aloud keeps pairs of initials together. A sentence can end with a single letter, as in “She chose plan B.” You can jump straight to the next sentence.
+Read aloud keeps pairs of initials together. If you leave a link unfinished, you can still step through the sentences before the next link. A sentence can end with a single letter, as in “She chose plan B.” You can jump straight to the next sentence.
 
 Read aloud keeps decimals and numbers like “No. 7” together. This also works with digits in other scripts and when the number is a link.
 
