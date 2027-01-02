@@ -142,6 +142,8 @@ pub struct Deck {
     /// hasn't gone up.
     sleep_asked: Option<(u64, std::time::Instant)>,
     lid_closed: bool,
+    /// A fresh reserve request is independent of an already handled lid closure.
+    pub battery_due: bool,
     /// `slept_so_far` when the lock screen came up.
     slept_at_lock: Option<u64>,
     /// Since when the laptop has been awake behind the lock with its lid closed.
@@ -314,6 +316,7 @@ impl Deck {
             sleep_when_free: false,
             sleep_asked: None,
             lid_closed: false,
+            battery_due: false,
             slept_at_lock: None,
             awake_closed: None,
             late_reply: None,

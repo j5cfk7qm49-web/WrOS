@@ -990,13 +990,14 @@ fn run(terminal: &mut display::Terminal, app: &mut App, sync_after_close: &mut b
         if let Some(watch) = &power_watch {
             use std::sync::atomic::Ordering::Relaxed;
             let battery = watch.battery.lock().map(|r| *r).unwrap_or_default();
+            let pending = app.deck.power_pending;
             match app.power_event(
                 watch.lid_closed.load(Relaxed),
                 battery,
                 std::time::Instant::now(),
             ) {
                 None => handled_sleep = false,
-                Some(sleep) if !handled_sleep && !app.deck.power_pending => {
+                Some(sleep) if (!handled_sleep || app.deck.battery_due) && !pending => {
                     handled_sleep = app.request_power_lock(sleep);
                 }
                 Some(_) => {}

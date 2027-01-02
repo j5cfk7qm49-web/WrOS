@@ -220,6 +220,7 @@ If the lid is set to lock and sleep, closing it on a locked laptop puts it to
 sleep too. If something else wakes it while the lid is closed, it goes back to
 sleep after a minute. At another screen with the lid closed, you can lock and
 unlock it as usual and it stays awake. A nearly empty battery puts a locked laptop to sleep as well.
+The battery warning still counts down when you work with the lid closed.
 
 If the laptop doesn't sleep when it should, it stays on and locked, and WrOS says
 so after you unlock it. While the lid is shut or the battery is nearly empty,

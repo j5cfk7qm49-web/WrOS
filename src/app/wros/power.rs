@@ -81,7 +81,7 @@ impl App {
                 self.deck.shell.notices.push(&self.deck.note);
                 return false;
             }
-            if !self.lid_sleeps() {
+            if self.deck.battery_due || !self.lid_sleeps() {
                 // The battery asks once, so the wait has to remember it.
                 self.power_hold(PowerWait::Sleep, what);
                 return true;
@@ -125,6 +125,7 @@ impl App {
             .deck
             .battery
             .read(battery, self.deck.suspend_available, now);
+        self.deck.battery_due = step == Step::Sleep;
         // The notices keep each warning, and a countdown once, not every second of it.
         if let Some(said) = self.deck.battery.showing(now)
             && shown.as_deref() != Some(said)
