@@ -2775,7 +2775,10 @@ mod r2_tests {
             there(path)
                 || all
                     .filter_map(|e| {
-                        let saved: Displacement = read_receipt(&e.path(), DISP)?;
+                        // As it's read once this program is gone.
+                        is_displacement(&e.path()).then_some(())?;
+                        let saved = fs::read(e.path()).ok()?;
+                        let saved: Displacement = serde_json::from_slice(&saved).ok()?;
                         receipt_sibling(&e.path(), &saved.kept)
                     })
                     .any(|kept| there(&kept))
