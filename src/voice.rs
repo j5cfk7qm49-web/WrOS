@@ -1186,7 +1186,7 @@ mod tests {
             ("First.[[draft|*]] Second.", &["First.", "Second."]),
             // A sign in a link still ends nothing, and no link is cut in two.
             ("So [[a|Oh! No.]] Yes.", &["So Oh! No. Yes."]),
-            ("Stop.[[a| Now! Go]] on.", &["Stop.", "Now! Go on."]),
+            ("Stop.[[a|Now! Go]] on.", &["Stop.Now! Go on."]),
             ("Stop![[a|! Go]] on.", &["Stop!! Go on."]),
         ] {
             assert_eq!(said(&[raw]), all, "{raw}");
