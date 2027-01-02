@@ -1521,7 +1521,7 @@ mod tests {
             fs::write(&scene, "now").unwrap();
             let spelled = d.join(".grimoire/history").join(raw_rel(&d, &scene));
             fs::create_dir_all(&spelled).unwrap();
-            fs::write(spelled.join("2026-01-02-030405.md"), "before").unwrap();
+            fs::write(spelled.join("2026-01-02_030405.md"), "before").unwrap();
             snapshot(&d, &scene, "now", None).unwrap();
             assert_eq!(told(&d, &scene), ["now", "before"]);
             let renames = [(from.clone(), to.clone())];
