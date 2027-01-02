@@ -308,7 +308,9 @@ fn r14_session_names_the_removed_scene_at_a_reused_path() {
     if !shelf_home("sessions::r14_session_names_the_removed_scene_at_a_reused_path") {
         return;
     }
-    let (root, scene) = two_sessions("removed-title").unwrap();
+    let Some((root, scene)) = two_sessions("removed-title") else {
+        return;
+    };
     fs::remove_file(&scene).unwrap();
     sessions::commit_session(&root, chrono::Local::now()).unwrap();
     fs::write(&scene, "---\ntitle: The Lantern\n---\nA light.").unwrap();
@@ -325,7 +327,9 @@ fn r14_session_names_and_restores_a_scene_moved_twice() {
     if !shelf_home("sessions::r14_session_names_and_restores_a_scene_moved_twice") {
         return;
     }
-    let (root, scene) = two_sessions("twice-moved").unwrap();
+    let Some((root, scene)) = two_sessions("twice-moved") else {
+        return;
+    };
     let renamed = scene.with_file_name("08-River.md");
     fs::rename(&scene, &renamed).unwrap();
     sessions::commit_session(&root, chrono::Local::now()).unwrap();

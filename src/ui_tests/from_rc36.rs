@@ -203,8 +203,11 @@ fn a_novel_can_have_a_third_milestone() {
 #[test]
 fn recovered_words_restored_from_the_trash_can_be_seen() {
     fn seen(d: &Desk) -> bool {
-        let nodes = &d.app.project.nodes;
-        nodes.iter().any(|n| n.body.contains("Wren lit the lamp."))
+        let project = &d.app.project;
+        d.app
+            .visible
+            .iter()
+            .any(|&i| !project.in_trash(i) && project.nodes[i].body.contains("Wren lit the lamp."))
     }
 
     let root = book("recovered-and-back", true);
@@ -227,7 +230,8 @@ fn recovered_words_restored_from_the_trash_can_be_seen() {
     assert!(!seen(&d), "the words are still in the Trash");
     d.key(KeyCode::Char('u'));
     assert!(d.app.msg.contains("restored"), "{}", d.app.msg);
-    let asked = matches!(d.app.overlay, Overlay::Recover { .. });
+    let asked = matches!(&d.app.overlay, Overlay::Recover { items, .. }
+        if items.iter().any(|item| item.scene == scene && item.text.contains("Wren lit the lamp.")));
     assert!(seen(&d) || asked, "{}", d.screen());
 }
 
