@@ -189,10 +189,13 @@ class Harness(unittest.TestCase):
             self.assertEqual(child.stdout.readline(), b"ready\n")
             with subprocess.Popen([watcher, str(child.pid), log, self.root], env=env,
                                   stdout=subprocess.PIPE) as watch:
-                ready = watch.stdout.readline()
-                child.communicate(b"\n")
-                self.assertEqual(ready, b"ready\n")
-                self.assertEqual(watch.wait(), 0)
+                try:
+                    self.assertEqual(watch.stdout.readline(), b"ready\n")
+                    child.communicate(b"\n", timeout=60)
+                    self.assertEqual(watch.wait(timeout=60), 0)
+                finally:
+                    child.kill()
+                    watch.kill()
             self.assertEqual(child.returncode, 0)
 
     def test_a_watcher_that_cannot_start_is_told_at_once(self):

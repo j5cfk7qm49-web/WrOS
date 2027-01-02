@@ -146,9 +146,13 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
     let footnotes = words_part(&footnotes, "the list of footnotes in this Word file")?;
     let endnotes = words_part(&endnotes, "the list of endnotes in this Word file")?;
     let comments = words_part(&comments, "the list of comments in this Word file")?;
+    let styles = parse(&styles, "").map_or_else(|_| Styles::default(), |d| Styles::read(&d));
+    let mut lists = parse(&lists, "").map_or_else(|_| Lists::default(), |d| Lists::read(&d));
+    let named = |(id, style): (&String, &Style)| Some((id.clone(), style.list.id.clone()?));
+    lists.named = styles.by_id.iter().filter_map(named).collect();
     let mut reader = Reader {
-        styles: parse(&styles, "").map_or_else(|_| Styles::default(), |d| Styles::read(&d)),
-        lists: parse(&lists, "").map_or_else(|_| Lists::default(), |d| Lists::read(&d)),
+        styles,
+        lists,
         notes: [
             by_id(footnotes.as_ref(), "footnote"),
             by_id(endnotes.as_ref(), "endnote"),
@@ -160,6 +164,7 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
         chunk: false,
         counted: HashMap::new(),
         listed: 0,
+        too_long: false,
         noted: HashSet::new(),
         odd: HashMap::new(),
         waiting: VecDeque::new(),
@@ -192,6 +197,10 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
     ensure!(
         !reader.nested,
         "a Word footnote contains another footnote reference"
+    );
+    ensure!(
+        !reader.too_long,
+        "a list in it has more than {MAX_LIST_TEXT} letters before each item. Make that shorter in Word, and bring it in again"
     );
     // What a list writes isn't in the file, so it can grow past it.
     within_limit(&mut 0, reader.listed)?;
@@ -529,7 +538,7 @@ impl Styles {
     }
 
     fn list(&self, id: Option<&str>) -> ListRef {
-        let chain = || self.chain(id.unwrap_or_default()).map(|(_, s)| &s.list);
+        let chain = || self.chain(id.unwrap_or(&self.usual)).map(|(_, s)| &s.list);
         ListRef {
             id: chain().find_map(|l| l.id.clone()),
             level: chain().find_map(|l| l.level),
@@ -553,22 +562,20 @@ fn usual_heading(id: &str) -> Option<u8> {
 struct ListLevel {
     restart: Option<u8>,
     start: usize,
-    text: String,
+    /// None: it's longer than any that Word makes.
+    text: Option<String>,
     kind: String,
     style: Option<String>,
 }
 
 impl ListLevel {
     fn read(level: Xml) -> Self {
+        let text = val(level, "lvlText").unwrap_or("");
         Self {
             restart: number(level, "lvlRestart"),
             // The format's own rule, and Word's.
             start: number(level, "start").unwrap_or(0),
-            text: val(level, "lvlText")
-                .unwrap_or("")
-                .chars()
-                .take(MAX_LIST_TEXT)
-                .collect(),
+            text: (text.chars().count() <= MAX_LIST_TEXT).then(|| text.to_string()),
             kind: val(level, "numFmt").unwrap_or("decimal").to_string(),
             style: val(level, "pStyle").map(String::from),
         }
@@ -590,6 +597,8 @@ struct Lists {
     /// each style is.
     styled: HashMap<String, String>,
     styles: HashMap<String, String>,
+    /// The list that each list style names. It can change some of the plan.
+    named: HashMap<String, String>,
     overrides: HashMap<String, [Option<LevelOverride>; 9]>,
 }
 
@@ -643,9 +652,16 @@ impl Lists {
     }
 
     fn start(&self, list: &str, at: u8) -> usize {
-        self.overridden(list, at)
-            .and_then(|change| change.start)
+        let start = |list| self.overridden(list, at)?.start;
+        start(list)
+            .or_else(|| start(self.linked(list)?))
             .unwrap_or_else(|| self.level(list, at).map_or(1, |level| level.start))
+    }
+
+    /// The list that this one has its levels from, by way of a list style.
+    fn linked(&self, list: &str) -> Option<&str> {
+        let style = self.styled.get(self.plans.get(list)?)?;
+        Some(self.named.get(style)?.as_str())
     }
 
     fn overridden(&self, list: &str, at: u8) -> Option<&LevelOverride> {
@@ -653,14 +669,15 @@ impl Lists {
     }
 
     fn level(&self, list: &str, at: u8) -> Option<&ListLevel> {
-        if let Some(level) = self
-            .overridden(list, at)
-            .and_then(|change| change.level.as_ref())
-        {
+        let changed = |list| self.overridden(list, at)?.level.as_ref();
+        if let Some(level) = changed(list) {
             return Some(level);
         }
         let plan = self.plans.get(list)?;
         self.levels.get(&(plan.clone(), at)).or_else(|| {
+            if let Some(level) = self.linked(list).and_then(changed) {
+                return Some(level);
+            }
             let plan = self.styles.get(self.styled.get(plan)?)?;
             self.levels.get(&(plan.clone(), at))
         })
@@ -744,6 +761,8 @@ struct Reader<'a, 'i> {
     counted: HashMap<String, [usize; 9]>,
     /// How much the lists have written, all together.
     listed: usize,
+    /// Whether one of them writes more before an item than is read.
+    too_long: bool,
     /// The labels of the notes that are referred to, and the ones among them
     /// that are still to be read.
     noted: HashSet<String>,
@@ -937,9 +956,17 @@ impl<'a, 'i> Reader<'a, 'i> {
                 .start(&id, k)
                 .saturating_add(counts[k as usize].saturating_sub(1))
         };
-        let Some(mut text) = this else {
+        let Some(text) = this else {
             return value(at).to_string();
         };
+        let Some(mut text) = text else {
+            self.too_long = true;
+            return String::new();
+        };
+        // Word leaves out a label that wants the number of a deeper level.
+        if (at + 2..=9).any(|n| text.contains(&format!("%{n}"))) {
+            return String::new();
+        }
         for k in 0..=at {
             let kind = self.lists.level(&id, k).map_or("", |l| &l.kind);
             let n = value(k);

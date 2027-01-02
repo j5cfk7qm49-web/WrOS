@@ -690,8 +690,10 @@ pub fn is_scene_break(line: &str) -> bool {
     if heading_sign(heading).is_some_and(|(_, end)| heading[end..].trim().is_empty()) {
         return false;
     }
-    // A final line break or an escaped backslash belongs to the text.
-    if line.ends_with('\\') || line.contains("\\\\") {
+    // A final line break or an escaped backslash belongs to the text. So does
+    // one that stands before a sign it can't escape.
+    let own = |after: &str| !after.starts_with(|c| c != '\\' && escapable(c));
+    if line.split('\\').skip(1).any(own) {
         return false;
     }
     // Other programs write a lone `#` or `*` as `\#`, `\*`.
