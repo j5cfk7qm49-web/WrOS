@@ -181,6 +181,55 @@ fn a_save_cut_off_at_any_byte_loses_nothing() {
     }
 }
 
+/// A change that can't be read hides those saved after it. Somebody may still
+/// get words out of them.
+#[test]
+fn changes_behind_a_damaged_one_are_kept() {
+    for (damaged, also_the_book) in [(1, false), (1, true), (2, false)] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        let mut ends = vec![0];
+        for (from, to) in [
+            ("old", "older"),
+            ("older", "harbour"),
+            ("harbour", "oldest"),
+        ] {
+            change(&root, WREN, from, to);
+            store.take_in(false).unwrap();
+            ends.push(fs::metadata(book_file(&root, CHANGES)).unwrap().len() as usize);
+        }
+        drop(store);
+        if also_the_book {
+            fs::copy(book_file(&root, BOOK), book_file(&root, BEFORE)).unwrap();
+            fs::write(book_file(&root, BOOK), "WrOS bo").unwrap();
+        }
+        let path = book_file(&root, CHANGES);
+        let mut all = fs::read(&path).unwrap();
+        all[ends[damaged] - 1] ^= 0x20;
+        fs::write(&path, &all).unwrap();
+        let mut store = Store::open(&root).unwrap();
+        assert!(store.notice.take().is_some(), "{damaged} {also_the_book}");
+        store.take_in(true).unwrap();
+        drop(store);
+        let store = Store::open(&root).unwrap();
+        assert!(store.notice.is_none());
+        let has = |w: &str| {
+            store
+                .book
+                .state()
+                .texts
+                .values()
+                .any(|t| t.typst.contains(w))
+        };
+        assert!(has("oldest"));
+        drop(store);
+        let kept = files(&root).into_iter().find(|(_, bytes)| *bytes == all);
+        let (at, _) = kept.unwrap_or_else(|| panic!("{damaged} {also_the_book}: it's gone"));
+        assert!(at.ends_with(".damaged.wros"), "{at}");
+    }
+}
+
 /// A save that failed couldn't take back its half, or the saves that came
 /// before are gone.
 #[test]

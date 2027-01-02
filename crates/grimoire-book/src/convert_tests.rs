@@ -566,6 +566,53 @@ fn r6_retry_clears_only_its_own_interrupted_copy_after_rename() {
     }
 }
 
+/// The list of this computer can be lost, with the note still in the project.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_cut_off_move_goes_on_without_the_list() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    let copy = interrupted(&old);
+    let (path, all) = list().unwrap();
+    leave_pending_note(&all[0]).unwrap();
+    fs::remove_file(path).unwrap();
+    assert!(copy.exists() && can_move(&old));
+    let new = go(&old).unwrap();
+    assert!(!copy.exists(), "{}", copy.display());
+    assert_eq!(moved_to(&old), Some(new));
+    assert_eq!(beside(&old).len(), 2, "{:?}", beside(&old));
+}
+
+/// A folder copied by hand has the same ID. Both can be moved while both are there.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_copied_project_with_the_same_id_has_its_own_move() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    identify(&old, '1');
+    let twin = project(&dir.path().join("Copies"));
+    identify(&twin, '1');
+    let first = go(&old).unwrap();
+    assert_eq!(moved_to(&twin), None);
+    assert!(can_move(&twin));
+    let second = go(&twin).unwrap();
+    assert_ne!(first, second);
+    // Without the notes, this computer still knows which is which.
+    for (from, to) in [(&old, &first), (&twin, &second)] {
+        fs::remove_file(from.join(NOTE)).unwrap();
+        assert_eq!(moved_to(from).as_ref(), Some(to));
+    }
+    // One that was brought back from a backup is the same project.
+    let away = dir.path().join("Away");
+    fs::rename(&old, &away).unwrap();
+    fs::rename(&twin, dir.path().join("Twin")).unwrap();
+    let back = project(dir.path());
+    identify(&back, '1');
+    assert!(moved_to(&back).is_some());
+}
+
 /// A disk can have another number after a restart. The folders keep theirs.
 #[cfg(target_os = "linux")]
 #[test]

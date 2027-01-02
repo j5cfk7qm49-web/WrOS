@@ -489,3 +489,52 @@ fn a_replacement_is_undone_after_its_chapter_was_in_the_trash() {
     d.ctrl('y');
     assert!(says("The gas lamp"), "{}", d.app.msg);
 }
+
+/// A word is replaced everywhere, and a scene is made. Both are taken back.
+#[test]
+fn a_replacement_is_undone_after_a_scene_was_made() {
+    let mut d = small("replace-made", &[("Lamp", ""), ("Ferry", "It left.")]);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    d.app.focus = Focus::Editor;
+    d.typed("The oil lamp");
+    let first = d.app.project.nodes[d.app.open.unwrap()].path.clone();
+    d.run_find("oil");
+    d.key(KeyCode::Tab);
+    d.typed("gas");
+    d.ctrl('r');
+    d.key(KeyCode::Char('y'));
+    d.keys(&[KeyCode::Esc, KeyCode::Esc]);
+    let says = |words: &str| fs::read_to_string(&first).unwrap().contains(words);
+    assert!(says("The gas lamp"), "{}", d.app.msg);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Char('n'));
+    d.typed("Storm");
+    d.key(KeyCode::Enter);
+    assert!(d.app.msg.contains("made Storm"), "{}", d.app.msg);
+    d.app.focus = Focus::Tree;
+    d.ctrl('z');
+    assert!(says("The gas lamp"), "{}", d.app.msg);
+    d.app.focus = Focus::Tree;
+    d.ctrl('z');
+    assert!(says("The oil lamp"), "{}", d.app.msg);
+    assert!(!d.app.msg.contains("changed since"), "{}", d.app.msg);
+}
+
+/// The outline changes while a scene is open. That's no step in the scene, so
+/// `Ctrl-Z` there takes back the words.
+#[test]
+fn a_change_in_the_outline_is_no_step_in_the_open_scene() {
+    let mut d = small("outline-no-step", &[("Lamp", ""), ("Ferry", "It left.")]);
+    pick(&mut d, "Lamp", 0);
+    d.key(KeyCode::Enter);
+    d.app.focus = Focus::Editor;
+    d.typed("The");
+    d.ctrl('s');
+    assert_eq!(d.app.editor.text(), "The");
+    d.app.move_selected(false);
+    assert!(d.app.msg.contains("moved"), "{}", d.app.msg);
+    d.app.focus = Focus::Editor;
+    d.ctrl('z');
+    assert_eq!(d.app.editor.text().trim_end(), "");
+}

@@ -874,6 +874,33 @@ mod tests {
         }
     }
 
+    /// A chapter or a note can have a name like that. Its copy is no old one, and somebody
+    /// may have written in it.
+    #[test]
+    fn the_copy_of_a_chapter_named_like_an_old_one_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mine = [
+            "manuscript/01-Part/02-Tide.changed-1",
+            "notes/ideas/Tide.changed-2",
+        ];
+        put(&root, &format!("{}/01-Ebb.md", mine[0]), "The tide.\n");
+        put(&root, &format!("{}.md", mine[1]), "The tide.\n");
+        let mut store = talkative(&root);
+        let copies = mine.map(|at| root.join(format!("typst/{at}.typ")));
+        let written = copies.clone().map(|at| {
+            let text = fs::read_to_string(&at).unwrap() + "\nWritten in Typst.\n";
+            fs::write(at, &text).unwrap();
+            text
+        });
+        store.forget(false).unwrap();
+        assert_eq!(
+            copies.map(|at| fs::read_to_string(at).unwrap_or_default()),
+            written
+        );
+        assert_eq!(rare(&root), Vec::<String>::new());
+    }
+
     /// What it couldn't look through may still have the old words.
     #[cfg(unix)]
     #[test]
