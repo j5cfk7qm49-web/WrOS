@@ -795,16 +795,19 @@ mod tests {
     fn a_citation_behind_a_private_note_with_a_backtick_is_checked() {
         let d = tempfile::tempdir().unwrap();
         Template::Novel.scaffold(d.path(), Some("Tide")).unwrap();
-        let mut p = Project::load(d.path()).unwrap();
-        let scene = (p.nodes.iter()).position(|n| n.kind == crate::project::Kind::Scene);
-        let scene = scene.unwrap();
+        let p = Project::load(d.path()).unwrap();
+        let mut scenes = (p.nodes.iter()).filter(|n| n.kind == crate::project::Kind::Scene);
+        let scene = scenes.find(|n| n.path.starts_with(d.path().join("manuscript")));
+        let scene = scene.unwrap().path.clone();
         for (body, found) in [
+            ("As [@freud, p. 12] says.", 1),
             ("%% ` %% As [@freud, p. 12] says. `", 1),
             ("%% a\n```\n%% As [@freud, p. 12] says.", 1),
-            ("%% As [@freud, p. 12] says. %%", 0),
+            ("She waits. %% As [@freud, p. 12] says. %%", 0),
             ("%% a %% As `[@freud, p. 12]` says.", 0),
         ] {
-            p.nodes[scene].body = body.into();
+            fs::write(&scene, body).unwrap();
+            let p = Project::load(d.path()).unwrap();
             let said = crate::export::citation_warnings(&p);
             let about = said.iter().filter(|s| s.contains("freud")).count();
             assert_eq!(about, found, "{body}: {said:?}");
