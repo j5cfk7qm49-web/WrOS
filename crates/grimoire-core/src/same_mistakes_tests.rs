@@ -263,7 +263,9 @@ fn a_scene_named_for_a_letter_from_ada_in_june_is_the_writers_own() {
         ),
     ]);
     let p = Project::load(d.path()).unwrap();
-    for n in p.nodes.iter().filter(|n| n.kind == Kind::Scene) {
+    let scenes: Vec<_> = (p.nodes.iter().filter(|n| n.kind == Kind::Scene)).collect();
+    assert_eq!(scenes.len(), 2);
+    for n in scenes {
         assert_eq!(n.copy_of, None, "{}", n.path.display());
     }
 }
