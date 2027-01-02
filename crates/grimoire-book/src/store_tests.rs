@@ -725,6 +725,43 @@ fn a_changed_copy_waits_for_its_deleted_note() {
     }
 }
 
+/// A pipe has no length, like a log that isn't there yet. Writing to it would
+/// wait for somebody to read.
+#[cfg(unix)]
+#[test]
+fn a_save_never_waits_for_a_pipe_in_the_place_of_its_changes() {
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "").unwrap();
+        let mut store = Store::create(&root).unwrap();
+        let log = root.join(DIR).join(CHANGES);
+        for (step, words) in ["burned", "smoked"].into_iter().enumerate() {
+            store.put_together().unwrap();
+            assert!(!log.exists());
+            if step == 0 {
+                let made = std::process::Command::new("mkfifo").arg(&log).status();
+                assert!(made.unwrap().success());
+            } else {
+                std::os::unix::fs::symlink(&elsewhere, &log).unwrap();
+            }
+            let now = ["went out", "burned"][step];
+            change(&root, WREN, now, words);
+            store.take_in(true).unwrap();
+            store.save().unwrap();
+        }
+        assert_eq!(fs::read(&elsewhere).unwrap(), b"");
+        drop(store);
+        let store = Store::open(&root).unwrap();
+        assert!(store.book.working().words().join(" ").contains("smoked"));
+        tell.send(()).unwrap();
+    });
+    told.recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the save waits");
+}
+
 /// Words above the first scene of a copy become a scene. The next ones take
 /// another name, or the two would be one file.
 #[test]

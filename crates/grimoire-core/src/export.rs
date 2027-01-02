@@ -5502,6 +5502,9 @@ mod tests {
             ("4. <i>", "4\\. <i>"),
             ("> 1. w4\n> 1.  <i>", "> 1\\. w4  \n> 1\\.  <i>"),
             ("> 4. > - a\n> b", "> 4\\. > - a  \n> b"),
+            // A heading has one line in Markdown, so the next is a paragraph.
+            ("### w2, \\\n5. > w3\nw4", "### w2, \\\n5\\. > w3\n\nw4"),
+            ("### 5. w2", "### 5. w2"),
         ] {
             assert_eq!(md_paragraphs(s, &Pictures::default()), out, "{s:?}");
         }

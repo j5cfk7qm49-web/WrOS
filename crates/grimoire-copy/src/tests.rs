@@ -972,6 +972,30 @@ fn r2_a_duplicate_does_not_hide_a_good_file() {
     assert_eq!(bring(&shelf, &one).0, lamp());
 }
 
+/// Drive can hold two files with the name of a copy's list. Its listing says
+/// which is the good one.
+#[test]
+fn a_broken_double_of_a_list_does_not_hide_its_copy() {
+    for broken in [Vec::new(), b"{}".to_vec()] {
+        for first in [true, false] {
+            let shelf = StandIn::default();
+            shelf.sums.set(true);
+            copy(&shelf, &lamp(), "red", 1);
+            let is_list = |name: &String| name.contains("/red/copy-");
+            let at = shelf.names().into_iter().find(is_list).unwrap();
+            let place = usize::from(!first);
+            (shelf.files.borrow_mut().get_mut(&at).unwrap()).insert(place, broken.clone());
+            let looked = look(&shelf).unwrap();
+            assert!(looked.refused.is_empty(), "{first}: {:?}", looked.refused);
+            assert_eq!(bring(&shelf, &looked.found[0].manifest).0, lamp());
+            // The next copy from this laptop reads it too.
+            copy(&shelf, &lamp_later(), "red", 2);
+            let newest = look(&shelf).unwrap().found.remove(0).manifest;
+            assert_eq!(bring(&shelf, &newest).0, lamp_later());
+        }
+    }
+}
+
 #[test]
 fn r2_docs_two_partial_copies_keep_the_last_complete_one() {
     let shelf = StandIn::default();

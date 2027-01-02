@@ -2542,23 +2542,19 @@ class Copies(unittest.TestCase):
                 self.service.copy_list('projects/a', forget)
             self.assertEqual([c.args[0].rsplit('/', 1)[-1] for c in erase.call_args_list], removed)
 
-    def test_r6_a_download_checks_the_checksum_of_empty_files(self):
+    def test_an_empty_file_comes_back_empty_whatever_has_its_name(self):
         name = 'projects/a/red/empty.txt'
-        path = self.base / 'restored'
         empty = hashlib.sha256(b'').hexdigest()
 
         def download(*args, **kwargs):
             Path(args[2]).write_bytes(data)
             return True
 
-        with mock.patch.object(self.service, 'copy_rclone', download):
-            data = b'damaged'
-            with self.assertRaises(module.CopyTrouble):
+        for data in b'damaged', b'':
+            with self.subTest(data), mock.patch.object(self.service, 'copy_rclone', download):
+                path = self.base / f'restored-{len(data)}'
                 self.service.copy_get(name, str(path), 0, empty)
-            self.assertFalse(path.exists())
-            data = b''
-            self.service.copy_get(name, str(path), 0, empty)
-        self.assertEqual(path.read_bytes(), b'')
+                self.assertEqual(path.read_bytes(), b'')
 
     def test_r4_a_download_keeps_a_new_file(self):
         to = self.base / 'new'
