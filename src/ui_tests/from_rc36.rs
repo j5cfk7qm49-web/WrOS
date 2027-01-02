@@ -115,3 +115,26 @@ fn the_plain_copy_of_a_chapter_has_the_order_of_the_outline() {
     let copy = fs::read_to_string(copy).unwrap();
     assert!(inside(&copy).is_sorted(), "{copy}");
 }
+
+/// The file with the other versions of scenes can be up to 64 MB, here as in
+/// RC36. Nobody can make it smaller to be allowed to move.
+#[test]
+fn a_project_with_many_scene_variants_can_move() {
+    let root = book("many-variants", true);
+    let words = "The lamp went out over the harbour. ".repeat(7_000);
+    fs::write(first_scene(&root), words).unwrap();
+    let mut d = Desk::open(root, 120, 40);
+    for title in ["Wren stays", "Wren leaves", "No Wren", "Rain", "No rain"] {
+        d.app.run_action(palette::Action::Milestones);
+        d.key(KeyCode::Char('2'));
+        d.key(KeyCode::Char('n'));
+        d.app.paste(title);
+        d.key(KeyCode::Enter);
+        let said = &d.app.milestones.notice;
+        assert!(said.contains("Saved scene variant"), "{said}");
+        d.key(KeyCode::Esc);
+    }
+    d.app.open_new_format();
+    d.draw();
+    assert!(d.shows("make the new project"), "{}", d.screen());
+}
