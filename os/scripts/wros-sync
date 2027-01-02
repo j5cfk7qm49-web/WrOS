@@ -942,6 +942,8 @@ class Service:
                 fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise ValueError('WrOS is moving this project. Try again later.') from None
+            except OSError:
+                pass  # a drive without locks
             return self.sync_folder(root, allow_deletes, timeline)
         finally:
             os.close(fd)

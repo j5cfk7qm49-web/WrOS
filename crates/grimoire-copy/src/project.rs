@@ -299,6 +299,7 @@ pub fn unfold(got: &Path, to: &Path) -> Result<Vec<String>> {
         }
     }
     let mut loose = Vec::new();
+    let mut came = BTreeSet::new();
     let files = got.join("files");
     every_file(&files, "", &mut loose).map_err(io)?;
     for at in loose {
@@ -318,12 +319,15 @@ pub fn unfold(got: &Path, to: &Path) -> Result<Vec<String>> {
         fs::copy(files.join(&at), &path).map_err(io)?;
         let file = File::options().write(true).open(&path).map_err(io)?;
         file.sync_all().map_err(io)?;
+        came.insert(at);
     }
     grimoire_core::book_copy::flush_folders(to, &AtomicBool::new(false)).map_err(here)?;
 
     let want = working(&store.book.state());
     let now = Reader::default().read(to).map_err(here)?;
-    if !says_the_same(&now, &want) {
+    // A note that somebody mended while the copy was sent came as a file. The
+    // book takes it in when the project opens.
+    if !says_the_same(&now, &want, &came) {
         let why = "the project's folder doesn't say what the book says";
         return Err(Trouble::Damaged(why.into()));
     }
@@ -395,7 +399,13 @@ pub(crate) fn unpack(
             return Err(full());
         }
         let mut input = one.by_ref().take(most.min(room).saturating_add(1));
-        let size = std::io::copy(&mut input, &mut staged).map_err(|e| bad(e.to_string()))?;
+        // Damaged bytes have no number of the system's. A full disk has one.
+        let size = std::io::copy(&mut input, staged.as_file_mut()).map_err(|e| {
+            match e.raw_os_error() {
+                Some(_) => io(e),
+                None => bad(e.to_string()),
+            }
+        })?;
         if size > room {
             return Err(full());
         }
@@ -410,7 +420,9 @@ pub(crate) fn unpack(
     Ok(())
 }
 
-fn says_the_same(a: &Working, b: &Working) -> bool {
+/// Whether the folder says what the book says. What came as a `loose` file may
+/// be in the folder only.
+fn says_the_same(folder: &Working, book: &Working, loose: &BTreeSet<String>) -> bool {
     let chapters = |w: &Working| -> BTreeSet<String> {
         let all = w.folders.iter().filter(|f| f.place != "manuscript");
         all.map(|f| f.place.clone()).collect()
@@ -419,7 +431,10 @@ fn says_the_same(a: &Working, b: &Working) -> bool {
         let prose = w.prose().into_iter();
         prose.map(|(at, page)| (at, page.raw())).collect()
     };
-    raw(a) == raw(b) && a.files == b.files && chapters(a) == chapters(b)
+    let words = raw(book);
+    let mut there = raw(folder);
+    there.retain(|at, _| words.contains_key(at) || !loose.contains(at));
+    there == words && folder.files == book.files && chapters(folder) == chapters(book)
 }
 
 #[cfg(test)]

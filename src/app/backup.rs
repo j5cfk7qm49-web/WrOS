@@ -1057,7 +1057,12 @@ impl App {
             }
             return true;
         }
-        self.msg = "Syncing before leaving this project; try again when it finishes.".into();
+        let doing = match (self.sync_enabled(), &self.moving, &self.forgetting) {
+            (false, Some(_), _) => "WrOS is still moving this project to the new format",
+            (false, _, Some(_)) => "WrOS is still clearing this project's history",
+            _ => "Syncing before leaving this project",
+        };
+        self.msg = format!("{doing}; try again when it finishes.");
         self.deck.note = self.msg.clone();
         self.deck.shell.notices.push(&self.msg);
         false

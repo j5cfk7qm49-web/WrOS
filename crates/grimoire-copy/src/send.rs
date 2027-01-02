@@ -132,6 +132,8 @@ impl There<'_> {
         let there = self.files.get(at).map_or(0, Vec::len);
         let others = there.saturating_sub(1);
         let name = format!("{}/{at}", self.folder);
+        // What was found out about the one before says nothing about this one.
+        self.verified.retain(|(of, ..), _| of != at);
         self.shelf.put_over(source, &name, mark, others)?;
         let entry = Entry {
             name: at.to_string(),
