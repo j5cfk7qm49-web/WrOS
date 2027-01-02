@@ -603,6 +603,26 @@ mod tests {
         assert!(left.is_empty(), "the old words are still in {left:?}");
     }
 
+    #[test]
+    fn a_damaged_timeline_that_a_new_one_replaced_is_forgotten_too() {
+        let Some(root) = book("timeline-forget-damaged") else {
+            return;
+        };
+        write(&root, SCENE, "The zanzibar came in.\n");
+        sessions::enable(&root).unwrap();
+        let first = sessions::outside_dir(&root).unwrap();
+        fs::remove_file(first.join("HEAD")).unwrap();
+        write(&root, SCENE, "It went out.\n");
+        sessions::enable(&root).unwrap();
+        assert!(sessions::is_enabled(&root));
+        assert_eq!(sessions::outside_dir(&root).unwrap(), first);
+        let aside = bundles::set_aside(&first).unwrap();
+        assert_eq!(aside.len(), 1);
+        forget(&root).unwrap();
+        assert!(!first.exists() && !aside[0].exists());
+        cleanup(&[&root]);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_history_that_cannot_move_out_leaves_the_timeline_alone() {
