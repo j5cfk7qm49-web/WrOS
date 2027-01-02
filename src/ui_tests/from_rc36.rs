@@ -186,3 +186,21 @@ fn recovered_words_restored_from_the_trash_can_be_seen() {
     let asked = matches!(d.app.overlay, Overlay::Recover { .. });
     assert!(seen || asked, "{}", d.screen());
 }
+
+/// A scene came from Drive in two versions, and the writer deleted the one
+/// without "from Drive" in its name. The box still offers to keep both.
+#[test]
+fn a_copy_whose_scene_was_deleted_can_be_kept() {
+    let root = book("copy-alone", true);
+    let scene = first_scene(&root);
+    let copy = scene.with_file_name("01-Scene-One (from Drive, 2026-12-24 1010).md");
+    fs::write(&copy, "Wren lit the lamp.\n").unwrap();
+    project::trash(&root, &scene).unwrap();
+    let mut d = Desk::open(root, 120, 40);
+    d.app.run_action(palette::Action::Conflicts);
+    d.key(KeyCode::Enter);
+    assert!(d.shows("3  Keep both"), "{}", d.screen());
+    d.key(KeyCode::Char('3'));
+    assert!(!d.app.msg.contains("couldn't"), "{}", d.app.msg);
+    assert!(d.app.conflicts().is_empty());
+}
