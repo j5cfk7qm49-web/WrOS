@@ -391,8 +391,17 @@ pub fn enable(root: &Path) -> Result<()> {
             git(root, args).stdout()?;
         } else {
             // A new history, outside the book (see the module comment). A
-            // copied book's id belongs to the original: take a fresh one.
-            let taken = outside_dir(root).is_some_and(|d| d.exists());
+            // copied book's id belongs to the original: take a fresh one. One
+            // of this project's own that can't be used any more is put beside
+            // it, where Forget finds it.
+            let old = outside_dir(root).filter(|d| d.exists());
+            let taken = match old {
+                Some(d) if try_claims(&d, root)? => {
+                    crate::timeline::move_aside(&d)?;
+                    false
+                }
+                old => old.is_some(),
+            };
             assign_id(root, taken)?;
             let dir = outside_dir(root).context("giving the project an id")?;
             if let Some(parent) = dir.parent() {
