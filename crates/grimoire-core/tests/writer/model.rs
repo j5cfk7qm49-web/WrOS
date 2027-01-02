@@ -264,17 +264,43 @@ fn unclear_letters(letters: &[Letter]) -> bool {
         })
 }
 
-/// A star or backslash blurs the whole paragraph. Otherwise each word
-/// and the space just after it share one answer.
-fn blurred_words(p: &Para) -> Vec<bool> {
-    if p.letters.iter().any(|l| "*\\".contains(l.c)) {
-        return vec![true; p.letters.len()];
+/// Align the same visible letters as starless, skipping only uncertain words.
+pub fn clear_pairs<'a>(
+    a: &'a Para,
+    b: &'a Para,
+    half: bool,
+) -> impl Iterator<Item = (&'a Letter, &'a Letter)> {
+    fn letters(p: &Para, half: bool) -> impl Iterator<Item = (&Letter, bool)> {
+        let blurred = half.then(|| blurred_words(p));
+        p.letters
+            .iter()
+            .enumerate()
+            .filter(move |(_, l)| !half || !"*\\".contains(l.c))
+            .map(move |(i, l)| (l, blurred.as_ref().is_some_and(|v| v[i])))
     }
+    letters(a, half)
+        .zip(letters(b, half))
+        .filter_map(|((a, x), (b, y))| (!x && !y).then_some((a, b)))
+}
+
+fn blurred_words(p: &Para) -> Vec<bool> {
     let mut blurred = Vec::with_capacity(p.letters.len());
     for part in p.letters.split_inclusive(|l| l.c.is_whitespace()) {
         let end = part.len() - usize::from(part.last().unwrap().c.is_whitespace());
         let unclear = unclear_letters(&part[..end]);
         blurred.extend(std::iter::repeat_n(unclear, part.len()));
+    }
+    // When an edit leaves stars inside a word, the whole marked span can
+    // become literal. Keep checking the words on either side of that span.
+    let mut start = None;
+    for (i, letter) in p.letters.iter().enumerate() {
+        if letter.c == '*' && (i == 0 || p.letters[i - 1].c != '*') {
+            if let Some(from) = start.take() {
+                blurred[from..i].fill(true);
+            } else {
+                start = Some(i);
+            }
+        }
     }
     blurred
 }
@@ -434,22 +460,14 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         if p.goes_on != w.goes_on && !slashes {
             return fault("a line break inside a paragraph changed", both(i));
         }
-        let pairs = p.letters.iter().zip(&w.letters);
-        // A word that's half in italics can be shown one way or the other. That
-        // says nothing about the word beside it.
-        // Where a word has half a look already, the key for it may not be able
-        // to do anything, and then it does nothing at all. And words that come
-        // up against such a word may have to take its look, or it theirs.
         let looks = |p: &Para| p.letters.iter().map(|l| l.look).collect::<Vec<_>>();
         let ambiguous = halved && unclear(&w);
-        let all = ambiguous
-            && (before.get(i)).is_none_or(|b| b.words() != w.words() || looks(b) == looks(p));
         // The key may not be able to do anything for a comment beside a footnote.
         let refused = touch[i] != Touch::No
             && (before.get(i)).is_some_and(|b| b.words() == w.words() && looks(b) == looks(p));
-        let words = (halved && !all).then(|| (blurred_words(p), blurred_words(&w)));
-        let blurred = |k: usize| all || words.as_ref().is_some_and(|(a, b)| a[k] || b[k]);
-        for (_, (a, b)) in pairs.enumerate().filter(|(k, _)| !blurred(*k)) {
+        // A formatting command on half-styled words may be refused in full.
+        let unchanged = refused && ambiguous;
+        for (a, b) in clear_pairs(p, &w, halved) {
             // A comment that's cut in two, or typed beside, is one again or
             // it isn't. Nobody loses a word by that.
             let loose = !untouched && !a.kind.whole() && !b.kind.whole();
@@ -460,7 +478,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             let shows = a.c.is_alphanumeric()
                 && !a.kind.whole()
                 && !(a.kind == Kind::Note && (refused || ambiguous));
-            if shows && b.look.is_some_and(|look| Some(look) != a.look) {
+            if shows && !unchanged && b.look.is_some_and(|look| Some(look) != a.look) {
                 return fault(
                     if untouched {
                         "italics or bold changed in a paragraph nobody touched"

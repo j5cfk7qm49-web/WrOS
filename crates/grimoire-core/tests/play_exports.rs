@@ -105,13 +105,20 @@ fn apart(there: &str, want: &[String], at: &str) -> Result<(), Fault> {
         if words.is_empty() {
             return true;
         }
-        let joins = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+        if words.len() > there.len() {
+            return false;
+        }
+        let joins = |c: Option<char>, edge: char| {
+            c.is_some_and(|c| c.is_alphabetic() || (edge.is_numeric() && c.is_numeric()))
+        };
         (0..=there.len() - words.len())
             .filter(|&k| there.is_char_boundary(k) && there[k..].starts_with(&words))
             .any(|k| {
                 let (before, after) = (&there[..k], &there[k + words.len()..]);
-                (words.starts_with('-') || !joins(before.chars().next_back()))
-                    && (words.ends_with('-') || !joins(after.chars().next()))
+                (words.starts_with('-')
+                    || !joins(before.chars().next_back(), words.chars().next().unwrap()))
+                    && (words.ends_with('-')
+                        || !joins(after.chars().next(), words.chars().next_back().unwrap()))
             })
     };
     match want.iter().find(|words| !alone(words)) {
@@ -200,13 +207,13 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
         let mut rest = gap.as_str();
         for words in &want[first..i] {
             if let Some((before, after)) = rest.split_once(words.as_str()) {
-                if before.chars().any(char::is_alphabetic) {
+                if before.chars().any(char::is_alphanumeric) {
                     return Some(gap);
                 }
                 rest = after;
             }
         }
-        rest.chars().any(char::is_alphabetic).then_some(gap)
+        rest.chars().any(char::is_alphanumeric).then_some(gap)
     };
     // The short ones before `i` have to be somewhere in `gap`.
     let lost = |gap: &str, i: usize| {
@@ -295,7 +302,10 @@ fn text_of(xml: &str, only: Option<&str>, ends: &[&str]) -> String {
         }
         if node.is_text() {
             let inside = node.parent_element().map(|p| p.tag_name().name());
-            let head = node.ancestors().any(|a| a.tag_name().name() == "head");
+            let head = node.ancestors().any(|a| {
+                a.tag_name().name() == "head"
+                    || matches!(a.attribute("role"), Some("doc-noteref" | "doc-backlink"))
+            });
             if !head && only.is_none_or(|only| inside == Some(only)) {
                 out.push_str(node.text().unwrap_or_default());
             }
@@ -304,15 +314,17 @@ fn text_of(xml: &str, only: Option<&str>, ends: &[&str]) -> String {
     out
 }
 
+fn definition(n: &roxmltree::Node<'_, '_>) -> bool {
+    n.has_tag_name("footnote")
+        && !n.attributes().any(|a| {
+            a.name() == "type" && matches!(a.value(), "separator" | "continuationSeparator")
+        })
+}
+
 fn word_notes(xml: &str) -> Vec<String> {
     let doc = roxmltree::Document::parse(xml).unwrap();
     doc.descendants()
-        .filter(|n| n.has_tag_name("footnote"))
-        .filter(|n| {
-            !n.attributes().any(|a| {
-                a.name() == "type" && matches!(a.value(), "separator" | "continuationSeparator")
-            })
-        })
+        .filter(definition)
         .map(|note| {
             let words: String = note
                 .descendants()
@@ -324,7 +336,7 @@ fn word_notes(xml: &str) -> Vec<String> {
         .collect()
 }
 
-fn epub_text(path: &Path) -> String {
+fn epub_text(path: &Path, linked: &mut Vec<String>) -> String {
     let container = unzipped(path, "META-INF/container.xml").unwrap();
     let doc = roxmltree::Document::parse(&container).unwrap();
     let opf = doc
@@ -351,6 +363,35 @@ fn epub_text(path: &Path) -> String {
             .attribute("href")
             .unwrap();
         let page = unzipped(path, &format!("{dir}{file}")).unwrap();
+        let chapter = roxmltree::Document::parse_with_options(
+            &page,
+            roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for link in chapter
+            .descendants()
+            .filter(|n| n.attribute("role") == Some("doc-noteref"))
+        {
+            let id = link.attribute("href").unwrap().strip_prefix('#').unwrap();
+            let note = chapter
+                .descendants()
+                .find(|n| n.attribute("id") == Some(id))
+                .unwrap();
+            let words: String = note
+                .descendants()
+                .filter(|n| {
+                    n.is_text()
+                        && !n
+                            .ancestors()
+                            .any(|a| a.attribute("role") == Some("doc-backlink"))
+                })
+                .filter_map(|n| n.text())
+                .collect();
+            linked.push(bare(&words));
+        }
         out.push_str(&text_of(
             &page,
             None,
@@ -579,7 +620,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
     for (_, _, title, body) in all.iter().filter(|r| r.1) {
         let page = read_afresh(body.trim_matches('\n'));
         let _ = writeln!(said, "{title}\n{}--\n{body}", say(&page));
-        let (body, note) = prose(&page, false);
+        let (body, note) = prose(&page, true);
         want.extend(body);
         notes.extend(note);
     }
@@ -587,6 +628,8 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
     let written = want;
     let want: Vec<String> = written.iter().map(|words| bare(words)).collect();
     notes = notes.iter().map(|words| bare(words)).collect();
+    // scene() adds at most one definition per scene, in reference order.
+    let linked = notes.clone();
     // The longest first, so none is found in another.
     notes.sort_by_key(|n| std::cmp::Reverse(n.len()));
     let about = |f: Fault| f;
@@ -636,18 +679,17 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
         found.next().unwrap().clone()
     };
     let path = file("docx");
-    let word = text_of(
-        &unzipped(&path, "word/document.xml").unwrap(),
-        Some("t"),
-        &["p", "br", "tab"],
-    );
+    let document = unzipped(&path, "word/document.xml").unwrap();
+    let word = text_of(&document, Some("t"), &["p", "br", "tab"]);
     in_order(&word, &want, &titles, "Word").map_err(about)?;
     apart(&word, &written, "Word")?;
     let below = unzipped(&path, "word/footnotes.xml").unwrap_or_else(|| "<notes/>".into());
-    check_word_notes(&notes, &below, &unzipped(&path, "word/document.xml").unwrap())?;
+    check_word_notes(&linked, &below, &document)?;
     round.did("goes out as Word", String::new());
     // A note stands at the end of its chapter there.
-    let epub = epub_text(&file("epub"));
+    let mut references = Vec::new();
+    let epub = epub_text(&file("epub"), &mut references);
+    check_links(&linked, &references, "EPUB")?;
     let mut plain = bare(&epub);
     for note in &notes {
         if !plain.contains(note.as_str()) {
@@ -661,6 +703,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
     apart(&epub, &written, "the EPUB")?;
     round.did("goes out as EPUB", String::new());
     let raw = std::fs::read_to_string(file("md")).unwrap();
+    check_links(&linked, &resolved(&raw), "Markdown")?;
     let marked = markdown_text(&raw);
     let mut plain = bare(&marked);
     for note in &notes {
@@ -698,16 +741,19 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
         let p = Project::load(&new).unwrap();
         let mut there = draft.before.clone();
         let mut below = Vec::new();
+        let mut references = Vec::new();
         let back = rows(&p);
         for (_, scene, title, body) in &back {
             let _ = writeln!(there, "\n{title}");
             if *scene {
                 let page = read_afresh(body.trim_matches('\n'));
                 there += &prose(&page, true).0.join("\n");
+                references.extend(resolved(body));
                 below.extend(prose(&page, true).1.iter().map(|words| bare(words)));
             }
         }
         check_notes(&notes, &below, what)?;
+        check_links(&linked, &references, what)?;
         let mut known = numbered(&back);
         known.extend(titles.iter().cloned());
         known.sort_by_key(|t| std::cmp::Reverse(t.len()));
@@ -768,8 +814,53 @@ fn r14_imported_notes_keep_their_words_and_count() {
     assert!(check_notes(&["Ice".into(), "Ice".into()], &notes, "Word").is_err());
 }
 
-fn check_word_notes(notes: &[String], below: &str, _document: &str) -> Result<(), Fault> {
-    check_notes(notes, &word_notes(below), "Word")
+fn resolved(raw: &str) -> Vec<String> {
+    let notes = grimoire_core::footnotes::analyze_footnotes(raw);
+    notes
+        .references
+        .iter()
+        .map(|r| {
+            let key = r
+                .label
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase();
+            bare(&notes.definitions[&key].content)
+        })
+        .collect()
+}
+
+fn check_links(notes: &[String], linked: &[String], what: &str) -> Result<(), Fault> {
+    if notes != linked {
+        return fault(
+            &format!("the references changed in {what}"),
+            format!("expected {notes:?}, found {linked:?}"),
+        );
+    }
+    Ok(())
+}
+
+fn check_word_notes(notes: &[String], below: &str, document: &str) -> Result<(), Fault> {
+    let words = word_notes(below);
+    check_notes(notes, &words, "Word")?;
+    let defs = roxmltree::Document::parse(below).unwrap();
+    let body = roxmltree::Document::parse(document).unwrap();
+    let id = |n: roxmltree::Node<'_, '_>| {
+        n.attributes()
+            .find(|a| a.name() == "id")
+            .unwrap()
+            .value()
+            .to_owned()
+    };
+    let ids = defs.descendants().filter(definition).map(id);
+    let by_id: std::collections::HashMap<_, _> = ids.zip(words).collect();
+    let linked: Vec<_> = body
+        .descendants()
+        .filter(|n| n.has_tag_name("footnoteReference"))
+        .map(|n| by_id[&id(n)].clone())
+        .collect();
+    check_links(notes, &linked, "Word")
 }
 
 #[test]
@@ -778,6 +869,9 @@ fn r15_swapped_references_change_the_notes() {
     let xml = r#"<p>First<footnoteReference id="2"/>Next<footnoteReference id="1"/></p>"#;
     let defs = r#"<notes><footnote id="1"><t>wind</t></footnote><footnote id="2"><t>rain</t></footnote></notes>"#;
     assert!(check_word_notes(&notes, defs, xml).is_err());
+    let mut reversed = notes.clone();
+    reversed.reverse();
+    assert!(check_word_notes(&reversed, defs, xml).is_ok());
 }
 
 #[test]

@@ -2,6 +2,8 @@
 
 ## Next release
 
+- When two scenes use the same footnote label, each reference now points to the right note in a Markdown export.
+
 - When you bring in a PDF, WrOS leaves out old details if it can’t read the ones that replaced them.
 
 - Spellcheck remembers words you teach it or take back while the dictionary loads.

@@ -54,6 +54,7 @@ fn number(name: &str) -> Option<u64> {
 }
 
 thread_local! {
+    static PLAYING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static LAST_PANIC: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
@@ -64,7 +65,9 @@ fn careful<A>(
     acts: &[A],
 ) -> Round {
     let mut round = Round::default();
+    PLAYING.set(true);
     let done = catch_unwind(AssertUnwindSafe(|| play(thread, acts, &mut round)));
+    PLAYING.set(false);
     if done.is_err() {
         let said = LAST_PANIC.with(|p| p.take());
         round.fault = Some(Fault {
@@ -85,8 +88,14 @@ pub fn hunt<A: Clone + Sync>(
     play: impl Fn(usize, &[A], &mut Round) + Sync,
 ) {
     // Whatever goes wrong in here, the next failure has to be seen again.
-    let before = std::panic::take_hook();
-    std::panic::set_hook(Box::new(|info| {
+    static HOOK: Mutex<()> = Mutex::new(());
+    let guard = HOOK.lock().unwrap();
+    let before = std::sync::Arc::new(std::panic::take_hook());
+    let other = before.clone();
+    std::panic::set_hook(Box::new(move |info| {
+        if !PLAYING.get() {
+            return other(info);
+        }
         let at = info
             .location()
             .map(|l| format!("{}:{}", l.file(), l.line()));
@@ -99,11 +108,10 @@ pub fn hunt<A: Clone + Sync>(
     let done = catch_unwind(AssertUnwindSafe(|| {
         all_of(name, runs, threads, script, play)
     }));
-    std::panic::set_hook(before);
-    if done.is_err() {
-        panic!("{name}: {}", LAST_PANIC.with(|p| p.take()));
-    }
-    let (count, said) = done.unwrap_or_default();
+    drop(std::panic::take_hook());
+    std::panic::set_hook(std::sync::Arc::into_inner(before).unwrap());
+    drop(guard);
+    let (count, said) = done.unwrap_or_else(|payload| std::panic::resume_unwind(payload));
     println!("{said}");
     assert!(count == 0, "{said}");
 }

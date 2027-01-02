@@ -1137,12 +1137,15 @@ fn same_words(a: &Para, b: &Para) -> bool {
     let same_line = (a.block == b.block || number(a.block) && number(b.block))
         && a.side == b.side
         && (a.goes_on == b.goes_on || b.letters.is_empty());
-    if half(a) || half(b) {
-        return same_line && starless(a) == starless(b);
-    }
+    let halved = half(a) || half(b);
+    let same = if halved {
+        starless(a) == starless(b)
+    } else {
+        a.words() == b.words()
+    };
     same_line
-        && a.words() == b.words()
-        && a.letters.iter().zip(&b.letters).all(|(a, b)| {
+        && same
+        && super::model::clear_pairs(a, b, halved).all(|(a, b)| {
             a.kind == b.kind && (a.look == b.look || !a.c.is_alphanumeric() || a.kind != Kind::Word)
         })
 }

@@ -101,13 +101,21 @@ fn r15_unrelated_panics_keep_their_message() {
             1,
             |_| vec![()],
             |_, _, _| {
-                assert!(std::thread::spawn(|| panic!("other failure")).join().is_err());
+                assert!(
+                    std::thread::spawn(|| panic!("other failure"))
+                        .join()
+                        .is_err()
+                );
             },
         );
         return;
     }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "r15_unrelated_panics_keep_their_message", "--nocapture"])
+        .args([
+            "--exact",
+            "r15_unrelated_panics_keep_their_message",
+            "--nocapture",
+        ])
         .env("WROS_HOOK_CHILD", "1")
         .env("WROS_PLAY_SEED", "0")
         .output()

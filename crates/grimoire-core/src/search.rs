@@ -490,7 +490,7 @@ fn quotes_in(text: &[char]) -> Vec<(usize, usize)> {
     let mut all = Vec::new();
     let mut open = None;
     for i in (0..text.len()).filter(|i| text[*i] == '\'') {
-        let visible = |c: &&char| !typeset::is_mark(**c);
+        let visible = |c: &&char| !typeset::is_mark(**c) && !is_combining_mark(**c);
         let before = text[..i].iter().rev().find(visible);
         let after = text[i + 1..].iter().find(visible);
         if after.is_some_and(|c| c.is_alphanumeric()) {

@@ -236,7 +236,7 @@ A project is a folder, so any sync service carries it: Dropbox, Google Drive, pC
 
 **Nothing is ever written over.** Before every save WrOS checks the file on disk. If it changed somewhere else, the other version stays the scene, and your words from here are kept beside it as a *parked copy*.
 
-Sync services make their own copies when two devices clash: Dropbox's "conflicted copy", pCloud's "(conflicted)", Box's "(1)", and so on. WrOS recognises all of them. They appear right under their scene, marked with where they came from ("Dropbox copy"), and they're never counted or exported twice. They move with their scene. A copy of *Project Format* stands right under it in the same way. If you rename a scene and another file already has the name its copy would get, the copy keeps its old name, and the bottom row names it.
+Sync services make their own copies when two devices clash: Dropbox's "conflicted copy", pCloud's "(conflicted)", Box's "(1)", and so on. WrOS also recognises a Box copy with an email address in parentheses if the original sits beside it, even if all the words changed. They appear right under their scene, marked with where they came from ("Dropbox copy"), and they're never counted or exported twice. They move with their scene. A copy of *Project Format* stands right under it in the same way. If you rename a scene and another file already has the name its copy would get, the copy keeps its old name, and the bottom row names it.
 
 A name alone isn't enough: *Letter 2* beside *Letter* may be the second letter. There WrOS compares the words, and a scene with words of its own stays a scene.
 

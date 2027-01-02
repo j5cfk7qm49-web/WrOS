@@ -489,10 +489,11 @@ pub(super) fn export(p: &Project, b: &Book, opts: &ExportOptions) -> Result<Expo
     }
     if opts.markdown {
         let path = dir.join(format!("{}.md", slug(&b.title)));
+        let mut labels = footnote_source::Labels::default();
         let raw = b
             .source_indices
             .iter()
-            .map(|&i| beside_the_pictures(&notes::strip_notes(&p.nodes[i].body)))
+            .map(|&i| labels.scene(beside_the_pictures(&notes::strip_notes(&p.nodes[i].body))))
             .collect::<Vec<_>>()
             .join("\n\n");
         kept.extend(crate::made::put(&p.root, &path, raw.as_bytes())?);

@@ -894,7 +894,8 @@ impl CopyOf {
         let cut = len < self.original.len() + tail.len();
         let room = ROOMS[usize::from(cut && len <= ROOMS[1])];
         if tail.len() + 17 > room
-            && let Some((Source::Grimoire, outer_base)) = strip_once(&self.suffix, &|_| false, None)
+            && let Some((Source::Grimoire, outer_base)) =
+                strip_once(&self.suffix, &|_| false, &|_| false, None)
         {
             // A chain of shortened names can have more suffixes than a name
             // can hold. Keep the outer label and distinguish it from siblings.
@@ -974,7 +975,9 @@ pub fn copy_of(
                     && (crate::titles::order_number(first).is_some()
                         || crate::alike::same_scene(&text(own), &text(first)))
             };
-            let Some((source, shorter)) = strip_once(base, &version_of, hint) else {
+            let Some((source, shorter)) =
+                strip_once(base, &version_of, &|s| stems.contains(s), hint)
+            else {
                 break;
             };
             outer.get_or_insert(source);
@@ -1006,7 +1009,7 @@ pub fn copy_of(
         let mut words = None;
         let mut scenes = stems.iter().filter(|long| {
             tagged(long)
-                || (strip_once(long, &|_| false, hint).is_none()
+                || (strip_once(long, &|_| false, &|_| false, hint).is_none()
                     && cut_to_this(long)
                     && crate::alike::same_scene(words.get_or_insert_with(|| text(at)), &text(long)))
         });
@@ -1093,6 +1096,7 @@ pub(crate) fn own_copy_stem(stem: &str) -> Option<&str> {
 fn strip_once<'a>(
     stem: &'a str,
     beside: &dyn Fn(&str) -> bool,
+    exists: &dyn Fn(&str) -> bool,
     hint: Option<Source>,
 ) -> Option<(Source, &'a str)> {
     if let Some(base) = own_copy_stem(stem) {
@@ -1175,7 +1179,7 @@ fn strip_once<'a>(
             };
             return Some((source, base));
         }
-        if inner.contains('@') && !inner.contains(' ') && beside(base) {
+        if inner.contains('@') && !inner.contains(' ') && exists(base) {
             return Some((Source::Box, base));
         }
     }

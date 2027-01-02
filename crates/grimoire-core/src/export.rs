@@ -2032,6 +2032,7 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
 
 /// The manuscript as one Markdown file — the text `grimoire compile` writes.
 pub(crate) fn markdown(b: &Book) -> String {
+    let mut labels = footnote_source::Labels::default();
     let mut out = String::new();
     let count = commas(rounded_words(b.total));
     if b.front.is_empty() {
@@ -2046,7 +2047,11 @@ pub(crate) fn markdown(b: &Book) -> String {
     } else {
         // Front matter owns the title page.
         for f in &b.front {
-            let _ = writeln!(out, "{}\n", footnote_source::markdown_beside_pictures(f));
+            let _ = writeln!(
+                out,
+                "{}\n",
+                labels.scene(footnote_source::markdown_beside_pictures(f))
+            );
         }
         let _ = writeln!(out, "\nabout {count} words\n");
     }
@@ -2074,7 +2079,7 @@ pub(crate) fn markdown(b: &Book) -> String {
                     if i > 0 {
                         let _ = writeln!(out, "\n\\#\n");
                     }
-                    let _ = writeln!(out, "{}", md_paragraphs(s, &b.pictures));
+                    let _ = writeln!(out, "{}", labels.scene(md_paragraphs(s, &b.pictures)));
                 }
             }
             Piece::Scene(s) => {
@@ -2083,7 +2088,7 @@ pub(crate) fn markdown(b: &Book) -> String {
                 if matches!(last, Some(Piece::Scene(_))) {
                     let _ = writeln!(out, "\n\\#\n");
                 }
-                let _ = writeln!(out, "{}", md_paragraphs(s, &b.pictures));
+                let _ = writeln!(out, "{}", labels.scene(md_paragraphs(s, &b.pictures)));
             }
         }
         last = Some(piece);

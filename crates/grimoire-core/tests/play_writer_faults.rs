@@ -1144,18 +1144,29 @@ fn a_cut_over_two_paragraphs_can_be_put_back() {
     }
 }
 
-fn check_paste(e: &Editor, original: &str, _at: usize, put: &str, new: [bool; 2], old: [bool; 2]) {
-    for (c, look) in looks(e) {
-        let want = if "w2".contains(c) { new } else { old };
-        // The number is there twice, and once it's a pasted one.
-        assert_eq!(look, want, "{c} of {put:?} in {original:?}: {:?}", e.text());
-    }
-    let words: String = shown(e).into_iter().map(|line| line.1).collect();
-    assert!(!words.contains('*'), "{put:?} in {original:?}: {words:?}");
+fn check_paste(e: &Editor, original: &str, at: usize, put: &str, new: [bool; 2], old: [bool; 2]) {
+    let mut words: Vec<_> = shown(&page(original))[0]
+        .1
+        .chars()
+        .map(|c| (c, old))
+        .collect();
+    words.splice(at..at, put.chars().filter(|&c| c != '*').map(|c| (c, new)));
+    let expected: String = words.iter().map(|w| w.0).collect();
+    assert_eq!(shown(e)[0].1, expected, "{put:?} in {original:?}");
+    assert_eq!(shown(e).len(), 1);
+    words.retain(|(c, _)| c.is_alphanumeric());
+    assert_eq!(looks(e), words, "{put:?} in {original:?}");
 }
 
 #[test]
 #[should_panic]
 fn r15_missing_pasted_word_is_detected() {
-    check_paste(&page(" **rain**"), "**rain**", 0, "*w2* ", [true, false], [false, true]);
+    check_paste(
+        &page(" **rain**"),
+        "**rain**",
+        0,
+        "*w2* ",
+        [true, false],
+        [false, true],
+    );
 }

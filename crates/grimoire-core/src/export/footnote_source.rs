@@ -159,6 +159,64 @@ pub(super) fn literal_unclosed_fences(text: &str) -> Cow<'_, str> {
     }
 }
 
+/// Each scene numbers its own footnotes. In one Markdown document a label
+/// has just one meaning. Change only colliding labels, never examples in code.
+#[derive(Default)]
+pub(super) struct Labels {
+    used: std::collections::HashSet<String>,
+    next: usize,
+}
+
+impl Labels {
+    pub fn scene(&mut self, text: String) -> String {
+        if !text.contains("[^") {
+            return text;
+        }
+        let mut labels = HashMap::new();
+        let mut out = String::new();
+        let mut last = 0;
+        for (event, range) in Parser::new_ext(&text, Options::ENABLE_FOOTNOTES).into_offset_iter() {
+            let (label, end) = match event {
+                Event::Start(Tag::FootnoteDefinition(label)) => {
+                    let Some(at) = text[range.clone()].find("]:") else {
+                        continue;
+                    };
+                    (label, range.start + at)
+                }
+                Event::FootnoteReference(label) => (label, range.end - 1),
+                _ => continue,
+            };
+            if !text[range.clone()].starts_with("[^") {
+                continue;
+            }
+            let key = crate::footnotes::normalize(&label);
+            let name = labels.entry(key.clone()).or_insert_with(|| {
+                if self.used.insert(key) {
+                    return None;
+                }
+                loop {
+                    self.next += 1;
+                    let new = format!("wros-{}", self.next);
+                    if self.used.insert(new.clone()) {
+                        return Some(new);
+                    }
+                }
+            });
+            if let Some(name) = name {
+                let start = range.start + 2;
+                out.push_str(&text[last..start]);
+                out.push_str(name);
+                last = end;
+            }
+        }
+        if last == 0 {
+            return text;
+        }
+        out.push_str(&text[last..]);
+        out
+    }
+}
+
 /// The Markdown file is in a folder of its own, so its pictures are one up.
 pub(super) fn markdown_beside_pictures(text: &str) -> String {
     let text = literal_unclosed_fences(text);

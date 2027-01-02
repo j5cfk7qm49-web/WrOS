@@ -20,7 +20,7 @@ If a scene changes while the list or confirmation is open, WrOS refreshes the ma
 
 ## Whole words and capitals
 
-Replacing a name keeps a raised apostrophe like ʼ.
+Replacing a name keeps a raised apostrophe like ʼ. This works even if you type an accent separately.
 
 Find matches **whole words in their exact case** unless you say otherwise, so replacing "Ann" never touches "planned".
 It finds a word even when only part of it is italic or bold.
