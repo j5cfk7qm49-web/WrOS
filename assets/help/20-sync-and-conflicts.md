@@ -142,7 +142,7 @@ The page says how much your files take before you say yes. If it can't read some
 - If a project's last changes weren't copied and its folder is gone, like one on a stick you took out,
   the Backups page says so for 30 days. Put the stick back and they're copied. A project you moved is
   copied from its new place. An older copy of the project doesn't count as the one you moved. The
-  page keeps saying what's missing.
+  page keeps saying what's missing. This includes review comments, exports and Typst files.
 - A project copied by hand gets its own copies on Drive even if the original is on an
   unplugged stick.
 - A project in the old format isn't copied. Move it first: see *Your projects*.

@@ -110,10 +110,21 @@ impl Thing {
         let (Some(late), Ok(there)) = (&self.late, files_in(at)) else {
             return false;
         };
-        late.iter().all(|had| {
-            there
-                .iter()
-                .any(|(now, _)| now.size == had.size && same_time(now.changed, had.changed))
+        if late.is_empty() {
+            return false;
+        }
+        let own: BTreeMap<&str, DateTime<Utc>> = there
+            .iter()
+            .filter_map(|(now, _)| Some((now.own.as_deref()?, now.changed)))
+            .collect();
+        late.iter().all(|had| match &had.own {
+            // WrOS can have written it again there. An older copy has an older one, or none.
+            Some(path) => own
+                .get(path.as_str())
+                .is_some_and(|now| *now >= had.changed || same_time(*now, had.changed)),
+            None => there.iter().any(|(now, _)| {
+                now.own.is_none() && now.size == had.size && same_time(now.changed, had.changed)
+            }),
         })
     }
 }
@@ -144,6 +155,9 @@ fn same_time(now: DateTime<Utc>, had: DateTime<Utc>) -> bool {
 struct Had {
     size: u64,
     changed: DateTime<Utc>,
+    /// Where it is, if WrOS writes it. It can change when the project is only opened.
+    #[serde(default)]
+    own: Option<String>,
 }
 
 /// A folder keeps these if it's renamed. Its disk can have another number at
@@ -175,8 +189,8 @@ impl Folder {
 }
 
 /// A project's files, each with the last time that anything about it changed:
-/// one that came from elsewhere keeps its old date. WrOS's own files don't
-/// count. They change when it's only opened.
+/// one that came from elsewhere keeps its old date. Include the hidden packs,
+/// but leave out the live store and temporary files just as the packer does.
 fn files_in(root: &Path) -> std::io::Result<Vec<(Had, DateTime<Utc>)>> {
     let mut found = Vec::new();
     let mut left = vec![root.to_path_buf()];
@@ -184,19 +198,26 @@ fn files_in(root: &Path) -> std::io::Result<Vec<(Had, DateTime<Utc>)>> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
-            let own = ["typst", "exports"]
-                .iter()
-                .any(|own| path == root.join(own));
-            if own || entry.file_name().to_string_lossy().starts_with('.') {
+            let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
+            let hidden = relative.starts_with(".grimoire");
+            let at = relative.to_string_lossy();
+            if grimoire_copy::is_passing(&at)
+                || !hidden && entry.file_name().to_string_lossy().starts_with('.')
+            {
                 continue;
             }
+            let own = hidden
+                || ["typst", "exports"]
+                    .iter()
+                    .any(|own| relative.starts_with(own));
+            let own = own.then(|| at.into_owned());
             let m = path.symlink_metadata()?;
             if m.is_dir() {
                 left.push(path);
             } else {
                 let changed = DateTime::<Utc>::from(m.modified()?);
                 let size = m.len();
-                let had = Had { size, changed };
+                let had = Had { size, changed, own };
                 let any = touched(&m).map_or(changed, |at| at.max(changed));
                 found.push((had, any));
             }
@@ -1478,6 +1499,7 @@ mod tests {
             late: Some(vec![Had {
                 size: 13,
                 changed: waits,
+                own: None,
             }]),
             ..Thing::default()
         };
@@ -1621,12 +1643,14 @@ mod tests {
             let lamp = red.project("The Lamp");
             red.run();
             let spare = red.dir.path().join("spare");
-            assert!(std::process::Command::new("cp")
-                .arg("-a")
-                .args([&lamp, &spare])
-                .status()
-                .unwrap()
-                .success());
+            assert!(
+                std::process::Command::new("cp")
+                    .arg("-a")
+                    .args([&lamp, &spare])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
             let file = lamp.join(path);
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(&file, r#"{"note":"Check this passage."}"#).unwrap();
@@ -1693,7 +1717,8 @@ mod tests {
     fn a_folder_that_cant_be_read_doesnt_say_that_nothing_waits() {
         let mut red = Laptop::new();
         let lamp = red.project("The Lamp");
-        assert_eq!(changed_since(&lamp, None).unwrap().len(), 3);
+        // Title, scene, picture and both Typst files (the scene and wros.typ).
+        assert_eq!(changed_since(&lamp, None).unwrap().len(), 5);
         let now = Some(Utc::now() + chrono::Duration::minutes(1));
         assert_eq!(changed_since(&lamp, now), Some(Vec::new()));
         assert_eq!(changed_since(&red.documents().join("None"), now), None);

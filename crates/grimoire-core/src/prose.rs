@@ -714,6 +714,15 @@ pub fn is_scene_break(line: &str) -> bool {
     }
 }
 
+/// Just before a wiki link, in reverse order. A shout followed by a link
+/// is different from another program's picture mark.
+pub fn picture_prefix(mut before: impl Iterator<Item = char>) -> bool {
+    before.next() == Some('!')
+        && !before
+            .find(|c| !matches!(c, '*' | '_' | '”' | '’' | '"' | '\''))
+            .is_some_and(char::is_alphanumeric)
+}
+
 /// `text` with only the words of its `[[links]]`, as a reader sees it: what
 /// the writer put after the bar, or the `name` of what the link leads to.
 pub fn without_links<'t>(text: &'t str, name: impl Fn(&str) -> String) -> Cow<'t, str> {
@@ -744,12 +753,7 @@ pub fn without_links<'t>(text: &'t str, name: impl Fn(&str) -> String) -> Cow<'t
             "" => name(place.strip_suffix(".md").unwrap_or(place)),
             label => label.to_string(),
         };
-        // `![[…]]` puts a picture there in other programs: not a link.
-        let picture = text[..start].strip_suffix('!').is_some_and(|t| {
-            !t.trim_end_matches(['*', '_', '”', '’', '"', '\''])
-                .ends_with(char::is_alphanumeric)
-        });
-        if picture {
+        if picture_prefix(text[..start].chars().rev()) {
             continue;
         }
         out.push_str(&text[done..start]);

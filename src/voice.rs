@@ -98,6 +98,12 @@ fn heard(chars: &[char], name: impl Fn(&str) -> String) -> Vec<Heard> {
                 }
             }
             at += inner;
+            if grimoire_core::prose::picture_prefix(chars[..at].iter().rev().copied()) {
+                // The literal prefix already emitted the bang. Keep it with
+                // the brackets for both the spoken words and their range.
+                out.pop();
+                at -= 1;
+            }
         }
         let mut said: String = chars[at..end].iter().collect();
         if link.is_some() {

@@ -55,7 +55,9 @@ opening it tells you the stored file is missing. The original stays in the drop 
 even offline. WrOS checks near the end of the PDF too. It leaves out details it cannot read safely. If you change an edition's title or author, you can check
 the new filename before saving. See *On disk* and *Read an EPUB*.
 
-WrOS skips details it finds in PDF comments. If it can't tell which details belong to the latest
+WrOS skips details it finds in PDF comments. A note that repeats the length of a PDF stream
+doesn't hide the details. If a newer copy of the details crosses the edge of the area WrOS
+checks, it looks a little further back for the start of that copy. If it can't tell which details belong to the latest
 version of the PDF, or the latest details can't be read, it leaves those details out. A PDF over 4 MB with a damaged list of contents
 is only looked through at its beginning and its end, so WrOS can offer details from an older version or a comment. Check them before you save.
 

@@ -220,7 +220,7 @@ fn default_gitignore(path: &Path) -> bool {
 
 /// Is it only for now, or only for this computer? The link to the readable
 /// folder on Drive is: another laptop that has it would write there too.
-fn is_passing(at: &str) -> bool {
+pub fn is_passing(at: &str) -> bool {
     let name = at.rsplit('/').next().unwrap_or(at);
     at == DIR
         || at.eq_ignore_ascii_case(".grimoire/sync.json")

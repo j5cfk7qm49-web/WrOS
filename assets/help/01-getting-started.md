@@ -44,6 +44,7 @@ Click a pane to move to it, a chapter to fold it, a scene to open it, and the pr
 Click a row in the menu to choose it. Right-click a row in the outline to open the *Project* menu for it: rename, delete, details, a new scene.
 
 From a terminal, `grimoire wros help` lists the WrOS appliance commands, including `grimoire wros outline export-bundle`, `inspect-bundle` and `restore-bundle` for Commonplace bundles.
+On WrOS, look in /run/current-system/sw/share/doc/wros for installation instructions in docs/INSTALLATION.md and current limits in docs/FEATURE_MATRIX.md.
 
 ## About WrOS
 

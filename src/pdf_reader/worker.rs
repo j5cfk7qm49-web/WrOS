@@ -1333,7 +1333,7 @@ fn read_xmp(source: Source<'_>) -> (XmpMetadata, ShortenedMetadata) {
         };
         windows.push((offset, bytes));
     }
-    document_xmp_packet(&windows, MAX_PACKET).map_or_else(Default::default, parse_xmp)
+    scan_windows(&windows, MAX_PACKET, Some(source)).map_or_else(Default::default, parse_xmp)
 }
 
 /// Packets found without an object list.
@@ -1365,6 +1365,69 @@ impl<'a> FoundPackets<'a> {
         }
         Some(())
     }
+}
+
+/// Could the stream that a window begins in be a newer copy of what was found? Its header is looked
+/// for in the short `prefix` before the window. `fragment` is the stream's end.
+fn replaces(found: &FoundPackets<'_>, prefix: &[u8], fragment: &[u8]) -> bool {
+    match spanning_header(prefix, fragment) {
+        Spans::Metadata => true,
+        Spans::Other(id) => found.unnamed.is_some() || found.named.contains_key(&id),
+        // Most often it's a long picture. Details end with one of these. They're never read here.
+        Spans::Unknown => [&b"rdf:RDF"[..], b"xpacket", b"xmpmeta"]
+            .iter()
+            .any(|word| fragment.windows(word.len()).any(|w| w == *word)),
+    }
+}
+
+/// What a window begins in the middle of.
+enum Spans {
+    Metadata,
+    Other((u32, u16)),
+    Unknown,
+}
+
+/// Check only the short lookback for the header, never the XML itself.
+fn spanning_header(prefix: &[u8], fragment: &[u8]) -> Spans {
+    for (at, &b) in prefix.iter().enumerate() {
+        if !b.is_ascii_digit() || at == 0 || !pdf_word_end(prefix[at - 1]) {
+            continue;
+        }
+        let Some((id, after)) = object_header(prefix, at) else {
+            continue;
+        };
+        let dict = &prefix[skip_pdf_ws(prefix, after)..];
+        if !dict.starts_with(b"<<") {
+            continue;
+        }
+        let Some((_, end)) = parse_pdf_dict_slice(dict) else {
+            continue;
+        };
+        let Some(data) = stream_data_start(dict, end) else {
+            continue;
+        };
+        // A cut metadata object is unreadable, even under a new number.
+        if let Some(kind) = find_top_level_dict_value(&dict[..end], b"/Type")
+            && dict.get(kind) == Some(&b'/')
+            && decode_pdf_name_at(dict, kind).0 == b"/Metadata"
+        {
+            return Spans::Metadata;
+        }
+        // Words in a picture's data can look like a header. The right one's length leads to the end.
+        let ends = || {
+            let len = parse_stream_length(&dict[..end], |_| None).ok()??;
+            let remaining = len.checked_sub(dict.len().checked_sub(data)?)?;
+            if remaining > fragment.len() {
+                return None;
+            }
+            let (_, close) = stream_data_end(fragment, Some(remaining))?;
+            (fragment.get(skip_pdf_ws(fragment, close)..) == Some(b"endobj")).then_some(())
+        };
+        if ends().is_some() {
+            return Spans::Other(id);
+        }
+    }
+    Spans::Unknown
 }
 
 /// A gap can hide the beginning of a stream. If the first stream boundary
@@ -1415,7 +1478,11 @@ impl Lengths {
                     {
                         self.candidates
                             .entry(key)
-                            .and_modify(|v| *v = None)
+                            .and_modify(|v| {
+                                if *v != Some(len) {
+                                    *v = None;
+                                }
+                            })
                             .or_insert(Some(len));
                     }
                 }
@@ -1434,13 +1501,28 @@ impl Lengths {
 
 /// Without an object list, accept only packets that agree after rewrites.
 /// Each window starts a new scan. Only object identities cross a gap.
-fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&str> {
+fn scan_windows<'a>(
+    windows: &'a [(u64, Vec<u8>)],
+    max_len: usize,
+    source: Option<Source<'_>>,
+) -> Option<&'a str> {
     let mut found = FoundPackets::default();
     let mut inside_data_until = 0u64;
     for (window, (offset, buf)) in windows.iter().enumerate() {
         let mut pos = (inside_data_until.saturating_sub(*offset)).min(buf.len() as u64) as usize;
         if window > 0 && pos == 0 {
             pos = tail_start(buf);
+            // The skipped stream could be a newer copy of an earlier packet.
+            if pos > 0 && (found.unnamed.is_some() || !found.named.is_empty()) {
+                let back = offset.saturating_sub(windows[0].1.len() as u64).min(4096);
+                let prefix = match source {
+                    Some(source) => read_slice_at(source, offset - back, back as usize)?,
+                    None => Vec::new(),
+                };
+                if replaces(&found, &prefix, &buf[..pos]) {
+                    return None;
+                }
+            }
         }
         let searchable = &buf[pos..];
         let mut lengths = Lengths::default();
@@ -1898,6 +1980,10 @@ fn decode_xml_entities(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn document_xmp_packet(windows: &[(u64, Vec<u8>)], max_len: usize) -> Option<&str> {
+        scan_windows(windows, max_len, None)
+    }
 
     #[test]
     fn rc36_cr249_015() {
@@ -2571,8 +2657,11 @@ mod tests {
             let mut pdf = format!("2 0 obj\n{RDF}\nendobj\n").into_bytes();
             pdf.resize(2 * window, b' ');
             pdf.extend_from_slice(
-                format!("2 0 obj\n<< /Type /Metadata /Length {} >>\nstream\n", padding + RDF.len())
-                    .as_bytes(),
+                format!(
+                    "2 0 obj\n<< /Type /Metadata /Length {} >>\nstream\n",
+                    padding + RDF.len()
+                )
+                .as_bytes(),
             );
             pdf.resize(pdf.len() + padding, b' ');
             let tail = pdf.len();
@@ -2580,7 +2669,10 @@ mod tests {
             pdf.extend_from_slice(b"\nendstream\nendobj\n");
             pdf.resize(tail + window, b' ');
             let doi = read_raw_doi(&pdf);
-            assert!(doi.is_none() || doi.as_deref() == Some("10.1000/two"), "{doi:?}");
+            assert!(
+                doi.is_none() || doi.as_deref() == Some("10.1000/two"),
+                "{doi:?}"
+            );
         }
     }
 
@@ -2589,7 +2681,8 @@ mod tests {
         let length = "4 0 obj\n3\nendobj";
         let data = "3 0 obj\n<< /Length 4 0 R >>\nstream\nabc\nendstream\nendobj";
         for pair in [format!("{length}\n{data}"), format!("{data}\n{length}")] {
-            let pdf = format!("1 0 obj\n<< /Note ({length}) >>\nendobj\n2 0 obj\n{RDF}\nendobj\n{pair}");
+            let pdf =
+                format!("1 0 obj\n<< /Note ({length}) >>\nendobj\n2 0 obj\n{RDF}\nendobj\n{pair}");
             assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
         }
     }
