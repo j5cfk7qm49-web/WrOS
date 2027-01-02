@@ -138,3 +138,22 @@ fn a_project_with_many_scene_variants_can_move() {
     d.draw();
     assert!(d.shows("make the new project"), "{}", d.screen());
 }
+
+/// A milestone holds the whole manuscript, so a few of a novel are more than a
+/// megabyte. The file they are in isn't allowed to be.
+#[test]
+fn a_novel_can_have_a_third_milestone() {
+    let root = book("third-milestone", true);
+    let words = "The lamp went out over the harbour. ".repeat(12_000);
+    fs::write(first_scene(&root), words).unwrap();
+    let mut d = Desk::open(root, 120, 40);
+    for title in ["First draft", "Second draft", "Third draft"] {
+        d.app.run_action(palette::Action::Milestones);
+        d.key(KeyCode::Char('n'));
+        d.app.paste(title);
+        d.key(KeyCode::Enter);
+        let said = &d.app.milestones.notice;
+        assert!(said.contains("Saved named milestone"), "{title}: {said}");
+        d.key(KeyCode::Esc);
+    }
+}
