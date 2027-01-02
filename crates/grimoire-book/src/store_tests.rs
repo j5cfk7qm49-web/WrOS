@@ -605,6 +605,83 @@ fn a_scene_typed_into_a_copy_stays_in_its_chapter() {
     }
 }
 
+/// In Typst words can go on right behind the line that begins a scene.
+#[test]
+fn words_behind_a_scenes_line_are_words_of_that_scene() {
+    for (tail, want) in [
+        (" #text(\"New words\")", "New words"),
+        (" New words (\"so\")", "New words (\"so\")"),
+        ("New words", "New words"),
+        ("  ", ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        let names: Vec<String> = own(&root).into_keys().collect();
+        let copy = fs::read_to_string(root.join(HARBOUR)).unwrap();
+        let first = copy.lines().find(|l| l.starts_with("#scene(")).unwrap();
+        let typed = copy.replace(first, &format!("{first}{tail}"));
+        fs::write(root.join(HARBOUR), typed).unwrap();
+        let edited = store.edited_copies().unwrap();
+        store.take_copy(&edited[0], guarded).unwrap();
+        let now: Vec<String> = own(&root).into_keys().collect();
+        assert_eq!(now, names, "{tail:?}");
+        let page = fs::read_to_string(root.join(WREN)).unwrap();
+        assert!(page.contains(want), "{tail:?}: {page}");
+        assert!(
+            page.contains("Wren lit the *old* lamp."),
+            "{tail:?}: {page}"
+        );
+        let state = store.book.state();
+        store.take_in(true).unwrap();
+        assert_eq!(store.book.state(), state, "{tail:?}");
+    }
+}
+
+/// A folder can have the name of another one's copy.
+#[test]
+fn a_folder_named_like_a_copy_has_its_own_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let all = [
+        ("notes/Maps.md", "Of the coast."),
+        ("notes/Maps.typ/Old.md", "Of the river."),
+        ("notes/Maps.typ.d/Old.md", "Of the town."),
+    ];
+    for later in [false, true] {
+        for (at, _) in all {
+            let _ = fs::remove_dir_all(root.join(at).parent().unwrap().join("Maps.typ"));
+            let _ = fs::remove_file(root.join(at));
+        }
+        let _ = fs::remove_dir_all(root.join(DIR));
+        let _ = fs::remove_dir_all(root.join(COPIES));
+        let put = |(at, words): (&str, &str)| {
+            fs::create_dir_all(root.join(at).parent().unwrap()).unwrap();
+            fs::write(root.join(at), words).unwrap();
+        };
+        put(all[0]);
+        let mut store = if later {
+            let store = Store::create(&root).unwrap();
+            put(all[1]);
+            put(all[2]);
+            store
+        } else {
+            put(all[1]);
+            put(all[2]);
+            Store::create(&root).unwrap()
+        };
+        store.take_in(true).unwrap();
+        let copies = copies(&store.book.state());
+        for (_, words) in all {
+            let there = copies.values().filter(|(at, _)| {
+                fs::read_to_string(root.join(at)).is_ok_and(|copy| copy.contains(words))
+            });
+            assert_eq!(there.count(), 1, "{words}, {later}");
+        }
+        assert!(store.edited_copies().unwrap().is_empty(), "{later}");
+    }
+}
+
 /// Typst reads an example in backticks, or a comment, as it stands.
 #[test]
 fn an_example_of_a_scenes_line_begins_no_scene() {
@@ -1960,6 +2037,23 @@ fn r7_chapter_changes_stop_merge_save_and_publication() {
             assert_eq!(empty.exists(), !remove);
             assert!(!book_file(&root, WRITING).exists());
         }
+    }
+}
+
+/// Some programs leave no line break at the end of a file.
+#[test]
+fn a_copy_with_only_its_first_line_is_empty() {
+    for end in ["", ";", "\n", "; "] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = project(dir.path());
+        let mut store = Store::create(&root).unwrap();
+        let at = "typst/notes/ideas/Later.typ";
+        let copy = format!("{}{end}", head_of(at).trim_end());
+        fs::write(root.join(at), copy).unwrap();
+        let edit = store.edited_copies().unwrap().remove(0);
+        store.take_copy(&edit, guarded).unwrap();
+        let pages = store.book.working().pages;
+        assert_eq!(pages["notes/ideas/Later.md"].typst.trim(), "", "{end:?}");
     }
 }
 

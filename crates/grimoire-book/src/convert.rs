@@ -313,6 +313,11 @@ fn hidden_for(new: &Path) -> PathBuf {
     projects_shelf::free_destination(dir.unwrap_or(Path::new("")), &name)
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    static NO_FOLDER_LOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Make the new project. It appears in one step, after every word was
 /// compared; stopped before that, nothing is left.
 pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Result<PathBuf> {
@@ -321,8 +326,15 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     // must not mistake an active staging folder for an abandoned one.
     #[cfg(target_os = "linux")]
     let _moving = {
-        crate::alone::Alone::new(File::open(old)?)
-            .context("This project is already being moved.")?
+        let held = crate::alone::Alone::new(File::open(old)?);
+        #[cfg(test)]
+        let held = match NO_FOLDER_LOCK.get() {
+            true => Err(fs::TryLockError::Error(
+                std::io::ErrorKind::Unsupported.into(),
+            )),
+            false => held,
+        };
+        held.context("This project is already being moved.")?
     };
     if is_there(old) {
         bail!("this project is in the new format already");

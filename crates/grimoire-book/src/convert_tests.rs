@@ -93,6 +93,19 @@ fn a_project_is_moved_once() {
     assert_eq!(beside(&old).len(), 2);
 }
 
+/// A network drive can have no lock for a folder that's only read.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_folder_without_a_lock_isnt_said_to_be_moving() {
+    let _data = own_data();
+    let dir = tempfile::tempdir().unwrap();
+    let old = project(dir.path());
+    NO_FOLDER_LOCK.set(true);
+    let new = go(&old);
+    NO_FOLDER_LOCK.set(false);
+    assert!(new.unwrap().is_dir());
+}
+
 #[test]
 fn stopping_at_any_step_leaves_nothing() {
     let _data = own_data();
