@@ -157,3 +157,32 @@ fn a_novel_can_have_a_third_milestone() {
         d.key(KeyCode::Esc);
     }
 }
+
+/// "Keep the saved versions" puts the recovered words in the Trash, "not
+/// away". Once they are "restored" from there, they are somewhere to be seen.
+#[test]
+fn recovered_words_restored_from_the_trash_can_be_seen() {
+    let root = book("recovered-and-back", true);
+    let scene = first_scene(&root);
+    let kept = recovery::dir(&root).join(scene.strip_prefix(&root).unwrap());
+    fs::create_dir_all(kept.parent().unwrap()).unwrap();
+    fs::write(&kept, "Wren lit the lamp.\n").unwrap();
+    let mut d = Desk::open(root, 120, 40);
+    assert!(matches!(d.app.overlay, Overlay::Recover { .. }));
+    d.keys(&[KeyCode::Down, KeyCode::Enter]);
+    assert!(d.app.msg.contains("are in the trash"), "{}", d.app.msg);
+    for n in &mut d.app.project.nodes {
+        n.expanded = true;
+    }
+    d.app.refresh_visible();
+    let nodes = &d.app.project.nodes;
+    let lamp = |i: &usize| nodes[*i].body.contains("Wren lit the lamp.");
+    d.app.sel = d.app.visible.iter().position(lamp).unwrap();
+    d.app.focus = Focus::Tree;
+    d.key(KeyCode::Char('u'));
+    assert!(d.app.msg.contains("restored"), "{}", d.app.msg);
+    let nodes = &d.app.project.nodes;
+    let seen = nodes.iter().any(|n| n.body.contains("Wren lit the lamp."));
+    let asked = matches!(d.app.overlay, Overlay::Recover { .. });
+    assert!(seen || asked, "{}", d.screen());
+}
