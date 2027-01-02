@@ -416,3 +416,26 @@ fn lines_pasted_into_a_note_in_bold_stay_bold() {
         assert!(in_look(&e, 1, which).ends_with("It rained."));
     }
 }
+
+/// A paragraph is in bold and begins with a dot that is a word of it, `• oil`,
+/// as in a file from another program. Backspace joins the next one, in bold
+/// too. That makes an item of a list of it. The same with italics, and with
+/// Delete at the end of the first.
+#[test]
+fn a_bold_line_that_begins_with_a_dot_is_no_item_when_joined() {
+    for sign in ["**", "*"] {
+        for back in [true, false] {
+            let mut e = page(&format!("{sign}• oil{sign}\n {sign}and wick{sign}"));
+            assert_eq!(shown(&e)[0], (Block::Text, "• oil".to_string()));
+            if back {
+                go(&mut e, 1, 0);
+                e.backspace();
+            } else {
+                go(&mut e, 0, "• oil".chars().count());
+                e.delete();
+            }
+            let want = [(Block::Text, "• oil and wick".to_string())];
+            assert_eq!(shown(&e), want, "{:?}", e.lines);
+        }
+    }
+}
