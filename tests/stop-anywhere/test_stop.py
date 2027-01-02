@@ -92,6 +92,17 @@ class Harness(unittest.TestCase):
                 log.write_text(start + end + "2\twrite\t1\tkilled\tother\t\n")
                 self.assertEqual(stop.unflushed(log)[0][-1], ["file"])
 
+    def test_a_new_file_isnt_the_old_one_that_had_its_number(self):
+        log = self.root / "calls"
+        log.write_text("1\topenat\t1\t\tpour\t\n"
+                       "1\topenat\t0\t\told\t\n"
+                       "1\topenat\t1\tdenied\tnever\t\n"
+                       "1\trename\t0\t\tpour\tscene\n"
+                       "1\tlinkat\t1\t\tscene\ttwin\n"
+                       "1\tunlink\t0\t\ttwin\t\n"
+                       "1\trename\t0\t\told\tolder\n")
+        self.assertEqual(stop.born(log), {"scene"})
+
     def test_truncation_and_successful_flush_boundaries(self):
         watcher = self.root / "watch"
         subprocess.run(["cc", "-Wall", "-O2", "-o", watcher, Path(stop.__file__).with_name("watch.c")],

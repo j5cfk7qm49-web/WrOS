@@ -290,6 +290,25 @@ def unflushed(log):
     return before, spoken, left
 
 
+def born(log):
+    """Where the files are now that the work made itself."""
+    out = set()
+    for call, room, did, (a, b) in (line for line in lines(log) if line[0] not in ("mark", "flushed")):
+        if did:
+            continue
+        if call.startswith("openat") and room == "1":
+            out.add(a)
+        elif call == "swap":
+            out = {{a: b, b: a}.get(p, p) for p in out}
+        elif call.startswith("rename"):
+            out = {b + p[len(a):] if p == a or p.startswith(a + "/") else p for p in out if p != b}
+        elif call.startswith("link") and a in out:
+            out.add(b)
+        elif call.startswith("unlink"):
+            out.discard(a)
+    return out
+
+
 def plain(p, base):
     """The same file has the same name in every run, whatever IDs are in it."""
     p = p.replace(f"{base}/", "", 1).replace("home/", "~/", 1)
@@ -607,11 +626,12 @@ class Tool:
                  for f in slot.base.rglob("*") if how == "power" and f.is_file()}
         code, out = slot.work(how, target["n"])
         if how == "power" and code == -signal.SIGKILL:
-            history = unflushed(slot.log)[0]
+            history, new = unflushed(slot.log)[0], born(slot.log)
             for f in map(Path, history[-1] if history else []):
                 if f.is_file():
                     inode = f.stat().st_ino
-                    some = [slot.flushed / str(inode), start.get(inode)]
+                    # ext4 gives a new file the number of one that is gone.
+                    some = [slot.flushed / str(inode), None if str(f) in new else start.get(inode)]
                     f.write_bytes(next((old.read_bytes() for old in some if old and old.is_file()), b""))
         return self.record(how, target["n"], slot, code, out)
 
