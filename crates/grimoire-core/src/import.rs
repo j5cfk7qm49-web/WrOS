@@ -3216,7 +3216,54 @@ mod tests {
             count("steps-own", &start(8), &start(5)),
             "(8) Low\n\n(9) High"
         );
-        assert_eq!(count("steps-level", "", level), "[2] Low\n\n[3] High");
+        // Word doesn't look at the start that stands in a changed level.
+        assert_eq!(count("steps-level", "", level), "[1] Low\n\n[2] High");
+    }
+
+    /// The lists of these two share a plan: the second says what it changes.
+    fn in_two_lists(tag: &str, change: &str, items: &[(u8, u8)]) -> String {
+        let level = |at: u8, more: &str| {
+            format!(
+                "<w:lvl w:ilvl='{at}'><w:start w:val='1'/>{more}<w:numFmt w:val='decimal'/><w:lvlText w:val='%{}.'/></w:lvl>",
+                at + 1
+            )
+        };
+        let lists = format!(
+            "<w:abstractNum w:abstractNumId='0'>{}{}</w:abstractNum>\
+            <w:num w:numId='1'><w:abstractNumId w:val='0'/></w:num>\
+            <w:num w:numId='2'><w:abstractNumId w:val='0'/>{change}</w:num>",
+            level(0, ""),
+            level(1, "<w:lvlRestart w:val='0'/>"),
+        );
+        let item = |(list, at): &(u8, u8)| {
+            wps(
+                &format!("<w:numPr><w:ilvl w:val='{at}'/><w:numId w:val='{list}'/></w:numPr>"),
+                "x",
+            )
+        };
+        let body: String = items.iter().map(item).collect();
+        let d = word_with(tag, &body, &[("word/numbering.xml", &lists)]);
+        chapters_of(&d)[0].1[0]
+            .replace(". x", "")
+            .replace("\n\n", " ")
+    }
+
+    #[test]
+    fn a_word_list_that_starts_again_counts_on_from_there() {
+        let again = "<w:lvlOverride w:ilvl='0'><w:startOverride w:val='1'/></w:lvlOverride>";
+        let items = [(1, 0), (1, 0), (2, 0), (1, 0), (2, 0)];
+        assert_eq!(in_two_lists("again", again, &items), "1 2 1 2 3");
+        let at_five = "<w:lvlOverride w:ilvl='0'><w:startOverride w:val='5'/></w:lvlOverride>";
+        assert_eq!(in_two_lists("at-five", at_five, &items), "1 2 5 6 7");
+        assert_eq!(in_two_lists("no-change", "", &items), "1 2 3 4 5");
+    }
+
+    /// Word doesn't look at the rule for it that stands in a changed level.
+    #[test]
+    fn a_changed_word_level_goes_on_where_its_plan_says() {
+        let change = "<w:lvlOverride w:ilvl='1'><w:lvl w:ilvl='1'><w:start w:val='4'/><w:lvlRestart w:val='1'/><w:numFmt w:val='decimal'/><w:lvlText w:val='%2.'/></w:lvl></w:lvlOverride>";
+        let items = [(2, 0), (2, 1), (2, 0), (2, 1)];
+        assert_eq!(in_two_lists("changed", change, &items), "1 1 2 2");
     }
 
     /// Word numbers a paragraph that names no style as the usual one says.
@@ -3931,8 +3978,8 @@ After.";
 
     #[test]
     fn r4_text_word_lists_use_their_override_text() {
-        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:lvlText w:val='Chapter %1'/></w:lvl></w:abstractNum>\
-            <w:num w:numId='3'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:lvlText w:val='Part %1'/></w:lvl></w:lvlOverride></w:num>";
+        let lists = "<w:abstractNum w:abstractNumId='0'><w:lvl w:ilvl='0'><w:start w:val='1'/><w:lvlText w:val='Chapter %1'/></w:lvl></w:abstractNum>\
+            <w:num w:numId='3'><w:abstractNumId w:val='0'/><w:lvlOverride w:ilvl='0'><w:lvl w:ilvl='0'><w:start w:val='7'/><w:lvlText w:val='Part %1'/></w:lvl></w:lvlOverride></w:num>";
         let d = word_with(
             "override-level",
             &(wps(
@@ -4198,6 +4245,33 @@ After.";
         assert_eq!(
             all_text(&d),
             "*The Lamp* and *The Door* and a key and a lock at lamp.example or lamp.example"
+        );
+    }
+
+    /// A paragraph's own style can draw the line too. Under all of the book it
+    /// would only be how the book looks.
+    #[test]
+    fn a_paragraph_that_its_style_underlines_in_word_is_in_italics() {
+        let body = [
+            wps("<w:pStyle w:val='sign'/>", "No lamps"),
+            format!(
+                "<w:p><w:pPr><w:pStyle w:val='sign'/></w:pPr>{}{}<w:hyperlink>{}</w:hyperlink></w:p>",
+                wr("", "No doors"),
+                wr("<w:u w:val='none'/>", " at "),
+                wr("", "lamp.example")
+            ),
+            wps("<w:pStyle w:val='bare'/>", "No signs"),
+            wp("She read it."),
+        ]
+        .concat();
+        let styles = "
+            <w:style w:type='paragraph' w:default='1' w:styleId='usual'><w:name w:val='Normal'/><w:rPr><w:u w:val='single'/></w:rPr></w:style>
+            <w:style w:type='paragraph' w:styleId='sign'><w:name w:val='Sign'/><w:rPr><w:u w:val='single'/></w:rPr></w:style>
+            <w:style w:type='paragraph' w:styleId='bare'><w:name w:val='Bare'/><w:basedOn w:val='sign'/><w:rPr><w:u w:val='none'/></w:rPr></w:style>";
+        let d = word_with("underlined-para", &body, &[("word/styles.xml", styles)]);
+        assert_eq!(
+            all_text(&d),
+            "*No lamps*\n\n*No doors* at lamp.example\n\nNo signs\n\nShe read it."
         );
     }
 
