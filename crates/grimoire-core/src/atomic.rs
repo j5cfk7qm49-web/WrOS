@@ -2005,6 +2005,53 @@ mod tests {
         assert_eq!(mode & 0o777, 0o460);
     }
 
+    /// A name can be held by an empty file until the real one takes its place.
+    /// Another program can save there first.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_name_that_somebody_saved_under_is_theirs() {
+        let d = scratch("held-name");
+        let (from, to) = (d.join("waiting"), d.join("scene.md"));
+        for replaced in [true, false] {
+            fs::write(&from, "ours").unwrap();
+            let _ = fs::remove_file(&to);
+            let held = fs::File::create_new(&to).unwrap();
+            if replaced {
+                fs::write(d.join("new"), "theirs").unwrap();
+                fs::rename(d.join("new"), &to).unwrap();
+            } else {
+                fs::write(&to, "theirs").unwrap();
+            }
+            let error = rename_reserved(&from, &to, held).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(fs::read(&from).unwrap(), b"ours");
+            assert_eq!(fs::read(&to).unwrap(), b"theirs");
+        }
+    }
+
+    /// Another account's file comes in right after the first look. No copy of
+    /// it can be made here, so the file itself has to get its name back.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scene_of_another_account_gets_its_name_back_after_a_save() {
+        let d = scratch("theirs-back");
+        let (tmp, path) = (d.join("new"), d.join("scene.md"));
+        fs::write(&tmp, "ours").unwrap();
+        fs::write(&path, "theirs").unwrap();
+        let _back = drive::that_cant(drive::Cant {
+            swap: true,
+            claim: true,
+            link: true,
+            own: true,
+            ..Default::default()
+        });
+        let first = Cell::new(true);
+        let done = swap_by_hand(&tmp, &path, &|_| first.replace(false));
+        assert!(matches!(done, Ok(Replaced::Changed)));
+        assert_eq!(fs::read(&path).unwrap(), b"theirs");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 2, "nothing is left over");
+    }
+
     #[test]
     fn r3_keep_competitor() {
         let d = tempfile::tempdir().unwrap();

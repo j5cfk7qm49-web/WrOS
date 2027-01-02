@@ -256,6 +256,18 @@ mod tests {
     use super::*;
 
     /// A private note is as good as not there, also where a line starts with it.
+    /// A private note can go on past the line that it began in.
+    #[test]
+    fn a_footnotes_place_has_all_of_a_private_note_in_it() {
+        let text = "Text.[^a]\n\n[^a]: Note. %%private\nstill private%%\n\nPublic.";
+        let found = analyze_footnotes(text);
+        let (_, at) = &found.definition_ranges[0];
+        assert_eq!(
+            &text[at.clone()],
+            "[^a]: Note. %%private\nstill private%%\n"
+        );
+    }
+
     #[test]
     fn a_line_that_starts_with_a_private_note_has_footnotes() {
         for start in [

@@ -133,6 +133,25 @@ mod tests {
         ));
     }
 
+    /// Of a long text only some places are looked at. They must not all be the
+    /// ones that say the same.
+    #[test]
+    fn a_long_text_that_repeats_itself_is_still_alike() {
+        let text = |a: char, b: char| a.to_string().repeat(6000) + &b.to_string().repeat(2000);
+        for one in 'b'..='j' {
+            for other in ('b'..='j').filter(|c| *c != one) {
+                assert!(
+                    same_scene(&text('a', one), &text('a', other)),
+                    "{one} {other}"
+                );
+                assert!(
+                    !same_scene(&text(one, 'a'), &text(other, 'a')),
+                    "{one} {other}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn r6_equal_length_comparisons_are_symmetric() {
         let repeated = "a".repeat(100);

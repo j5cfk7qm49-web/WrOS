@@ -1461,6 +1461,45 @@ mod r2_tests {
         assert_eq!(get(inline, "pov").as_deref(), Some("Wren, Ada, the elder"));
     }
 
+    /// The first remark that stands further left ends a text over several
+    /// lines. What follows can stand anywhere.
+    #[test]
+    fn remarks_below_a_text_over_several_lines_are_no_part_of_it() {
+        for (front, says, stays) in [
+            (
+                "synopsis: |\n  She waits.\n # One.\nstatus: draft\n",
+                "She waits.",
+                " # One.\n",
+            ),
+            (
+                "synopsis: |\n  She waits.\n# One.\n  # Two.\nstatus: draft\n",
+                "She waits.",
+                "# One.\n  # Two.\n",
+            ),
+            (
+                "synopsis:\n  >-\n    She waits.\n\n   # One.\n     # Two.\nstatus: draft\n",
+                "She waits.",
+                "   # One.\n     # Two.\n",
+            ),
+            // These are words.
+            (
+                "synopsis: |\n  She waits.\n  # One.\n  Still.\nstatus: draft\n",
+                "She waits. # One. Still.",
+                "",
+            ),
+            (
+                "synopsis: |2\n    She waits.\n  # One.\nstatus: draft\n",
+                "She waits. # One.",
+                "",
+            ),
+        ] {
+            assert_eq!(get(front, "synopsis").as_deref(), Some(says), "{front}");
+            let now = set(Some(front), "synopsis", "Oil");
+            let want = format!("synopsis: Oil\n{stays}status: draft\n");
+            assert_eq!(now, want, "{front}");
+        }
+    }
+
     #[test]
     fn a_remark_after_a_value_over_several_lines_stays() {
         for value in [

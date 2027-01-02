@@ -25,6 +25,9 @@ fn paste_paragraph(text: &str) -> String {
     }
 }
 
+#[cfg(test)]
+thread_local! { static LINES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl Editor {
     /// Does this range of lines touch a fenced source block?
     pub fn has_source_in(&self, lines: std::ops::RangeInclusive<usize>) -> bool {
@@ -113,8 +116,14 @@ impl Editor {
         if !cell.kind.whole() {
             return None;
         }
-        let chars: Vec<char> = self.lines[y].chars().collect();
+        let chars = self.letters_of(y);
         clean::shown(cell, &chars, &|key| self.names.get(key).cloned())
+    }
+
+    fn letters_of(&self, y: usize) -> Vec<char> {
+        #[cfg(test)]
+        LINES_READ.set(LINES_READ.get() + 1);
+        self.lines[y].chars().collect()
     }
 
     /// The columns each cell of a line takes.
@@ -1335,6 +1344,33 @@ mod tests {
     use super::*;
     use crate::clean::Kind;
     use crate::clean::{BOLD, ITALIC};
+
+    /// The line was read again for each note in it.
+    #[test]
+    fn a_line_with_many_notes_is_read_once_to_measure_it() {
+        let mut e = Editor::from_text(&"A lamp.[^a] ".repeat(50));
+        e.clean = true;
+        let line = e.face(0);
+        LINES_READ.set(0);
+        let wide = e.cell_widths(0, &line);
+        assert_eq!(LINES_READ.get(), 1);
+        assert_eq!(wide.len(), line.cells.len());
+    }
+
+    /// The stars are in the note too. What's pasted there can't end it.
+    #[test]
+    fn a_paste_on_stars_inside_a_private_note_keeps_it_shut() {
+        let text = "Before. %%private\n* * *\nsecret%% After.";
+        for words in ["%%", "%% and %%", "a %%b"] {
+            let mut e = Editor::from_text(text);
+            e.clean = true;
+            (e.cy, e.cx) = (1, 2);
+            e.insert_str(words);
+            let public = crate::notes::strip_notes(&e.text()).into_owned();
+            let was = crate::notes::strip_notes(text);
+            assert_eq!(public, was, "{words}: {:?}", e.text());
+        }
+    }
 
     #[test]
     fn r7_empty_paragraph_starts_do_not_keep_a_continuation_marker() {
