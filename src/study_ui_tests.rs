@@ -2164,6 +2164,26 @@ fn rc36_cr253_023_conflict_paste_preserves_newlines() {
     );
 }
 
+/// The window goes while two versions of a card are being made into one.
+#[test]
+fn the_text_written_for_a_conflict_survives_the_window() {
+    for typed in ["", "Whose lamp is it?"] {
+        let tag = format!("conflict-window-{}", typed.len());
+        let (mut h, _, _, _) = card_set_conflict(&tag);
+        h.d.app.switch_desk_view(DeskView::Study);
+        h.d.key(KeyCode::Char('1'));
+        h.d.app.paste_desk(typed);
+        assert!(h.d.app.prepare_sync_after_close(), "{}", h.d.app.msg);
+        let project = project::Project::load(&h.d.root).unwrap();
+        let found = grimoire_core::recovery::pending(&project);
+        let kept = found
+            .iter()
+            .filter(|p| p.text.contains("Whose lamp is it?"));
+        assert_eq!(kept.count(), usize::from(!typed.is_empty()));
+        assert_eq!(found.len(), usize::from(!typed.is_empty()));
+    }
+}
+
 #[test]
 fn rc36_cr252_007_conflict_allows_saving_blank_empty_card_set_option() {
     let (mut h, note, _, _) = card_set_conflict_between("rc36-cr252-007", "", true, "Q :: A");
