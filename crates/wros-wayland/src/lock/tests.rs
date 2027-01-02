@@ -7,6 +7,7 @@ use std::io::{Read, Seek, Write};
 struct Input {
     clears: usize,
     keys: Vec<u32>,
+    typed: String,
 }
 
 impl LockInput for Input {
@@ -14,7 +15,8 @@ impl LockInput for Input {
         self.clears += 1;
     }
     fn keyboard_status(&mut self, _: &str, _: bool) {}
-    fn key(&mut self, sym: u32, _: &str, _: Modifiers) {
+    fn key(&mut self, sym: u32, text: &str, _: Modifiers) {
+        self.typed.push_str(text);
         self.keys.push(sym);
     }
 }
@@ -697,4 +699,38 @@ fn disconnect_after_unlock_request_cannot_report_round_trip_success() {
     drop(f.wire);
     assert!(f.client.dispatch().is_err());
     assert_eq!(f.client.phase(), Phase::Unlocking);
+}
+
+#[test]
+fn a_new_password_prompt_forgets_accents_and_repeats_from_the_check() {
+    let mut f = Fixture::new();
+    f.client.set_accepting_input(true);
+    f.event(f.role, 0, &[11, 640, 480]);
+    f.event(f.keyboard, 1, &[1, f.surface, 0]);
+    f.event(f.lock, 0, &[]);
+    f.event(f.keyboard, 5, &[20, 400]);
+    f.dispatch();
+    let xkb = &mut f.client.state.xkb;
+    assert!(xkb.load_named_layout("us", "intl"));
+    assert!(xkb.load_compose_buffer(b"<dead_acute> <e> : \"\xc3\xa9\" eacute\n".to_vec()));
+    f.event(f.keyboard, 4, &[2, 0, 0, 0, 0]);
+    f.dispatch();
+    assert_eq!(f.paint(), 1);
+    f.requests_for_first_frame(11, 640, 480, 1);
+
+    for key in [40, 14] {
+        f.event(f.keyboard, 3, &[3, 0, key, 1]);
+        f.dispatch();
+        f.client.input().typed.clear();
+        f.client.block_input_until_sync(key.into());
+        assert!(f.client.repeat_timeout().is_none());
+        f.client.sync(key.into());
+        f.client.flush().unwrap();
+        let callback = f.request().arg(0);
+        f.event(f.keyboard, 3, &[4, 0, 30, 1]);
+        f.event(callback, 0, &[5]);
+        f.event(f.keyboard, 3, &[6, 0, 18, 1]);
+        f.dispatch();
+        assert_eq!(f.client.input().typed, "e");
+    }
 }
