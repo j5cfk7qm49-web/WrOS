@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "next_document": 1,
+  "next_note": 1,
+  "documents": [
+    {
+      "id": 1,
+      "path": "manuscript/01-The-list.md",
+      "previous_paths": [],
+      "needs_reconnect": false
+    }
+  ],
+  "notes": [
+    {
+      "id": 1,
+      "current": {
+        "document_id": 1,
+        "anchor": {
+          "quote": "Wren wrote down",
+          "prefix": "",
+          "suffix": " what the lamp needed:\n\n• Oil\n• ",
+          "offset": 0,
+          "source_sha256": "be343de9146e8357f34469c2c4ece990530e1fe3b34f73b87fbb51392f06df53"
+        },
+        "comment": "Who is Wren?",
+        "status": "Open",
+        "reviewed_sha256": null
+      },
+      "previous": []
+    }
+  ]
+}
