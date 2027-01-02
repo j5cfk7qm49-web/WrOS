@@ -1654,6 +1654,54 @@ mod tests {
     use wayland_client::{DispatchError, backend::WaylandError};
 
     #[test]
+    fn changing_prompt_discards_keys_waiting_on_the_socket() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let registry = p.connection.display().get_registry(&qh, ());
+        let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
+        p.state.set_devices(&seat, wl_seat::Capability::Keyboard, &qh);
+        let keyboard = p.state.keyboard.as_ref().unwrap().id().protocol_id();
+        let id = p
+            .state
+            .table
+            .open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+        p.state.table.handle_keyboard_enter(id);
+        let mut press = |key| {
+            // wl_keyboard.key (opcode 3), serial, time, evdev key, pressed.
+            for word in [keyboard, (24 << 16) | 3, 1, 0, key, 1] {
+                wire.write_all(&word.to_ne_bytes())?;
+            }
+            std::io::Result::Ok(())
+        };
+        press(30)?;
+        p.drain_input()?;
+        press(31)?;
+        let events = p.poll_events(Duration::ZERO)?;
+        assert!(matches!(
+            &events[..],
+            [WindowEvent::FocusGained { .. }, WindowEvent::Key { keysym: 31, .. }]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_poll_accepts_a_delete_only_read() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let surface = p.state.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let id = surface.id().protocol_id();
+        surface.destroy();
+        for word in [1u32, (12 << 16) | 1, id] {
+            wire.write_all(&word.to_ne_bytes())?;
+        }
+        assert!(p.poll_events(Duration::ZERO)?.is_empty());
+        drop(wire);
+        assert!(p.poll_events(Duration::ZERO).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn closing_the_companion_tolerates_a_delete_only_read() -> Result<(), Box<dyn std::error::Error>>
     {
         let (client, mut wire) = UnixStream::pair()?;
