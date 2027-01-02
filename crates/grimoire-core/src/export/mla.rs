@@ -790,6 +790,27 @@ mod tests {
         assert!(paper.iter().any(|p| p.style == "Picture"));
     }
 
+    /// What a private note says starts no code, so the citation is one.
+    #[test]
+    fn a_citation_behind_a_private_note_with_a_backtick_is_checked() {
+        let d = tempfile::tempdir().unwrap();
+        Template::Novel.scaffold(d.path(), Some("Tide")).unwrap();
+        let mut p = Project::load(d.path()).unwrap();
+        let scene = (p.nodes.iter()).position(|n| n.kind == crate::project::Kind::Scene);
+        let scene = scene.unwrap();
+        for (body, found) in [
+            ("%% ` %% As [@freud, p. 12] says. `", 1),
+            ("%% a\n```\n%% As [@freud, p. 12] says.", 1),
+            ("%% As [@freud, p. 12] says. %%", 0),
+            ("%% a %% As `[@freud, p. 12]` says.", 0),
+        ] {
+            p.nodes[scene].body = body.into();
+            let said = crate::export::citation_warnings(&p);
+            let about = said.iter().filter(|s| s.contains("freud")).count();
+            assert_eq!(about, found, "{body}: {said:?}");
+        }
+    }
+
     #[test]
     fn r2_text_quoted_picture_in_an_essay() {
         let d = tempfile::tempdir().unwrap();

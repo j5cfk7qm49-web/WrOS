@@ -454,3 +454,24 @@ pub(super) fn form_record(
     }
     Ok(record)
 }
+
+#[cfg(test)]
+#[test]
+fn a_source_cited_behind_a_private_note_with_a_backtick_is_in_use() {
+    let d = tempfile::tempdir().unwrap();
+    let novel = grimoire_core::project::Template::Novel;
+    novel.scaffold(d.path(), Some("Tide")).unwrap();
+    let mut p = Project::load(d.path()).unwrap();
+    let scene = (p.nodes.iter()).position(|n| n.kind == Kind::Scene);
+    let scene = scene.unwrap();
+    for body in [
+        "%% ` %% As [@freud, p. 12] says. `",
+        "%% As [@freud, p. 12] says. %%",
+        "As [@freud, p. 12] says.",
+    ] {
+        p.nodes[scene].body = body.into();
+        assert!(used_keys(&p).contains("freud"), "{body}");
+    }
+    p.nodes[scene].body = "As `[@freud, p. 12]` says.".into();
+    assert!(used_keys(&p).is_empty());
+}
