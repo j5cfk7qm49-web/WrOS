@@ -1178,6 +1178,44 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_said_never_moves_the_end_of_a_sentence() {
+        for (raw, all) in [
+            ("**J.** Smith arrived.", &["J. Smith arrived."][..]),
+            ("価格は３．[[digits|１４]]円。", &["価格は３．１４円。"]),
+            ("[[digits|３]]．１４円。", &["３．１４円。"]),
+            ("First.[[draft|*]] Second.", &["First.", "Second."]),
+            // A sign in a link still ends nothing, and no link is cut in two.
+            ("So [[a|Oh! No.]] Yes.", &["So Oh! No. Yes."]),
+            ("Stop.[[a| Now! Go]] on.", &["Stop.", "Now! Go on."]),
+            ("Stop![[a|! Go]] on.", &["Stop!! Go on."]),
+        ] {
+            assert_eq!(said(&[raw]), all, "{raw}");
+        }
+        // With a mark, a link that says nothing, or a letter that's a link
+        // in any place, the same sentences are said.
+        for plain in [
+            "Was it J. R. Finch, of No. 7? \"No. It was I.\" E.L. Marsh left.",
+            "I. Smith saw Dr. O’Brien. « Oui. » Elle sortit! And… then?",
+            "価格は３．１４円。「はい。」下へ。Yes. No. Never.",
+        ] {
+            let all = said(&[plain]);
+            assert!(all.len() > 3, "{all:?}");
+            for (at, c) in plain.char_indices() {
+                let (before, after) = plain.split_at(at);
+                for mark in ["**", "_", "[[a|*]]"] {
+                    let raw = format!("{before}{mark}{after}");
+                    assert_eq!(said(&[&raw]), all, "{raw}");
+                }
+                if c.is_alphanumeric() {
+                    let after = &after[c.len_utf8()..];
+                    let raw = format!("{before}[[a|{c}]]{after}");
+                    assert_eq!(said(&[&raw]), all, "{raw}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn desk_fix_plan_b() {
         assert_eq!(
             said(&["She chose plan B. Then she left."]),

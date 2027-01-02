@@ -5534,6 +5534,36 @@ fn r4_app_stop_copies_stays_selected_after_completion() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_complete_copy_says_when_its_size_leaves_something_out() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if !shelf_home("shell_ui_tests::a_complete_copy_says_when_its_size_leaves_something_out") {
+        return;
+    }
+    for (mode, says) in [(0o700, "That is about"), (0o000, "That is at least")] {
+        let root = book("copies-size", true);
+        let shut = root.join("images/shut");
+        fs::create_dir_all(&shut).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(mode)).unwrap();
+        let mut desk = Desk::open(root, 120, 60);
+        let _drive = copy_stub(&mut desk);
+        desk.app.open_settings();
+        desk.app.deck.shell.nav.open(Route::Backups);
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while desk.app.deck.shell.backup.copies.room().is_none() {
+            assert!(std::time::Instant::now() < end, "it was never added up");
+            desk.app.tick_deck();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        desk.draw();
+        let rows = desk.rows().join("\n");
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(rows.contains(says), "{rows}");
+        assert_eq!(rows.contains("can't be read"), mode == 0, "{rows}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped() {
     // The other projects come from the Documents folder.
     if !shelf_home("shell_ui_tests::a_complete_copy_is_made_only_after_a_yes_and_can_be_stopped") {
