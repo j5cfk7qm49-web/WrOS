@@ -115,6 +115,28 @@ fn annotation_creation_revision_status_reanchor_tutorial_and_undo_at_four_sizes(
         assert_eq!(notes(&restarted).documents[0].id, 1);
     }
 }
+/// The window goes while a comment is being written.
+#[test]
+fn an_open_comment_survives_the_window() {
+    let mut d = writer("review-notes-window", 80, 24);
+    let recovered = |root: &Path| -> Vec<String> {
+        let found = grimoire_core::recovery::pending(&project::Project::load(root).unwrap());
+        found.into_iter().map(|p| p.text).collect()
+    };
+    create(&mut d);
+    // As it was saved.
+    d.key(KeyCode::Char('e'));
+    assert_eq!(d.app.review_notes.nav.current(), Page::Comment);
+    d.app.prepare_sync_after_close();
+    assert_eq!(recovered(&d.root), [""; 0]);
+
+    d.key(KeyCode::Esc);
+    d.key(KeyCode::Char('e'));
+    d.app.paste(" And where it is now.");
+    assert!(d.app.prepare_sync_after_close(), "{}", d.app.msg);
+    let all = "Clarify the key's owner λ. And where it is now.";
+    assert_eq!(recovered(&d.root), [all]);
+}
 #[test]
 fn annotation_form_rejects_stale_revision_backing_metadata_and_unsafe_quit() {
     let mut d = writer("review-notes-stale", 80, 24);

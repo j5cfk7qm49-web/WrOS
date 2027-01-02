@@ -4774,6 +4774,131 @@ mod tests {
             Some(media_same.sha256.as_str())
         );
     }
+
+    /// What recovery offers for the project.
+    fn recovered(app: &App) -> Vec<String> {
+        let project = grimoire_core::project::Project::load(&app.project.root).unwrap();
+        let found = grimoire_core::recovery::pending(&project);
+        found.into_iter().map(|p| p.text).collect()
+    }
+
+    fn type_in(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.on_desk_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    }
+
+    /// The notes at the top of Outline, read from the disk.
+    fn saved_notes(app: &mut App) -> Vec<String> {
+        app.commonplace.new_session_for_test();
+        let store = app.commonplace.open_store().unwrap();
+        let today = store
+            .ensure_today(chrono::Local::now().date_naive())
+            .unwrap();
+        let rows = [None, Some(today)].map(|at| store.children(at, 0, 120).unwrap());
+        rows.into_iter().flatten().map(|row| row.body).collect()
+    }
+
+    /// The window goes while a note on a PDF is being edited in one pane, and
+    /// there's a new note in the other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notes_that_are_open_in_outline_survive_the_window() {
+        for typed in ["", " oil"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut app = test_app(dir.path());
+            app.switch_desk_view(DeskView::Outline);
+            type_in(&mut app, "nThe tide table");
+            app.commonplace.select_side(true);
+            let today = chrono::Local::now().date_naive();
+            app.commonplace.open_today(today).unwrap();
+            let store = app.commonplace.open_store().unwrap();
+            let note = store
+                .create_note_with_text(Place::default(), "Lamp")
+                .unwrap();
+            let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+            let form = super::super::read::pdf::capture::CaptureForm::for_existing(
+                note, "Lamp", &reference,
+            );
+            app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+            type_in(&mut app, typed);
+            // Asking to leave keeps nothing: the note is still open.
+            assert!(!app.try_quit());
+            app.rescue();
+            assert_eq!(recovered(&app), [""; 0]);
+
+            app.prepare_sync_after_close();
+            let saved = saved_notes(&mut app);
+            assert!(saved.iter().any(|n| n == "The tide table"), "{saved:?}");
+            let kept: &[&str] = if typed.is_empty() { &[] } else { &["Lamp oil"] };
+            assert_eq!(recovered(&app), kept);
+        }
+    }
+
+    /// The library can't be written when the window goes.
+    #[test]
+    fn a_note_or_a_card_that_cant_be_saved_survives_the_window() {
+        for key in ["n", "C"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut app = test_app(dir.path());
+            app.switch_desk_view(DeskView::Outline);
+            type_in(&mut app, "nLamp");
+            app.on_desk_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            type_in(&mut app, key);
+            type_in(&mut app, "The tide table");
+            app.commonplace.store = None;
+            let blocked = dir.path().join("blocked");
+            std::fs::write(&blocked, "A file, not a folder.").unwrap();
+            app.commonplace.set_paths(blocked, dir.path().join("cache"));
+            assert!(!app.prepare_sync_after_close(), "{key}");
+            let found = recovered(&app);
+            assert_eq!(found.len(), 1, "{key}: {found:?}");
+            assert!(found[0].contains("The tide table"), "{key}: {found:?}");
+        }
+    }
+
+    /// A new note on a PDF that was never saved.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_note_on_a_pdf_is_asked_about_and_survives_the_window() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let other = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(other.path()).unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let edition = dummy_edition_key(app.commonplace.open_store().unwrap());
+        let sha = "b".repeat(64);
+        let pdf = &mut app.commonplace.read.pdf;
+        pdf.seed_dirty_page_for_test(edition, sha.clone(), 2, &dir.path().join("pdf"));
+        pdf.seed_test_capture(edition, sha.clone(), 2, "");
+        app.switch_desk_view(DeskView::Read);
+        // An empty form keeps nobody here.
+        assert!(app.try_quit(), "{}", app.msg);
+
+        type_in(&mut app, "Lamp oil");
+        let text = |app: &App| app.commonplace.read.pdf.test_capture_text();
+        assert_eq!(text(&app).as_deref(), Some("Lamp oil"));
+        assert!(!app.try_quit(), "the note isn't saved");
+        assert!(app.msg.contains("Finish or cancel"), "{}", app.msg);
+        // Another project closes the PDF.
+        assert!(!app.open_book(other.path()));
+        assert_eq!(text(&app).as_deref(), Some("Lamp oil"));
+        let shutdown = crate::app::wros::PowerWait::Shutdown;
+        assert!(!app.power_off(shutdown));
+        assert!(app.msg.contains("Finish or cancel"), "{}", app.msg);
+        app.rescue();
+        assert_eq!(recovered(&app), [""; 0]);
+
+        app.on_desk_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.try_quit(), "{}", app.msg);
+        assert_eq!(recovered(&app), [""; 0]);
+
+        let pdf = &mut app.commonplace.read.pdf;
+        pdf.seed_test_capture(edition, sha, 2, "");
+        type_in(&mut app, "Lamp oil");
+        assert!(app.prepare_sync_after_close(), "{}", app.msg);
+        assert_eq!(recovered(&app), ["Lamp oil"]);
+    }
 }
 
 #[test]
