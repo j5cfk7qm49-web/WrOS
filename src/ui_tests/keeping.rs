@@ -678,7 +678,7 @@ fn emptying_the_trash_leaves_what_came_in_after_the_question() {
         "{}",
         d.app.msg
     );
-    let said = "deleted the items named in the prompt Â· other items remain in the Trash";
+    let said = "deleted the items named in the prompt · other items remain in the Trash";
     assert_eq!(d.app.msg, said);
     // Asked again, the question is about that one too.
     d.app.start_empty_trash();
@@ -789,7 +789,7 @@ fn a_scene_deleted_elsewhere_is_not_taken_for_another_empty_one() {
     d.app.start_empty_trash();
     d.key(KeyCode::Char('y'));
     assert_eq!(d.app.editor.text(), "", "it closed");
-    let said = "isn't in the project any more Â· its unsaved words are kept";
+    let said = "isn't in the project any more · its unsaved words are kept";
     let notice = d.app.deck.shell.notices.latest().unwrap_or_default();
     assert!(notice.contains(said), "{notice} / {}", d.app.msg);
     d.app.commit_saves();
@@ -1199,7 +1199,8 @@ fn r15_returning_folder_keeps_save_warnings() {
         return;
     }
     for conflict in [true, false] {
-        let root = book(if conflict { "back-conflict" } else { "back-history" }, true);
+        let tag = if conflict { "back-conflict" } else { "back-history" };
+        let root = book(tag, true);
         let scene = first_scene(&root);
         let mut d = Desk::open(root.clone(), 120, 35);
         d.key(KeyCode::Tab);

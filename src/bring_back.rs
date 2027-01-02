@@ -1949,7 +1949,8 @@ mod tests {
         let shelf = DriveShelf::new(script, env, Arc::default());
         let old = hidden(&red.documents()).unwrap().keep();
         TEST_FREE.set(Some(RESERVE));
-        let result = notes(&shelf, &red.back.state, copy, &red.library(), &Shared::default());
+        let say = Shared::default();
+        let result = notes(&shelf, &red.back.state, copy, &red.library(), &say);
         TEST_FREE.set(None);
         assert!(result.unwrap_err().contains("room"));
         assert!(!old.exists());
