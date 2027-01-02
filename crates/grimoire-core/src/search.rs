@@ -456,7 +456,7 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
     } else {
         Vec::new()
     };
-    let quote = |i| quotes.iter().any(|(open, shut)| i == *open || i == *shut);
+    let mut quotes = quotes.into_iter().flat_map(|(a, b)| [a, b]).peekable();
     let mut i = 0;
     while i < len {
         let c = text[i];
@@ -466,7 +466,7 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
             1
         };
         let (sign, took) = match c {
-            '\'' if modifier && !quote(i) => ('ʼ', 1),
+            '\'' if modifier && quotes.next_if_eq(&i).is_none() => ('ʼ', 1),
             '"' | '\'' if curly => (typeset::curly(c, out, &text[i + 1..]), 1),
             '.' if dots && text[i..len].starts_with(&['.'; 3]) => ('…', 3),
             '-' if dash && (run == 2 || run == 3) => ('—', run),
@@ -487,16 +487,17 @@ fn put_in(out: &mut String, found: &[char], after: &[char], with: &str) {
 /// The single quotes that stand around words, two by two: one right before a
 /// word and the next right behind one. Any other is an apostrophe.
 fn quotes_in(text: &[char]) -> Vec<(usize, usize)> {
-    let letter = |i: usize| text.get(i).is_some_and(|c| c.is_alphanumeric());
     let mut all = Vec::new();
     let mut open = None;
     for i in (0..text.len()).filter(|i| text[*i] == '\'') {
-        let before = i.checked_sub(1);
-        if letter(i + 1) {
-            if !before.is_some_and(letter) {
+        let visible = |c: &&char| !typeset::is_mark(**c);
+        let before = text[..i].iter().rev().find(visible);
+        let after = text[i + 1..].iter().find(visible);
+        if after.is_some_and(|c| c.is_alphanumeric()) {
+            if !before.is_some_and(|c| c.is_alphanumeric()) {
                 open = Some(i);
             }
-        } else if before.is_some_and(|k| !is_space(text[k]))
+        } else if before.is_some_and(|c| !is_space(*c))
             && let Some(from) = open.take()
         {
             all.push((from, i));

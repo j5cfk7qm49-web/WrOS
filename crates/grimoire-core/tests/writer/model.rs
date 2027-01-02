@@ -337,7 +337,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         // A dot that was in the middle of a line, and now stands at its start,
         // is the sign of a list. A number there stays a number, and so does a
         // dot that was pasted there or left there by a cut.
-        if !matches!(touch[i], Touch::No | Touch::Kept)
+        if !matches!(touch[i], Touch::No | Touch::Kept | Touch::Typed)
             && w.block == Block::Text
             && p.block == Block::Bullet
             && w.words().starts_with("• ")

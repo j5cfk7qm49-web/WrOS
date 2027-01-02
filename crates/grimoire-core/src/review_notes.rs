@@ -393,6 +393,7 @@ fn dependency<T: serde::de::DeserializeOwned + Validate>(
 pub(crate) struct MoveGuard {
     store: Store<ReviewNotes>,
     changes: Vec<(u64, String)>,
+    originals: std::collections::BTreeMap<u64, (std::path::PathBuf, crate::recovery::Which)>,
 }
 #[cfg(test)]
 thread_local! {
@@ -419,7 +420,9 @@ impl MoveGuard {
                     .store
                     .update(|s| {
                         for doc in &mut s.documents {
-                            if guard.changes.iter().any(|(id, _)| *id == doc.id) {
+                            if let Some((path, was)) = guard.originals.get(&doc.id)
+                                && which(path) == Some(*was)
+                            {
                                 doc.needs_reconnect = false;
                             }
                         }
@@ -454,6 +457,7 @@ impl MoveGuard {
             return Ok(None);
         }
         let mut changes = vec![];
+        let mut originals = std::collections::BTreeMap::new();
         for doc in &store.value.documents {
             let path = root.join(&doc.path);
             if let Some(new) = renames
@@ -474,6 +478,10 @@ impl MoveGuard {
                     .ok_or_else(|| anyhow::anyhow!("non-UTF-8 document path"))?
                     .replace('\\', "/");
                 locator(&relative)?;
+                // A chapter may survive a rejected rename with different scenes.
+                if let Some(was) = crate::recovery::which(&path) {
+                    originals.insert(doc.id, (path, was));
+                }
                 changes.push((doc.id, relative));
             }
         }
@@ -506,7 +514,11 @@ impl MoveGuard {
                 run(&renames[0].1);
             }
         });
-        Ok(Some(Self { store, changes }))
+        Ok(Some(Self {
+            store,
+            changes,
+            originals,
+        }))
     }
     pub(crate) fn finish(guard: Option<Self>) -> Result<()> {
         if let Some(mut guard) = guard {

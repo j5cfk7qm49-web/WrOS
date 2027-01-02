@@ -156,14 +156,20 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
         for title in titles {
             gap = gap.replace(title.as_str(), " ");
         }
-        let skipped: String = want[..i]
+        let first = want[..i]
             .iter()
-            .rev()
-            .take_while(|w| short(w))
-            .cloned()
-            .collect();
-        gap.retain(|c| !skipped.contains(c));
-        gap.chars().any(|c| c.is_alphabetic()).then_some(gap)
+            .rposition(|w| !short(w))
+            .map_or(0, |k| k + 1);
+        let mut rest = gap.as_str();
+        for words in &want[first..i] {
+            if let Some((before, after)) = rest.split_once(words.as_str()) {
+                if before.chars().any(char::is_alphabetic) {
+                    return Some(gap);
+                }
+                rest = after;
+            }
+        }
+        rest.chars().any(char::is_alphabetic).then_some(gap)
     };
     // The short ones before `i` have to be somewhere in `gap`.
     let lost = |gap: &str, i: usize| {
