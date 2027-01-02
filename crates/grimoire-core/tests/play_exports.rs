@@ -80,14 +80,23 @@ fn spaced(words: &str) -> String {
 /// or behind it. The number of a note may stand right behind a word.
 fn apart(there: &str, want: &[String], at: &str) -> Result<(), Fault> {
     let there = spaced(there);
+    // Every start where `words` sits, overlapping ones included: a word equal to
+    // the end of the one before it (". . ." -> "solid d d o") puts an earlier,
+    // rejected match over the clean one, and non-overlapping scanning would miss
+    // that the phrase really is there whole.
     let alone = |words: &String| {
         let words = spaced(words);
-        there.match_indices(&words).any(|(k, _)| {
-            let (before, after) = (&there[..k], &there[k + words.len()..]);
-            let joins = |c: Option<char>| c.is_some_and(char::is_alphabetic);
-            (words.starts_with('-') || !joins(before.chars().next_back()))
-                && (words.ends_with('-') || !joins(after.chars().next()))
-        })
+        if words.is_empty() {
+            return true;
+        }
+        let joins = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+        (0..=there.len() - words.len())
+            .filter(|&k| there.is_char_boundary(k) && there[k..].starts_with(&words))
+            .any(|k| {
+                let (before, after) = (&there[..k], &there[k + words.len()..]);
+                (words.starts_with('-') || !joins(before.chars().next_back()))
+                    && (words.ends_with('-') || !joins(after.chars().next()))
+            })
     };
     match want.iter().find(|words| !alone(words)) {
         Some(words) => fault(
