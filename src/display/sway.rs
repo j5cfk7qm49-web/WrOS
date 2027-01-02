@@ -1300,9 +1300,10 @@ pub(super) mod tests {
                 away.take_leaf(id)
             };
             let leaf = if to_away { self.take_leaf(id) } else { leaf };
-            let Some(leaf) = leaf else {
+            let Some(mut leaf) = leaf else {
                 return false;
             };
+            leaf.focused = false;
             let there = if to_away {
                 self.away.as_deref_mut().unwrap()
             } else {
@@ -2802,8 +2803,10 @@ pub(super) mod tests {
             fullscreen: false,
             screen: Some("HDMI-A-1".into()),
         };
-        let (result, _, _) = run_arrange(tree, request);
+        let (result, _, tree) = run_arrange(tree, request);
         let tiles = result.unwrap().unwrap();
         assert_eq!((&*tiles.on, tiles.slots[0].width), ("HDMI-A-1", 1920));
+        let there = tree.away.unwrap();
+        assert_eq!(there.focused_id(), Some(101), "the keyboard came along");
     }
 }

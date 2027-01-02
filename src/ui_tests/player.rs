@@ -1362,16 +1362,10 @@ impl Player<'_> {
                         (before, after)
                     };
                     // One that was written in since stays as it is, also when
-                    // it says the same again. The desk only says how many.
+                    // it says the same again.
                     *written_since |= self.book.written_since(*id);
-                    let left = *written_since && self.desk.app.msg.contains("changed since") && {
-                        let mut nodes = self.desk.app.project.nodes.iter();
-                        let path = self.book.paths.get(id);
-                        let now = nodes.find(|n| Some(&n.path) == path);
-                        now.is_some_and(|n| words_of(&n.body) == words_of(from))
-                    };
                     let scene = &mut self.book.leaves.get_mut(id).unwrap().scene;
-                    if words_of(scene.raw()) == words_of(from) && !left {
+                    if words_of(scene.raw()) == words_of(from) && !*written_since {
                         push(scene, to);
                     }
                     self.book.stands_here(*id);
@@ -1876,23 +1870,28 @@ impl Player<'_> {
                 Err(e) => return fault("the project file doesn't open", format!("{e:#}")),
             }
         };
-        let mut there: BTreeMap<String, usize> = BTreeMap::new();
-        for word in store.book.working().words() {
-            *there.entry(word).or_default() += 1;
-        }
+        let book = store.book.working();
+        let mut there = book.prose();
+        there.retain(|at, _| !book.pages.contains_key(at));
         for row in self.book.shape.book.iter().filter(|r| r.scene) {
             let raw = self.book.leaves[&row.id].scene.raw();
-            for word in raw.split_whitespace() {
-                match there.get_mut(word) {
-                    Some(n) if *n > 0 => *n -= 1,
-                    _ => {
-                        return fault(
-                            "a word isn't in the project file",
-                            format!("{word:?} of {}:\n{raw}\n{there:#?}", row.title),
-                        );
-                    }
-                }
+            let at = self.book.paths[&row.id]
+                .strip_prefix(&self.book.root)
+                .unwrap();
+            let at = at.to_str().unwrap();
+            let Some(page) = there.remove(at) else {
+                return fault("a scene isn't in the project file", at);
+            };
+            let text = grimoire_core::typst_text::to_working(&page.typst);
+            if !text.split_whitespace().eq(raw.split_whitespace()) {
+                return fault(
+                    "a scene is different in the project file",
+                    format!("{at}:\n{raw}\nthere:\n{text}"),
+                );
             }
+        }
+        if let Some(at) = there.keys().next() {
+            return fault("a scene too many is in the project file", at.clone());
         }
         Ok(())
     }

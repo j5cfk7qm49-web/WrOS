@@ -770,13 +770,11 @@ fn look(what: &str) {
         // The books still come, and with them the places in them.
         let mut back = BringBack::new(&state());
         let (script, env) = drive();
-        let (mut from, mut left) = (Instant::now(), back.still_there());
-        while left.is_some() && from.elapsed() < Duration::from_millis(600) {
+        let end = Instant::now() + Duration::from_secs(40);
+        while back.still_there().is_some() {
             back.tick_media(script.clone(), env.clone());
-            let _ = back.tick();
-            if back.still_there() != left {
-                (from, left) = (Instant::now(), back.still_there());
-            }
+            let said = back.tick();
+            assert!(Instant::now() < end, "files never came: {said:?}");
             std::thread::sleep(Duration::from_millis(2));
         }
         for (name, dir) in [
