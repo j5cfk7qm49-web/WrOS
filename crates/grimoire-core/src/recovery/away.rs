@@ -850,6 +850,25 @@ mod tests {
         (p, i)
     }
 
+    /// Nobody knows of a copy that wasn't made, so nobody would take it away when its note is saved.
+    #[test]
+    fn a_copy_that_may_not_last_leaves_nothing_behind() {
+        let root = project_at("unsure");
+        let p = Project::load(&root).unwrap();
+        crate::recovery::FAIL_DIRECTORY_SYNC.set(true);
+        let kept = keep_apart(&p, "Note", "Lamp oil");
+        crate::recovery::FAIL_DIRECTORY_SYNC.set(false);
+        assert!(kept.is_err());
+        let mut left = Vec::new();
+        collect(&folder(&root), &mut left).unwrap();
+        left.retain(|f| f.extension().is_some_and(|e| e == "md"));
+        assert_eq!(left, [PathBuf::new(); 0]);
+        assert!(keep_apart(&p, "Note", "Lamp oil").is_ok());
+        let mut kept = Vec::new();
+        collect(&folder(&root), &mut kept).unwrap();
+        assert!(kept.iter().any(|f| f.extension().is_some_and(|e| e == "md")));
+    }
+
     #[test]
     fn r5_a_successful_save_clears_older_copies_of_the_same_scene() {
         let d = tempfile::tempdir().unwrap();
