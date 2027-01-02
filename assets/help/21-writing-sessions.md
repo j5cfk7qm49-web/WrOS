@@ -8,7 +8,7 @@ Every project keeps a timeline of small saves, writing sessions and changes that
 
 ## Looking back
 
-*Writing sessions* lists every session, newest first. Only scenes and notes appear in the list of changes. If a version cannot be read, you stay in the list.
+*Writing sessions* lists every session, newest first. The list of changes shows the titles your scenes and notes had at the end of the session. For one you removed, it shows the title from before the session. If a version cannot be read, you stay in the list.
 
 - `Enter` or `→` shows the scenes and notes you worked on in that session, with the words you added or cut in each.
 - `Enter` on one of them shows its text: what you cut is struck through, what you wrote is underlined. `↑` `↓`, `PgUp` and `PgDn` read on, `Home` and `End` go to its first and last line.

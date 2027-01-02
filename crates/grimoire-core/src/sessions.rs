@@ -535,6 +535,8 @@ pub enum ChangeKind {
 /// an added file has no words before, a deleted one none after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
+    /// The title in the version opened from this row.
+    pub title: String,
     pub path: PathBuf,
     pub kind: ChangeKind,
     pub words_before: usize,
@@ -599,24 +601,29 @@ pub fn changes(root: &Path, hash: &str) -> Result<Vec<Change>> {
         }
     }
     let mut blobs = cat_blobs(root, &specs, None)?.into_iter();
-    let mut words = || {
-        blobs
-            .next()
-            .flatten()
-            .map_or(0, |b| body_words(&String::from_utf8_lossy(&b)))
-    };
-
     let mut out = Vec::with_capacity(entries.len());
     for e in entries {
+        let path = native_path(&e.path);
+        let mut title = None;
+        let mut words = |shown: bool| {
+            let Some(blob) = blobs.next().flatten() else {
+                return 0;
+            };
+            let text = String::from_utf8_lossy(&blob);
+            if shown {
+                title = Some(version_title(&path, &text));
+            }
+            body_words(&text)
+        };
         let words_before = if e.status == Status::Added {
             0
         } else {
-            words()
+            words(e.status == Status::Deleted)
         };
         let words_after = if e.status == Status::Deleted {
             0
         } else {
-            words()
+            words(true)
         };
         let kind = match e.status {
             Status::Added => ChangeKind::Added,
@@ -627,13 +634,19 @@ pub fn changes(root: &Path, hash: &str) -> Result<Vec<Change>> {
             },
         };
         out.push(Change {
-            path: native_path(&e.path),
+            title: title.unwrap_or_else(|| crate::titles::of_file(&path)),
+            path,
             kind,
             words_before,
             words_after,
         });
     }
     Ok(out)
+}
+
+/// Use the recorded title, or the name at that time.
+pub fn version_title(path: &Path, text: &str) -> String {
+    crate::project::display_title(path, crate::front::split(text).0)
 }
 
 /// A file as it stood in that session, or `None` if it didn't exist then.
@@ -3294,24 +3307,28 @@ pub(crate) mod tests {
         let got = changes(&d, &hash).unwrap();
         let want = vec![
             Change {
+                title: "A Scene".into(),
                 path: native_path(A1),
                 kind: ChangeKind::Modified,
                 words_before: 10,
                 words_after: 25,
             },
             Change {
+                title: "Scene Three".into(),
                 path: native_path(gone),
                 kind: ChangeKind::Deleted,
                 words_before: 5,
                 words_after: 0,
             },
             Change {
+                title: "A Scene".into(),
                 path: native_path(added),
                 kind: ChangeKind::Added,
                 words_before: 0,
                 words_after: 7,
             },
             Change {
+                title: "Two".into(),
                 path: native_path(d_new),
                 kind: ChangeKind::Renamed {
                     from: native_path(d_old),

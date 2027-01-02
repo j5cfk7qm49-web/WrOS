@@ -247,13 +247,6 @@ fn name_of(s: &Session) -> &str {
     }
 }
 
-/// What's at that path of the project now, by its title.
-fn title_at<'a>(app: &'a App, rel: &Path) -> Option<&'a str> {
-    let path = app.project.root.join(rel);
-    let node = app.project.nodes.iter().find(|n| n.path == path)?;
-    Some(&node.title)
-}
-
 /// What became of a scene in a session, in a few words.
 fn what_changed(c: &Change) -> String {
     let (was, now) = (c.words_before, c.words_after);
@@ -399,16 +392,18 @@ fn draw_one_session(
         t,
         |i, on, room| {
             let c = &items[i];
-            let name = title_at(app, &c.path)
-                .map_or_else(|| grimoire_core::titles::of_file(&c.path), String::from);
-            let chapter = c.path.parent().and_then(|p| title_at(app, p));
+            // The folder may have been reused too. Keep its recorded name.
+            let chapter = c
+                .path
+                .parent()
+                .and_then(|p| p.file_name().map(|_| grimoire_core::titles::of_file(p)));
             let what = if is_start(s) {
                 count(c.words_after, "word")
             } else {
                 what_changed(c)
             };
             let about = chapter.map_or(what.clone(), |ch| format!("{ch} · {what}"));
-            kit::row(on, &name, &about, room, t)
+            kit::row(on, &c.title, &about, room, t)
         },
     );
 }

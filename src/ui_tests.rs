@@ -3466,6 +3466,7 @@ fn name_and_session_lists_keep_a_far_selection_on_screen() {
             0,
             (0..40)
                 .map(|i| Change {
+                    title: format!("Scene {i}"),
                     path: format!("scene-{i}.md").into(),
                     kind: ChangeKind::Modified,
                     words_before: 10,

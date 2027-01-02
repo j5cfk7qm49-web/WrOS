@@ -649,6 +649,7 @@ fn r3_box_session() {
     );
     // A modified entry promises both blobs. Simulate the selected blob going missing.
     let change = Change {
+        title: "Missing".into(),
         path,
         kind: ChangeKind::Modified,
         words_before: 1,

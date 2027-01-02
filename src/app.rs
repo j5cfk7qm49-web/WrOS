@@ -155,10 +155,7 @@ pub struct Then {
 impl Then {
     /// What it was called.
     fn title(&self) -> String {
-        let front = project::split_frontmatter(&self.text).0;
-        front
-            .and_then(|f| project::front_scalar(&f, "title"))
-            .unwrap_or_else(|| grimoire_core::titles::of_file(&self.path))
+        sessions::version_title(&self.path, &self.text)
     }
 }
 
