@@ -294,6 +294,8 @@ impl<I: LockInput + 'static> LockPresenter<I> {
     }
 
     pub fn block_input_until_sync(&mut self, serial: u64) {
+        self.state.held_edit = None;
+        self.state.xkb.reset_compose();
         self.state.input_sync = Some(serial);
     }
 
