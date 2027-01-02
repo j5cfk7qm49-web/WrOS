@@ -3138,6 +3138,26 @@ fn a_clash_waits_for_the_writer_and_merges_paragraph_by_paragraph() {
     );
 }
 
+/// *Forget history* took the text that both had, and sync hasn't run since.
+#[test]
+fn a_clash_without_its_shared_text_isnt_offered_to_merge() {
+    let root = book("sync-clash-forgotten", true);
+    let (scene, parked, pending) =
+        parked_drive_edit(&root, "First.\n", "First, mine.\n", "First, theirs.\n");
+    std::fs::remove_file(pending.merge_base.as_ref().unwrap()).unwrap();
+    let mut desk = Desk::open(root, 120, 40);
+    desk.app.deck.shell.backup.sync.pending = vec![pending];
+    desk.app.tick_deck();
+    desk.app.open_conflicts();
+    desk.key(KeyCode::Enter);
+    desk.draw();
+    assert!(!desk.shows("Merge paragraph by paragraph"));
+    desk.key(KeyCode::Char('1'));
+    let said = std::fs::read_to_string(&scene).unwrap();
+    assert!(said.contains("First, theirs."), "{said}");
+    assert!(!parked.exists());
+}
+
 #[test]
 fn a_long_clash_scrolls_each_version_and_marks_the_words_that_differ() {
     let root = book("sync-long-clash", true);

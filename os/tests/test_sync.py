@@ -320,6 +320,19 @@ class Sync(unittest.TestCase):
         (self.book / 'notes/ideas.md').write_text('More ideas.\n')
         self.assertEqual(self.sync()['uploaded'], 1)
 
+    def test_a_conflict_after_a_forget_has_no_agreed_text(self):
+        self.service.enable(str(self.book))
+        self.sync()
+        scene = 'manuscript/01-Part/01-Scene.md'
+        (self.book / scene).write_text('Opening, mine.')
+        (self.remote / scene).write_text('Opening, theirs.')
+        [pending] = self.sync()['pending']
+        self.assertTrue(Path(pending['merge_base']).is_file())
+        self.service.forget(str(self.book))
+        for _ in range(2):
+            self.assertEqual(self.sync()['pending'], [pending | {'merge_base': None}])
+        self.assertEqual((self.book / pending['parked']).read_text(), 'Opening, theirs.')
+
     def test_r9_forget_clears_what_an_upload_left_when_it_was_cut_off(self):
         self.service.enable(str(self.book))
         self.sync()

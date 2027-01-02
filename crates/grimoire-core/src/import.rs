@@ -3101,6 +3101,10 @@ mod tests {
     }
 
     fn word_with(tag: &str, body: &str, others: &[(&str, &str)]) -> Draft {
+        read_bytes(tag, "lamp.docx", &word_bytes(body, others))
+    }
+
+    fn word_bytes(body: &str, others: &[(&str, &str)]) -> Vec<u8> {
         let spaces = format!(
             "xmlns:w='{W}' xmlns:mc='http://schemas.openxmlformats.org/markup-compatibility/2006' xmlns:v='urn:schemas-microsoft-com:vml' xmlns:o='urn:schemas-microsoft-com:office:office'"
         );
@@ -3115,7 +3119,7 @@ mod tests {
                 .to_string();
             parts.push((name, format!("<w:{kind} {spaces}>{inside}</w:{kind}>")));
         }
-        read_bytes(tag, "lamp.docx", &word_file(&parts))
+        word_file(&parts)
     }
 
     /// A paragraph of plain words.
@@ -3258,9 +3262,13 @@ mod tests {
             two_items("list-long", &lists(&label)),
             format!("{label} Low\n\n{label} High")
         );
+        let item = wps("<w:numPr><w:numId w:val='3'/></w:numPr>", "Low");
         let label = lists(&"a".repeat(101));
-        let read = std::panic::catch_unwind(|| two_items("list-longer", &label));
-        assert!(read.is_err(), "{read:?}");
+        let file = word_bytes(&item, &[("word/numbering.xml", &label)]);
+        let dir = tempfile::tempdir().unwrap();
+        let at = dir.path().join("lamp.docx");
+        std::fs::write(&at, file).unwrap();
+        assert!(read(&at).is_err());
     }
 
     #[test]

@@ -95,6 +95,20 @@ fn it_reads_no_files_and_outlives_a_mistake() {
     assert_eq!(helper.lay_out(PAGE).0, FINE);
 }
 
+/// Whatever is in a page, the process that lays it out can do next to nothing.
+#[test]
+fn it_is_shut_in_once_it_answers() {
+    let mut helper = Helper::start();
+    assert_eq!(helper.lay_out(PAGE).0, FINE);
+    let said = std::fs::read_to_string(format!("/proc/{}/status", helper.0.id())).unwrap();
+    let value = |name: &str| {
+        let line = said.lines().find_map(|l| l.strip_prefix(name));
+        line.unwrap().trim_start_matches(':').trim().to_string()
+    };
+    assert_eq!(value("Seccomp"), "2", "only the calls on its list");
+    assert_eq!(value("NoNewPrivs"), "1");
+}
+
 #[test]
 fn a_long_book_of_changes_stays_within_bounds() {
     let mut helper = Helper::start();
