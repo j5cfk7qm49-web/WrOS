@@ -707,8 +707,6 @@ fn emptying_the_trash_of_a_book_thats_away_deletes_nothing() {
     assert!(named.exists());
 }
 
-/// A new book's first scenes are all alike, and none is another one moved: when
-/// the open one is deleted elsewhere, its words don't land in the next chapter.
 #[test]
 fn undo_does_not_cross_a_scene_that_disappeared_and_was_replaced() {
     if !shelf_home("keeping::undo_does_not_cross_a_scene_that_disappeared_and_was_replaced") {
@@ -773,6 +771,8 @@ fn reused_scene() -> Desk {
     d
 }
 
+/// A new book's first scenes are all alike, and none is another one moved: when
+/// the open one is deleted elsewhere, its words don't land in the next chapter.
 #[test]
 fn a_scene_deleted_elsewhere_is_not_taken_for_another_empty_one() {
     let root = book("alike", true);
