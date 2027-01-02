@@ -823,6 +823,28 @@ fenced %% code
         }
     }
 
+    /// What's in a private note can't start code in the book.
+    #[test]
+    fn a_sign_of_code_in_a_private_note_hides_no_open_one() {
+        for (text, line) in [
+            ("%% ` %% Prose %% unfinished\nThis line prints. `", 1),
+            (
+                "%% a\n```\nb %% Prose.\n\nMore %% unfinished\nThis prints.",
+                5,
+            ),
+            ("%% ~~~ %%\n\nProse %% unfinished\nThis prints.", 3),
+        ] {
+            assert_eq!(unclosed_comment_delimiter_line(text), Some(line), "{text}");
+        }
+        for quiet in [
+            "%% ` %% Prose `a %% b` here.",
+            "%% a\n```\nb %% Prose.\n\n```\nc %% d\n```\n",
+            "%% a %% Prose.\n\n    c %% d\n",
+        ] {
+            assert_eq!(unclosed_comment_delimiter_line(quiet), None, "{quiet}");
+        }
+    }
+
     #[test]
     fn a_marker_in_source_is_no_partner_for_one_that_is_never_closed() {
         let text = "```\na %% b\n```\n\nProse %% never closed.\n";

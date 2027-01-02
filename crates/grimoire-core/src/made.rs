@@ -245,6 +245,16 @@ mod r2_tests {
     }
 
     #[test]
+    fn the_same_export_twice_is_no_mistake() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("Draft.docx");
+        for _ in 0..3 {
+            assert_eq!(put(d.path(), &path, b"first").unwrap(), None);
+        }
+        assert_eq!(fs::read(path).unwrap(), b"first");
+    }
+
+    #[test]
     fn r2_an_edit_during_export_survives() {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();

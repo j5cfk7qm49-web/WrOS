@@ -1381,6 +1381,36 @@ mod tests {
         fs::remove_dir_all(&root).unwrap();
     }
 
+    /// The same, and the project is at another place from then on. A copy of it
+    /// is another project.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn words_kept_under_a_replaced_id_find_a_project_that_moved() {
+        for copied in [false, true] {
+            let root = project_at("id-replaced-moved");
+            with_id(&root);
+            let gone = beside(&root);
+            let (p, i) = open_with(&root, "Typed on the train.\n");
+            bring_home(&p).unwrap();
+            let id = crate::project_files::path(&root, crate::project_files::FileKind::Id);
+            fs::write(id, "0123456789abcdef\n").unwrap();
+            if copied {
+                let cp = std::process::Command::new("cp")
+                    .args([std::ffi::OsStr::new("-a"), root.as_ref(), gone.as_ref()])
+                    .status();
+                assert!(cp.unwrap().success());
+                fs::remove_dir_all(&root).unwrap();
+            } else {
+                fs::rename(&root, &gone).unwrap();
+            }
+            keep(&p, i).unwrap();
+            let q = Project::load(&gone).unwrap();
+            bring_home(&q).unwrap();
+            assert_eq!(pending(&q).len(), usize::from(!copied), "copied: {copied}");
+            fs::remove_dir_all(&gone).unwrap();
+        }
+    }
+
     /// The words are in the scene, and another program saves there just then.
     #[test]
     fn words_that_leave_the_scene_while_they_come_home_are_kept() {

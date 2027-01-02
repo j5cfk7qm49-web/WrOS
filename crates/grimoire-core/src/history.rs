@@ -1696,6 +1696,85 @@ mod tests {
         }
     }
 
+    /// Nothing says where they are after that, so they can't stay aside.
+    #[cfg(unix)]
+    #[test]
+    fn histories_without_a_note_go_back_when_one_of_them_cant_move() {
+        // The place of a folder is another's, and that one can't leave.
+        let d = root("no-note-folder");
+        let (a, b) = (d.join("manuscript/First"), d.join("manuscript/Part/Last"));
+        fs::create_dir(&a).unwrap();
+        fs::create_dir(b.parent().unwrap()).unwrap();
+        fs::write(a.join("Snow.md"), "snow").unwrap();
+        snapshot(&d, &a.join("Snow.md"), "snow", None).unwrap();
+        snapshot(&d, &b.join("Snow.md"), "old", None).unwrap();
+        let closed = dir_for(&d, b.parent().unwrap());
+        rights(&closed, 0o555);
+        ROOM.set(Some(0));
+        project::apply_moves(&d, &[(a.clone(), b.clone())], false).unwrap();
+        ROOM.set(None);
+        rights(&closed, 0o755);
+        assert_eq!(told(&d, &a.join("Snow.md")), ["snow"]);
+        assert_eq!(told(&d, &b.join("Snow.md")), ["old"]);
+
+        // Two trade places, and one of them can't leave its own.
+        let d = root("no-note-swap");
+        let at = |name: &str| d.join("characters").join(name);
+        fs::create_dir_all(at("")).unwrap();
+        for name in ["Ada.md", "Bo.md"] {
+            fs::write(at(name), name).unwrap();
+            snapshot(&d, &at(name), name, None).unwrap();
+        }
+        let closed = dir_for(&d, &at("Ada.md"));
+        rights(&closed, 0o555);
+        let swap = [(at("Ada.md"), at("Bo.md")), (at("Bo.md"), at("Ada.md"))];
+        ROOM.set(Some(0));
+        project::apply_moves(&d, &swap, false).unwrap();
+        ROOM.set(None);
+        rights(&closed, 0o755);
+        for name in ["Ada.md", "Bo.md"] {
+            assert_eq!(told(&d, &at(name)), [name]);
+        }
+    }
+
+    /// Its history waits for room elsewhere. The note says where the scene is
+    /// now, so the scene has to be there on the disk first.
+    #[test]
+    fn a_scene_whose_history_waits_is_on_disk_before_the_note_says_so() {
+        use crate::atomic::drive::{AT_FLUSH, FLUSHED};
+        let d = root("waits-flushed");
+        let at = |name: &str| d.join("characters").join(name);
+        for name in ["Di", "Eve"] {
+            fs::create_dir_all(at(name)).unwrap();
+        }
+        fs::write(at("Ada.md"), "Ada").unwrap();
+        snapshot(&d, &at("Ada.md"), "Ada", None).unwrap();
+        let history = d.join(".grimoire/history");
+        fs::write(history.join("characters/Di"), "").unwrap();
+        project::apply_moves(&d, &[(at("Ada.md"), at("Di/Ada.md"))], false).unwrap();
+        let log = history.join(MOVING);
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let (first, now) = (seen.clone(), at("Eve/Ada.md"));
+        let goes = dir_for(&d, &now).strip_prefix(&d).unwrap().to_path_buf();
+        FLUSHED.take();
+        AT_FLUSH.set(Some(Box::new(move |_| {
+            let note = fs::read(&log).unwrap_or_default();
+            if let Ok(Moving::Histories(all, _)) = serde_json::from_slice(&note)
+                && all.iter().any(|one| one.to == goes)
+            {
+                let before = || FLUSHED.with_borrow(Vec::clone);
+                first.borrow_mut().get_or_insert_with(before);
+            }
+        })));
+        project::apply_moves(&d, &[(at("Di/Ada.md"), now.clone())], false).unwrap();
+        AT_FLUSH.set(None);
+        assert_eq!(told(&d, &now), ["Ada"]);
+        let flushed = seen.take().expect("a note that says where it goes");
+        for dir in ["Di", "Eve"] {
+            assert!(flushed.contains(&at(dir)), "{dir}: {flushed:?}");
+        }
+    }
+
     /// Without a note nothing would bring it there later.
     #[test]
     fn a_history_without_room_or_note_stays_where_it_was() {
