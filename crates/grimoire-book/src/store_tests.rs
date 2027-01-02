@@ -546,17 +546,17 @@ fn a_scene_put_in_another_chapters_copy_takes_no_other_ones_place() {
     let copy = fs::read_to_string(root.join(STORM)).unwrap();
     let scene = first_scene(&root);
 
-    // The collision suffix sorts before the existing file. Appending would move the scene.
-    fs::write(root.join(STORM), format!("{copy}\n\n{scene}\n")).unwrap();
+    // Its new name comes after the other Wren scene in the outline. Put before that one,
+    // it would move.
+    let place = copy.match_indices("#scene(").nth(1).unwrap().0;
+    let between = format!("{}{scene}\n\n{}", &copy[..place], &copy[place..]);
+    fs::write(root.join(STORM), between).unwrap();
     let edited = store.edited_copies().unwrap();
     assert!(store.take_copy(&edited[0], guarded).is_err());
     assert_eq!(own(&root), before);
     assert_eq!(store.edited_copies().unwrap(), edited);
 
-    // The new name fits after the night scene and before the other Wren scene.
-    let place = copy.match_indices("#scene(").nth(1).unwrap().0;
-    let copy = format!("{}{scene}\n\n{}", &copy[..place], &copy[place..]);
-    fs::write(root.join(STORM), copy).unwrap();
+    fs::write(root.join(STORM), format!("{copy}\n\n{scene}\n")).unwrap();
     let edited = store.edited_copies().unwrap();
     store.take_copy(&edited[0], guarded).unwrap();
     let there = |name: &str| fs::read_to_string(storm.join(name)).unwrap_or_default();
