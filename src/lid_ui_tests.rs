@@ -329,6 +329,33 @@ fn a_sleep_that_failed_is_said_after_the_unlock() {
 }
 
 #[test]
+fn unlocking_during_a_backup_does_not_claim_a_battery_sleep() {
+    let mut desk = sleepy("reserve-during-backup");
+    let low = crate::battery::Reading {
+        percent: Some(7),
+        discharging: true,
+        critical: true,
+    };
+    let now = std::time::Instant::now();
+    desk.app.deck.shell.backup.job = running();
+    desk.app.about_to_lock(false, 0);
+    let mut handled = false;
+    for at in [now, now + crate::battery::GRACE] {
+        assert!(
+            !desk
+                .app
+                .sleep_while_locked(false, low, at, 0, &mut handled)
+        );
+    }
+    assert!(desk.app.deck.sleep_when_free);
+    desk.app.on_unlocked(0);
+    assert_eq!(
+        desk.app.deck.shell.notices.latest(),
+        Some("Writing session unlocked.")
+    );
+}
+
+#[test]
 fn a_sleep_that_failed_is_tried_again_only_while_nobody_is_there() {
     use crate::app::wros::SLEPT;
     use crate::battery::Reading;
