@@ -614,3 +614,24 @@ fn a_reserve_request_survives_reopening_the_lid_during_a_backup() {
     desk.app.tick_deck();
     assert!(desk.app.deck.suspend_requested);
 }
+
+#[test]
+fn the_reserve_warning_does_not_promise_a_failed_save() {
+    let mut desk = sleepy("reserve-save-conflict");
+    desk.app.deck.suspend_available = false;
+    desk.app.overlay = Overlay::None;
+    desk.app.focus = Focus::Editor;
+    desk.typed("Words that need saving. ");
+    fs::write(first_scene(&desk.root), "A different draft.").unwrap();
+    let now = std::time::Instant::now();
+    let low = crate::battery::Reading {
+        percent: Some(7),
+        discharging: true,
+        critical: true,
+    };
+    desk.app.power_event(false, low, now);
+    assert_ne!(desk.app.project.dirty_count(), 0);
+    let warning = desk.app.deck.battery.showing(now).unwrap();
+    assert!(warning.contains("Plug in"));
+    assert!(!warning.contains("words are saved"));
+}
