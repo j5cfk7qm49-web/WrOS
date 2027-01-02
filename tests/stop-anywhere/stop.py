@@ -465,7 +465,7 @@ def judge(look, before, after, said, work, again=None):
 
     def gone(now, was, will):
         """The words that should be there and aren't."""
-        return [w for w in sorted(set(was) | set(will)) if w not in now
+        return [w for w in sorted(set(was) | set(will) | due) if w not in now
                 and (w in was or w in due) and (w in will or w not in was)]
 
     def here(state):
@@ -474,7 +474,7 @@ def judge(look, before, after, said, work, again=None):
     lost = gone(now, was, will)
     for w in lost:
         where = "only offered as recovered words" if w in offered else "LOST"
-        out.append(f"{where}: {w}{' (WrOS had said it was saved)' if w in new else ''}")
+        out.append(f"{where}: {w}{' (WrOS had said it was saved)' if w in new | due else ''}")
     for w in gone(here(now), here(was), here(will)):
         if w not in lost:
             out.append(f"only on Drive: {w}")
@@ -613,7 +613,8 @@ class Tool:
         print("WrOS said:", *[f"  [{i}] {s}" for i, s in self.said], sep="\n")
         for name in ("before", "after"):
             state = getattr(self, name)
-            for t in judge(state, self.before, self.after, [], self.args.work):
+            said = self.said if name == "after" else []
+            for t in judge(state, self.before, self.after, said, self.args.work):
                 print(f"NOTE, {name} without any stop: {t}")
 
     def record(self, how, n, slot, code, out):
