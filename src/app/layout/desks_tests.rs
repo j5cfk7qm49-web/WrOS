@@ -108,6 +108,22 @@ fn when_sway_fails_the_desk_before_comes_back() {
 }
 
 #[test]
+fn a_view_taken_there_and_back_goes_to_the_desk_that_was_shown() {
+    for shown in [0, 1] {
+        let mut desk = state();
+        let mut looks = vec![(desk.desks.clone(), desk.saved.clone().unwrap())];
+        desk.take_to_desk(1, Read).unwrap();
+        looks.push((desk.desks.clone(), desk.saved.clone().unwrap()));
+        desk.take_to_desk(0, Read).unwrap();
+        // Now neither look is the one that's there.
+        desk.command(Command::OpenBeside(Outline), Read);
+        let (desks, layout) = &looks[shown];
+        desk.go_back_to(layout);
+        assert_eq!(&desk.desks, desks, "after change {shown}");
+    }
+}
+
+#[test]
 fn desks_are_kept_for_each_screen_and_rc36_reads_the_one_in_front() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("desk.json");
