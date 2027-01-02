@@ -79,3 +79,39 @@ fn r14_literal_item_keeps_its_number() {
         assert_eq!(result.is_ok(), literal == "1. C", "{literal}");
     }
 }
+
+#[test]
+fn r15_changed_word_does_not_excuse_another_words_style() {
+    use writer::model::{Touch, agree, read_afresh};
+    let before = read_afresh("*a* **stable**");
+    let mut want = before.clone();
+    want[0].letters.insert(1, writer::model::Letter::new('b'));
+    for text in ["*ab* **stable**", "ab stable"] {
+        let result = agree(&read_afresh(text), &want, &[Touch::Kept], &before);
+        assert_eq!(result.is_ok(), text.starts_with('*'));
+    }
+}
+
+#[test]
+fn r15_unrelated_panics_keep_their_message() {
+    if std::env::var_os("WROS_HOOK_CHILD").is_some() {
+        hunt(
+            "diagnostics",
+            1,
+            1,
+            |_| vec![()],
+            |_, _, _| {
+                assert!(std::thread::spawn(|| panic!("other failure")).join().is_err());
+            },
+        );
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "r15_unrelated_panics_keep_their_message", "--nocapture"])
+        .env("WROS_HOOK_CHILD", "1")
+        .env("WROS_PLAY_SEED", "0")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("other failure"));
+}

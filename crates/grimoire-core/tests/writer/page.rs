@@ -1146,3 +1146,10 @@ fn same_words(a: &Para, b: &Para) -> bool {
             a.kind == b.kind && (a.look == b.look || !a.c.is_alphanumeric() || a.kind != Kind::Word)
         })
 }
+
+#[test]
+fn r15_clipboard_keeps_style_beyond_quotes() {
+    let want = read_afresh("“quoted” **stable**");
+    let bad = read_afresh("“quoted” stable");
+    assert!(!same_words(&bad[0], &want[0]));
+}

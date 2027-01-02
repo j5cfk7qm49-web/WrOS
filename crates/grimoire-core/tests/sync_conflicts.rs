@@ -668,3 +668,18 @@ fn a_copy_follows_a_scene_with_a_very_long_name() {
     assert!(sync::copies_of(&moved).is_empty());
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn r15_box_email_copy_can_have_entirely_new_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = |stem: &str| dir.path().join(format!("{stem}.md"));
+    let copy = file("Letter (ink@example.org)");
+    fs::write(&copy, "A storm at sea.").unwrap();
+    assert!(sync::copy_of_path(&copy).is_none());
+    fs::write(file("Letter"), "The moon rose.").unwrap();
+    fs::write(file("Letter (1)"), "A storm at sea.").unwrap();
+    assert!(sync::copy_of_path(&file("Letter (1)")).is_none());
+    let found = sync::copy_of_path(&copy).unwrap();
+    assert_eq!(found.original, "Letter");
+    assert_eq!(found.source, Source::Box);
+}

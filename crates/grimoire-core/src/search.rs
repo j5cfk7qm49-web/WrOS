@@ -1007,6 +1007,16 @@ mod tests {
     }
 
     #[test]
+    fn r15_quotes_around_decomposed_names() {
+        for first in ["É", "E\u{301}", "E\u{301}\u{323}"] {
+            assert_eq!(
+                replaced("“Dʼawn”", (0, 7), "D'awn", &format!("'{first}'usk'")),
+                format!("‘{first}ʼusk’")
+            );
+        }
+    }
+
+    #[test]
     fn r13_quotes_around_formatted_names() {
         for mark in ["*", "**", "_"] {
             let with = format!("'{mark}D'usk{mark}'");

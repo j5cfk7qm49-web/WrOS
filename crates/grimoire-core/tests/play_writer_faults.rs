@@ -114,13 +114,7 @@ fn a_pasted_word_keeps_its_style_beside_words_that_have_one() {
         let mut e = page(original);
         go(&mut e, 0, at);
         e.insert_str(put);
-        for (c, look) in looks(&e) {
-            let want = if "w2".contains(c) { new } else { old };
-            // The number is there twice, and once it's a pasted one.
-            assert_eq!(look, want, "{c} of {put:?} in {original:?}: {:?}", e.text());
-        }
-        let words: String = shown(&e).into_iter().map(|line| line.1).collect();
-        assert!(!words.contains('*'), "{put:?} in {original:?}: {words:?}");
+        check_paste(&e, original, at, put, new, old);
         assert!(e.undo());
         assert_eq!(e.text(), original);
     }
@@ -1148,4 +1142,20 @@ fn a_cut_over_two_paragraphs_can_be_put_back() {
         e.replace_selection_with(&cut);
         assert_eq!(e.lines.join("\n"), raw);
     }
+}
+
+fn check_paste(e: &Editor, original: &str, _at: usize, put: &str, new: [bool; 2], old: [bool; 2]) {
+    for (c, look) in looks(e) {
+        let want = if "w2".contains(c) { new } else { old };
+        // The number is there twice, and once it's a pasted one.
+        assert_eq!(look, want, "{c} of {put:?} in {original:?}: {:?}", e.text());
+    }
+    let words: String = shown(e).into_iter().map(|line| line.1).collect();
+    assert!(!words.contains('*'), "{put:?} in {original:?}: {words:?}");
+}
+
+#[test]
+#[should_panic]
+fn r15_missing_pasted_word_is_detected() {
+    check_paste(&page(" **rain**"), "**rain**", 0, "*w2* ", [true, false], [false, true]);
 }

@@ -643,10 +643,8 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
     );
     in_order(&word, &want, &titles, "Word").map_err(about)?;
     apart(&word, &written, "Word")?;
-    let below = unzipped(&path, "word/footnotes.xml")
-        .map(|xml| word_notes(&xml))
-        .unwrap_or_default();
-    check_notes(&notes, &below, "Word")?;
+    let below = unzipped(&path, "word/footnotes.xml").unwrap_or_else(|| "<notes/>".into());
+    check_word_notes(&notes, &below, &unzipped(&path, "word/document.xml").unwrap())?;
     round.did("goes out as Word", String::new());
     // A note stands at the end of its chapter there.
     let epub = epub_text(&file("epub"));
@@ -768,4 +766,26 @@ fn r14_imported_notes_keep_their_words_and_count() {
         assert!(check_notes(&notes, &back, "Word").is_err());
     }
     assert!(check_notes(&["Ice".into(), "Ice".into()], &notes, "Word").is_err());
+}
+
+fn check_word_notes(notes: &[String], below: &str, _document: &str) -> Result<(), Fault> {
+    check_notes(notes, &word_notes(below), "Word")
+}
+
+#[test]
+fn r15_swapped_references_change_the_notes() {
+    let notes = ["wind".into(), "rain".into()];
+    let xml = r#"<p>First<footnoteReference id="2"/>Next<footnoteReference id="1"/></p>"#;
+    let defs = r#"<notes><footnote id="1"><t>wind</t></footnote><footnote id="2"><t>rain</t></footnote></notes>"#;
+    assert!(check_word_notes(&notes, defs, xml).is_err());
+}
+
+#[test]
+fn r15_an_extra_zero_changes_the_amount() {
+    for text in ["$5", "cost $5"] {
+        let want = [bare(text)];
+        let extra = format!("{text}0");
+        assert!(in_order(&extra, &want, &[], "test").is_err());
+        assert!(apart(&extra, &[text.into()], "test").is_err());
+    }
 }
