@@ -19,17 +19,15 @@ fault:
   not the app; the exported files are correct and no words are lost. Six checker
   variants fixed and pushed (commits below); one (the footnote-marker slip,
   702607 / 363152) left **not settled**.
-- `play_writer` and the app player: the six `play_writer` model-over-marking
-  seeds and the four player-model seeds are **not** app faults (the model keeps a
-  `*`/`•`/`#` the app's page correctly drops). `writer/model.rs` and
-  `writer/page.rs` and these ten seeds are the other session's now — see
-  `part-2.md` ("slips of the model"); the classification and per-letter proof
-  are in the working notes.
+- `play_writer` and the app player: seven `play_writer` seeds and four player
+  seeds are **not** app faults. The **model** was wrong in all of them, by five
+  slips, each corrected in a commit of its own: `8f226c7`, `7909db3`, `947727f`,
+  `4e6fcb2` and `08325bc`. `part-2.md` says for each what the writer does and
+  why the page is right.
 
-On the "recurrence" point: `play_writer_faults.rs` is green (59/59) on
-`b3c5de9b`, so the bold/italic tests distilled from reports 20 and 25 **pass**
-there, while the new keys above still fail the property run — so these are new
-variants, not the old tests resurfacing.
+`play_writer_faults.rs`, with the bold and italics tests from reports 20 and 25,
+passes on `b3c5de9b` (59 of 59), and it still does with the corrections. So
+fault 5 is a new one, and not fault 5 of report 25 come back.
 
 ## What this job is
 
@@ -186,40 +184,28 @@ change.
 ## The second test: `play_writer`
 
 `a_page_keeps_every_word_whatever_a_writer_does`. Swept my whole share,
-**2,400,000 – 4,000,000** (8 threads, `WROS_PLAY_ALL=1`). Nine rounds had a
-fault, in four families, and **none loses words**:
+**2,400,000 – 4,000,000** (8 threads, `WROS_PLAY_ALL=1`). Nine rounds stood
+out, in four families, and **none loses words**:
 
 | Family | Seeds | What differs |
 |---|---|---|
-| `italics or bold changed · Over` | 2634554, 3294330 | after Enter over a selection, a word the writer never bolded is bold in the model |
-| `words aren't what was written · Paste` | 2442890, 3434099, 3539467 | after a paste, an italic/bold span ends in a different place |
-| `words aren't what was written · Outside` | 3040050 | same, after a paste from another program |
-| `words aren't what was written · Rub` | 2602199, 3903375 | after Backspace/Delete, a bold span ends in a different place |
+| `italics or bold changed · Over` | 2516913, 2634554, 3294330 | after Enter over a selection, a word that was never in bold or italics is so in the model |
+| `words aren't what was written · Paste` | 2442890 | a line break parts `*w1*2.`, and the model keeps a star in the second line |
+| `words aren't what was written · Paste` | 3434099, 3539467 | the sign of a heading or an item that was cut and pasted is one again, and the model has it as words |
+| `words aren't what was written · Outside` | 3040050 | as 2442890, with a paste from another program |
+| `words aren't what was written · Rub` | 2602199, 3903375 | the page has a list item, and the model has the `•` as one of the words |
 
-These are recurrences of the bold/italic page families in reports 20 and 25.
-Report 25's paste fix (`68db620a`) is still in the draft's model, so they are
-variants its `unclear()` doesn't cover.
+- **The model was wrong, and the app is right: the first seven.** They are
+  corrected in `7909db3` (Over), `947727f` (2442890, 3040050) and `8f226c7`
+  (3434099, 3539467). See "The model of the page" in `part-2.md`.
+- **The app is wrong: 2602199 and 3903375.** A paragraph is in bold or italics as
+  a whole and begins with a dot, `**• oil**`. The dot is one of its words, and
+  the model says so too. They join the next paragraph to it with Backspace or
+  Delete, and the app turns the line into an item of a list. This is **fault 5
+  in `part-2.md`**, with a failing test. No words are lost.
 
-**Classification.** Each was checked by dumping the model's `want` and the
-app's `page` letter by letter (keys, scene-file Markdown and page are in the
-working notes). Both sides are `read_afresh()` of their own raw, so a
-difference means the two produced different raw; `read_afresh` itself is shared
-and correct. Verdict per seed:
-
-- **Model over-marks (app is right) — 2442890, 2634554, 3294330, 3040050,
-  3434099, 3539467.** In each the app's page is clean and matches what the
-  writer had (`2.` plain, `w2` never bold, `11` plain, a proper heading/bullet),
-  while the model carries a literal `*`/`•`/`#` or an extra bold/italic the raw
-  doesn't justify — the model expects marks the app correctly avoids. These are
-  model faults, not app faults. `writer/model.rs` / `writer/page.rs` and these
-  six seeds (with the four player-model seeds) are the other session's now; see
-  `part-2.md` ("slips of the model"). The per-letter proof and keys are in the
-  working notes.
-- **App fault — 2602199, 3903375 (Rub): settled.** After rubbing/undoing back
-  over a bullet the app shows the `•` as a literal mark instead of the line
-  becoming a bullet again, and a bold span ends in the wrong place; the model has
-  the clean bullet. This is now **fault 5 in `part-2.md`**, an app fault with a
-  failing test written by the other session. No words are lost.
+With the corrected model the whole of 2,400,000 – 4,000,000 was played again:
+only 2602199 and 3903375 still stand out.
 
 ## Where the runs stopped (my share of the split)
 
@@ -229,12 +215,17 @@ and correct. Verdict per seed:
   alarm, six variants fixed and pushed, one (the footnote marker, 363152) left
   not settled; the affected slices re-swept clean but for 363152.
 - `play_exports` 400,000 – 1,000,000, the app player, `play_writer` page
-  150,000–400,000, `stop.py`, and the ten model-slip seeds are the other
-  session's half (`part-2.md`).
+  150,000–400,000, `stop.py` and the corrections of the model are in
+  `part-2.md`.
 
 ## Commits on `duet/long-runs-2`
 
 ```
+08325bc  Leave a block of source as it is when a line gets a format
+4e6fcb2  Hide the signs of a note that a paste closes
+947727f  Let a star go whose other one turns into italics a line below
+7909db3  Know what a word looked like before Enter took the one it stood against
+8f226c7  Take the sign of a heading that was cut and pasted for one again
 9ef5a9a  Keep a title that falls over the end of two short paragraphs
 bf8446d  Collapse a run of dashes in spaced so a spaced dash matches one dash
 ae2f5bd  Compose after baring so a letter and its accent match across two passes
@@ -244,8 +235,7 @@ b9a95f4  Don't strip a number-only chapter title out of a body word
 b3c5de9  (start point)
 ```
 
-(The three newest are rebased on top of the other session's test commits.) All
-six are checker corrections (test-side only); no app code changed. One checker
-slip (the footnote marker, 702607 / 363152) is left not settled, and the model
-and player slips are the other session's now (see `part-2.md`). Author
-`Claude <noreply@anthropic.com>`.
+These are the corrections of the export check and of the model. The failing tests
+for the 7 faults and the corrections of `stop.py` and the app player are on the
+same branch, and `part-2.md` names them. Only test files are changed, no app code. One slip
+of the export check (the footnote marker, 702607 / 363152) is left not settled.

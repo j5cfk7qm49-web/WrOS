@@ -46,17 +46,22 @@ Corrected, each in a commit of its own on `duet/long-runs-2`:
 
 And `bb48c57` adds four kinds of work to `stop.py`: parts that are moved, renamed, deleted and brought back, with chapters that go to another part.
 
-**Not corrected, for whoever has `writer/model.rs`.** Two slips of the model, and I left the file alone:
+**The model of the page,** `writer/model.rs` and `writer/page.rs`. It was wrong in all ten seeds that were open, and in 2516913 of the other half, by five slips. In each the page shows what a writer would expect:
 
-- **A line in a block of source.** In ```` ```typst ```` the app refuses a heading or an alignment on purpose, "this part is source · it stays as it's written". The model gives the line one. Seed 111561: writes `w4 ` at the start of the source, then Heading for line 1. Seed 124220: writes `7 ` at the start of the source, then On the right for line 2, which is the closing ```` ``` ````.
-- **Lines pasted behind a `%%` that is never closed.** The app takes it for a note that ends with its line, closes it, and makes each pasted line private. That is the rule in `what_is_pasted_into_a_note_stays_out_of_the_book`. The model shows the `%%` as words and expects it to stay. Seed 106664: types a comment, undoes once, which leaves `%%1…`, cuts from line 0 to line 1 and pastes that again. Seed 118241: the same start, and four lines from another program at the end of the line.
+- `8f226c7`. They cut from the end of a line into the heading or item below it, so that only signs of that one come along, `### - ` or `• **`. Alone that reads as a scene break, and the model kept it as words. Pasted in front of other words it's a heading or an item again, as when it's typed there (3434099, 3539467).
+- `7909db3`. Enter over a selection is one press. For a moment the words on both sides of it stand against each other, as `w2` and a bold `7ö`, and the whole has to be bold. The model took that for the look of `w2` if stars showed before. What a side without any stars looked like is known, and it stays so (2634554, 3294330, 2516913).
+- `947727f`. In `*w1*2.` the stars show, because only half a word is in italics. A line break comes in the middle. Now `w` is a whole word in italics, and both stars go. The model wanted to keep the one in the second line. It lets it go only if the stars that went are as many as the new italics and bold stand for (2442890, 3040050). In 3040050 two of those stars came in with a paste. On such a page nothing tells them from the others.
+- `4e6fcb2`. More lines are pasted into a private note that was never closed, `%%ask Bo`. The app closes it in each line, and the `%%` is out of sight. That is the rule in `what_is_pasted_into_a_note_stays_out_of_the_book`. The model wanted to see the `%%` (106664, 118241).
+- `08325bc`. In a block of source the app refuses a heading or an alignment, "this part is source · it stays as it's written". The model gave the line one (111561, 124220).
 
-**Not corrected either, for whoever has `play_exports.rs`.** Five slips of the check. In each I looked at what was exported, and the words are right:
+All 59 tests of `play_writer_faults.rs` pass with them, and fault 5 is still found at both its seeds.
 
-- **Seed 702607**, "words come twice or from nowhere in the EPUB". The footnote says `2n2`. The check takes the last `2n2` out of the text, without spaces. Here that is the number of the second footnote, `2`, and the paragraph after it, `n 22’t19`. So the real note stays and seems to be too much.
-- **Seed 942653**, "words are missing or in the wrong place in the EPUB". The text has `o*̈`, an o, a star and then two dots that belong over a letter. `bare` takes the star out after it has joined letters and accents. The EPUB's text goes through `bare` twice, so the second time the dots join the o, and the words it looks for went through once. The same in 553980, 607551 and 632851.
-- **Seed 805482**, "words run into each other in Word". `don’t11- - w14` goes out as `don’t11-—w14`, as the spaced dash is meant to. `spaced` makes one dash of those two, and `--` of `- -` in the words it looks for.
-- **Seed 411116**, "words come twice or from nowhere in Markdown brought back in". `w2` and `4.` stand one behind the other, and a scene is called `24.`. Without spaces that title is in `w24.`, over the end of both. `a046b589` looks for a title inside one short paragraph only.
+**The check of the exports,** `play_exports.rs`. In each of these I looked at what was exported, and the words are right. The other half has the corrections, and README.md says more about them:
+
+- **Seed 702607**, "words come twice or from nowhere in the EPUB". The footnote says `2n2`. The check takes the last `2n2` out of the text, without spaces. Here that is the number of the second footnote, `2`, and the paragraph after it, `n 22’t19`. So the real note stays and seems to be too much. Not corrected: README.md says why.
+- **Seed 942653**, "words are missing or in the wrong place in the EPUB". The text has `o*̈`, an o, a star and then two dots that belong over a letter. `bare` takes the star out after it has joined letters and accents. The EPUB's text goes through `bare` twice, so the second time the dots join the o, and the words it looks for went through once. The same in 553980, 607551 and 632851. Corrected in `ae2f5bd`.
+- **Seed 805482**, "words run into each other in Word". `don’t11- - w14` goes out as `don’t11-—w14`, as the spaced dash is meant to. `spaced` makes one dash of those two, and `--` of `- -` in the words it looks for. Corrected in `bf8446d`.
+- **Seed 411116**, "words come twice or from nowhere in Markdown brought back in". `w2` and `4.` stand one behind the other, and a scene is called `24.`. Without spaces that title is in `w24.`, over the end of both. `a046b589` looks for a title inside one short paragraph only. Corrected in `9ef5a9a`.
 - **Seeds 447016 and 610651**, the same words. Because of fault 7 a scene comes back with the title `1\` or `1.\`. The check takes that title out, looks for the short paragraph `1` further on, finds it in the number of an item, and the letter before that is too much. Once 7 is fixed, these should be gone as well.
 
 A consequence of the rule for an open `%%`, which I don't count because it is meant so: after `He was 100%% sure.` the rest of the line is private already, and paragraphs pasted right behind it on the same line become private too. They are in the scene, and not in the book.
@@ -78,21 +83,23 @@ Together 28,502 stops, 1,790 of them on parts. **No words were lost at any of th
 
 ### The app player
 
-Rounds 80,000 to 150,000, built with the debug checks on, and the whole stretch again after the corrections. I looked at every round that stood out.
+Rounds 80,000 to 150,000, built with the debug checks on, and the whole stretch again after each round of corrections, three times in all. I looked at every round that stood out.
 
-| | First time | Again |
-|---|---|---|
-| Fault 1 (117326, 146324) | 2 | 2 |
-| Fault 2 (106873, 123718, 144328) | 3 | 3 |
-| Fault 3 (149051) | 1 | 1 |
-| A footnote next to stars that show (92850, 135087, 135905) | 3 | 3 |
-| Slips of the model (106664, 111561, 118241, 124220) | 4 | 4 |
-| Slips of the player (90422, 114772, 134792) | 3 | 0 |
-| **Together** | **16** | **13** |
+| | First | Player corrected | Model corrected |
+|---|---|---|---|
+| Fault 1 (117326, 146324) | 2 | 2 | 2 |
+| Fault 2 (106873, 123718, 144328) | 3 | 3 | 3 |
+| Fault 3 (149051) | 1 | 1 | 1 |
+| A footnote next to stars that show (92850, 135087, 135905) | 3 | 3 | 3 |
+| Slips of the model (106664, 111561, 118241, 124220) | 4 | 4 | 0 |
+| Slips of the player (90422, 114772, 134792) | 3 | 0 | 0 |
+| **Together** | **16** | **13** | **9** |
 
 ### The page
 
 `play_writer` from 150,000 to 400,000 with the stricter model: 250,000 rounds, **no fault in any of them**. The rounds from 150,000 to 200,000 ran once more with `WROS_PLAY_STRAY=1`, for the stars that nobody typed.
+
+After the corrections of the model I played 150,000 to 400,000 again, and 2,400,000 to 4,000,000, which the other half had played before. In those 1,850,000 rounds two stood out, 2602199 and 3903375. Both are fault 5.
 
 ### Exports
 
@@ -109,7 +116,7 @@ The check leaves stars and backslashes out of what it compares, so it finds faul
 
 ### Two rounds of the other half: the "Rub" family
 
-Seeds 2602199 and 3903375 of `play_writer`. **The app is wrong, and it's fault 5 both times.** It isn't fault 5 of report 25: the test for that, `long_runs::rubbing_out_back_to_a_quote_leaves_the_bold_before_it`, passes on `b3c5de9b`. That the bold also takes in the `3` of `❤️3` and `3.` is the page's rule, since stars between two digits don't count. The model lets that pass by itself.
+Seeds 2602199 and 3903375 of `play_writer`. **The app is wrong, and it's fault 5 both times.** It isn't fault 5 of report 25: the test for that, `long_runs::rubbing_out_back_to_a_quote_leaves_the_bold_before_it`, passes on `b3c5de9b`. That the bold also takes in the `3` of `❤️3` and `3.` is the page's rule, since stars between two digits don't count.
 
 ## What didn't run
 
