@@ -5,22 +5,26 @@ Failing-tests / model-correction branch: `duet/long-runs-2`.
 This report: `duet/report-30`. My half is `play_exports` and `play_writer`
 2,400,000–4,000,000; the other session's half is in `part-2.md`.
 
-## My half: 1 real app fault (its test still pending)
+## 7 real faults across the whole job
 
-| # | Test | What the writer sees | RC36 |
-|---|---|---|---|
-| 1 | *(pending — see "The Rub family")* | After rubbing/undoing back over a bullet, the `•` shows as a literal mark instead of the line becoming a bullet again, and a bold span ends in the wrong place. Seeds 2602199, 3903375. | to check |
+All 7 real faults, each with a failing test on `b3c5de9b`, are in **`part-2.md`**
+(its table and "Where each one is"); 3 of them are in RC36 too. My own half
+(`play_exports` to 400,000 and `play_writer` 2,400,000–4,000,000) turned up **no
+app fault of its own**: the Rub family I first flagged (2602199, 3903375) is now
+settled as **fault 5** in `part-2.md` — an app fault with a failing test written
+by the other session. Everything else found in my ranges is **not** a real app
+fault:
 
-Everything else found in my ranges is **not** a real app fault:
-
-- `play_exports`, three rounds: all the export **check** being too strict, not
-  the app. Two fixed and pushed earlier, one more (`280437`) fixed now —
-  commits below. The book is correct in every case; no words lost.
-- `play_writer`, six rounds (families Over/Paste/Outside): the **model**
-  over-marks — it keeps a literal `*`/`•`/`#` or an extra bold/italic where the
-  app's page is clean. Classified with a per-letter proof (in the working
-  notes); the model fix is located but not yet safely implementable (see
-  below). Not app faults.
+- `play_exports`: every faulty round is the export **check** being too strict,
+  not the app; the exported files are correct and no words are lost. Six checker
+  variants fixed and pushed (commits below); one (the footnote-marker slip,
+  702607 / 363152) left **not settled**.
+- `play_writer` and the app player: the six `play_writer` model-over-marking
+  seeds and the four player-model seeds are **not** app faults (the model keeps a
+  `*`/`•`/`#` the app's page correctly drops). `writer/model.rs` and
+  `writer/page.rs` and these ten seeds are the other session's now — see
+  `part-2.md` ("slips of the model"); the classification and per-letter proof
+  are in the working notes.
 
 On the "recurrence" point: `play_writer_faults.rs` is green (59/59) on
 `b3c5de9b`, so the bold/italic tests distilled from reports 20 and 25 **pass**
@@ -47,15 +51,17 @@ and that no two words ran into each other.
 
 ### Coverage this session
 
-Swept rounds **180,000 – 340,000** (160,000 rounds), 8 threads, `WROS_PLAY_ALL=1`
-(every fault kind counted, the run does not stop at the first). **340,000 –
-1,000,000 is still to run** (about 3.3 hours at this machine's rate).
+I swept rounds **180,000 – 400,000**, 8 threads, `WROS_PLAY_ALL=1` (every fault
+kind counted, the run does not stop at the first). The other session played
+**400,000 – 1,000,000** (see `part-2.md`), so between us `play_exports` is played
+from 180,000 to 1,000,000.
 
-- Three faulty rounds in all, at seeds 185458 & 186481 (in 180,000–200,000),
-  280437 (in 280,000–340,000), plus 183980 (the `apart` case). All are the
-  **check** being too strict; none is an app fault; no words lost.
-- After the three checker corrections below, 180,000–200,000 and 280,000–340,000
-  both re-swept **clean (0 faulty rounds)**.
+- Faulty rounds in my range, all the **check** being too strict, none an app
+  fault, no words lost: 183980 (`apart`); 185458, 186481 and 280437 (title strip,
+  180,000–340,000); and 390552 and 363152 (in 340,000–400,000). 390552 is the
+  spaced-dash slip; 363152 is the footnote-marker slip left not settled.
+- After the corrections below, 180,000–200,000, 280,000–340,000 and 340,000–
+  400,000 re-swept **clean but for 363152** (the not-settled footnote marker).
 
 ### The faults found, and how each was classified
 
@@ -124,6 +130,59 @@ word, not a stray). This generalises `b9a95f4` (the number-only case) and covers
 rounds the earlier (discarded) rewrite regressed all pass; 180,000–200,000 and
 280,000–340,000 re-swept clean; the checker's unit tests still pass.
 
+### Four more checker slips (my 340,000–400,000 and the other session's 400,000–1,000,000)
+
+Sweeping 340,000–400,000, and the slips the other session found above 670,000,
+gave four more false alarms. In each the exported file was read and is correct;
+no words are lost. Each fix is its own commit on `duet/long-runs-2`.
+
+**4. "words are missing or in the wrong place in the EPUB" — 942653, and 553980,
+607551, 632851.** The text has a letter, a star and a combining accent next to
+each other (`o*̈`). `bare` composes first, then drops the star, leaving the o and
+the accent side by side but still apart. The EPUB and Markdown text is bared once
+before the footnote strip and once more inside `in_order`, and the second pass
+composes them, while the expected words are bared once — so a clean round read as
+a lost word.
+→ checker correction `ae2f5bd`: compose at the end of `bare` so it is idempotent.
+Verified 942653, 553980, 607551, 632851 clean; 940,000–945,000 re-swept clean;
+unit tests pass.
+
+**5. "words run into each other in Word" — 805482, and 390552 (my range).** A
+spaced dash `- -` is split into two one-dash words; joining them and stripping
+the spaces around each dash leaves `--`, while the page and `bare` show a single
+dash, so the phrase read as two words run together.
+→ checker correction `bf8446d`: collapse a run of dashes to one after the space
+strip. Verified 805482 and 390552 clean; unit tests pass.
+
+**6. "words come twice or from nowhere in Markdown brought back in" — 411116.**
+Another variant of the title strip: two short paragraphs that stand one behind
+the other (`w2` and `4.`) run together after baring (`w24.`), and a scene titled
+`24.` sits across the join. The `a046b58` skip only looked inside one short
+paragraph, so it struck the title out, broke a word, and the rest read as a word
+from nowhere.
+→ checker correction `9ef5a9a`: compare the title against the short paragraphs
+joined, so a title that falls over the end of two is kept. Verified 411116 clean;
+185458, 186481, 280437, 183980 still clean; unit tests pass.
+
+### One checker slip left not settled
+
+**"words come twice or from nowhere" — 702607 (EPUB) and 363152 (Word).** The
+inline footnote **reference marker** (Word auto-numbers it as a superscript;
+EPUB writes it as an `<a epub:type="noteref">` number) is left in the exported
+body by `word_text` / `epub_text`, and baring glues it to the next word — the
+marker `1` sits before the paragraph `122` and reads as a word from nowhere, and
+for 702607 the marker `2` sits before its paragraph. The expected words carry no
+marker (`prose` skips footnote letters). The exported files are correct and no
+words are lost. A fix needs format-specific marker detection in two XML
+extractors (skip a superscript `<w:t>` run; skip a `noteref` anchor), with a real
+risk of dropping a legitimate superscript or number, so it is **not a small safe
+change** — left not settled, with the keys above. The other session left it too.
+
+A further pair, 447016 and 610651, are the same check firing because of the
+other session's **fault 7** (a scene comes back with a title `1\` or `1.\`); per
+`part-2.md` they should be gone once fault 7 is fixed, so they are not a checker
+change.
+
 ## The second test: `play_writer`
 
 `a_page_keeps_every_word_whatever_a_writer_does`. Swept my whole share,
@@ -151,45 +210,42 @@ and correct. Verdict per seed:
   3434099, 3539467.** In each the app's page is clean and matches what the
   writer had (`2.` plain, `w2` never bold, `11` plain, a proper heading/bullet),
   while the model carries a literal `*`/`•`/`#` or an extra bold/italic the raw
-  doesn't justify — i.e. the model expects stars/marks on the page the app
-  correctly avoids. These are model faults, not app faults. The fix is where the
-  model builds its raw for a split/paste boundary (it orphans a marker, which
-  then reads back as a literal star); that serialisation underpins the 59
-  star-related `play_writer_faults` tests, so a wrong edit risks that suite. I
-  could not find a safe, targeted fix this turn, so per the "take it back and
-  list it as not settled" instruction these are **not settled**, with the
-  per-letter proof and keys kept in the working notes. I own `model.rs`/`page.rs`
-  and will carry the fix there.
-- **App fault — 2602199, 3903375 (Rub).** Here it is the other way round: after
-  rubbing/undoing back over a bullet the app shows the `•` as a literal mark
-  (`[•]` in the dump) instead of the line becoming a bullet again, and a bold
-  span ends in the wrong place; the model has the clean bullet. This is report
-  25's fault-5 family, which was an app fault. No words are lost (for 2602199
-  the `.` is present in both). A small failing test and the RC36 check are
-  **pending a faithful minimal repro** — the shortest property sequence is ~18
-  keys with undo/paste/cut, and a careless translation isn't faithful (an
-  earlier hand-repro of 2602199 diverged), so it is not yet distilled.
+  doesn't justify — the model expects marks the app correctly avoids. These are
+  model faults, not app faults. `writer/model.rs` / `writer/page.rs` and these
+  six seeds (with the four player-model seeds) are the other session's now; see
+  `part-2.md` ("slips of the model"). The per-letter proof and keys are in the
+  working notes.
+- **App fault — 2602199, 3903375 (Rub): settled.** After rubbing/undoing back
+  over a bullet the app shows the `•` as a literal mark instead of the line
+  becoming a bullet again, and a bold span ends in the wrong place; the model has
+  the clean bullet. This is now **fault 5 in `part-2.md`**, an app fault with a
+  failing test written by the other session. No words are lost.
 
 ## Where the runs stopped (my share of the split)
 
 - `play_writer` 2,400,000 – 4,000,000: **done**. Nine faulty rounds, verdicts
   above; no lost writing.
-- `play_exports` 180,000 – 340,000: **done**; three checker false alarms, all
-  three fixed and pushed; both affected slices re-swept clean. **340,000 –
-  1,000,000 still to run.**
-- The app player, `play_writer` page 150,000–400,000, and all of `stop.py` are
-  the other session's half (`part-2.md`).
+- `play_exports` 180,000 – 400,000: **done**; every faulty round a checker false
+  alarm, six variants fixed and pushed, one (the footnote marker, 363152) left
+  not settled; the affected slices re-swept clean but for 363152.
+- `play_exports` 400,000 – 1,000,000, the app player, `play_writer` page
+  150,000–400,000, `stop.py`, and the ten model-slip seeds are the other
+  session's half (`part-2.md`).
 
 ## Commits on `duet/long-runs-2`
 
 ```
+9ef5a9a  Keep a title that falls over the end of two short paragraphs
+bf8446d  Collapse a run of dashes in spaced so a spaced dash matches one dash
+ae2f5bd  Compose after baring so a letter and its accent match across two passes
 a046b58  Don't strip any title that sits inside a short paragraph
 b9a95f4  Don't strip a number-only chapter title out of a body word
 18c8c0d  Let a word stand where its letter is the one before it
 b3c5de9  (start point)
 ```
 
-All three are checker corrections (test-side only); no app code changed. The
-model corrections for the six over-marking seeds are classified and located but
-not yet committed (not settled). The Rub app-fault test is pending a faithful
-repro. Author `Claude <noreply@anthropic.com>`.
+(The three newest are rebased on top of the other session's test commits.) All
+six are checker corrections (test-side only); no app code changed. One checker
+slip (the footnote marker, 702607 / 363152) is left not settled, and the model
+and player slips are the other session's now (see `part-2.md`). Author
+`Claude <noreply@anthropic.com>`.
