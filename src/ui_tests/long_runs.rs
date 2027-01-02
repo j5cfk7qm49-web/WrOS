@@ -125,3 +125,33 @@ fn a_replacement_is_undone_in_a_scene_made_today() {
         }
     }
 }
+
+/// A scene goes to the Trash, and then the part it was in. The chapter is
+/// brought back out of that part, and that is undone. Now the scene comes back
+/// to a chapter outside every part. Without the two steps in between its part
+/// is made for it again too.
+#[test]
+fn a_scene_comes_back_to_its_part_when_its_chapter_was_there_for_a_moment() {
+    let back = |undone: bool| {
+        let scenes = [("Lamp", "It burned."), ("Ferry", "It left.")];
+        let mut d = small("back-undone", &scenes);
+        for title in ["Ferry", "Part One"] {
+            pick(&mut d, title, 0);
+            d.keys(&[KeyCode::Char('d'), KeyCode::Char('y')]);
+            open_all(&mut d);
+        }
+        if undone {
+            pick(&mut d, "Rain", 0);
+            d.key(KeyCode::Char('u'));
+            d.ctrl('z');
+            open_all(&mut d);
+            assert!(outline(&d).is_empty(), "{:?}", outline(&d));
+        }
+        pick(&mut d, "Ferry", 0);
+        d.key(KeyCode::Char('u'));
+        open_all(&mut d);
+        outline(&d)
+    };
+    assert_eq!(back(false), ["Part One", "Rain", "Ferry"]);
+    assert_eq!(back(true), ["Part One", "Rain", "Ferry"]);
+}
