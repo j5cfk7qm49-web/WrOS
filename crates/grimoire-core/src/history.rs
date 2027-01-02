@@ -1475,6 +1475,93 @@ mod tests {
         assert_eq!(told(&d, &at("Bo.md")), ["Bo.md"]);
     }
 
+    /// The one that went took its number with it. What still has its own is
+    /// the other scene, where it always was.
+    #[test]
+    fn a_swap_whose_scene_goes_in_the_middle_leaves_the_other_its_history() {
+        let d = root("swap-gone-later");
+        let (a, b) = (d.join("manuscript/A.md"), d.join("manuscript/B.md"));
+        for (scene, text) in [(&a, "A's"), (&b, "B's")] {
+            fs::create_dir_all(scene.parent().unwrap()).unwrap();
+            fs::write(scene, text).unwrap();
+            snapshot(&d, scene, text, None).unwrap();
+        }
+        let renames = [(a.clone(), b.clone()), (b.clone(), a.clone())];
+        let done = while_moving(&renames, || -> Result<()> {
+            fs::remove_file(&a).unwrap();
+            anyhow::bail!("gone")
+        });
+        assert!(done.is_err());
+        assert_eq!(told(&d, &b), ["B's"]);
+        assert_eq!(told(&d, &a), ["A's"]);
+    }
+
+    /// An older Grimoire kept them under the name as it's spelled on the disk,
+    /// this one under the composed one.
+    #[test]
+    fn versions_under_both_spellings_follow_a_scene_and_a_folder() {
+        for folder in [false, true] {
+            let d = root(if folder { "both-dir" } else { "both" });
+            let name = "Cafe\u{301}";
+            let old = d.join("manuscript").join(name);
+            let (from, to) = if folder {
+                (old, d.join("manuscript/Harbour"))
+            } else {
+                (old.with_extension("md"), d.join("manuscript/Harbour.md"))
+            };
+            let inside = |at: &Path| {
+                if folder {
+                    at.join("One.md")
+                } else {
+                    at.to_path_buf()
+                }
+            };
+            let (scene, moved) = (inside(&from), inside(&to));
+            fs::create_dir_all(scene.parent().unwrap()).unwrap();
+            fs::write(&scene, "now").unwrap();
+            let spelled = d.join(".grimoire/history").join(raw_rel(&d, &scene));
+            fs::create_dir_all(&spelled).unwrap();
+            fs::write(spelled.join("2026-01-02-030405.md"), "before").unwrap();
+            snapshot(&d, &scene, "now", None).unwrap();
+            assert_eq!(told(&d, &scene), ["now", "before"]);
+            let renames = [(from.clone(), to.clone())];
+            while_moving(&renames, || Ok(fs::rename(&from, &to)?)).unwrap();
+            assert_eq!(told(&d, &moved), ["now", "before"], "folder: {folder}");
+        }
+    }
+
+    /// A folder's history waited, and a scene in it got a new version where
+    /// the folder is now.
+    #[test]
+    fn a_waiting_folder_joins_the_versions_made_since() {
+        let d = root("waiting-folder");
+        let (from, to) = (d.join("manuscript/Part"), d.join("manuscript/New/Part"));
+        for scene in ["Snow.md", "Deep/Ice.md"] {
+            let scene = from.join(scene);
+            fs::create_dir_all(scene.parent().unwrap()).unwrap();
+            fs::write(&scene, "old").unwrap();
+            snapshot(&d, &scene, "old", None).unwrap();
+        }
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        let block = d.join(".grimoire/history/manuscript/New");
+        fs::write(&block, "in the way").unwrap();
+        let renames = [(from.clone(), to.clone())];
+        while_moving(&renames, || Ok(fs::rename(&from, &to)?)).unwrap();
+        assert!(told(&d, &to.join("Snow.md")).is_empty());
+
+        fs::remove_file(&block).unwrap();
+        for scene in ["Snow.md", "Deep/Ice.md"] {
+            snapshot(&d, &to.join(scene), "new", None).unwrap();
+        }
+        finish_moves(&d);
+        for scene in ["Snow.md", "Deep/Ice.md"] {
+            let mut told = told(&d, &to.join(scene));
+            told.sort();
+            assert_eq!(told, ["new", "old"], "{scene}");
+        }
+        assert!(!d.join(".grimoire/history").join(MOVING).exists());
+    }
+
     /// A history still waits for room, its scene moves on, and the power goes
     /// right after that.
     #[test]

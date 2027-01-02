@@ -331,6 +331,16 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_number_is_read_to_its_last_digit() {
+        assert_eq!(
+            meta("target_words = 9007199254740993").target_words,
+            9_007_199_254_740_993
+        );
+        assert_eq!(meta("target_words = -5").target_words, 80_000);
+        assert_eq!(meta("target_words = 90000.0").target_words, 90_000);
+    }
+
+    #[test]
     fn one_value_of_the_wrong_kind_never_loses_the_others() {
         let m: ProjectMeta = toml::from_str(
             "title = 1984\ntarget_words = \"80,000\"\ndaily_target = [1]\nauthor = \"Ada\"\n\

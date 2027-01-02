@@ -1070,7 +1070,8 @@ mod tests {
             .map(|width| {
                 let folder = dir.path().join(format!("camera-{width}"));
                 fs::create_dir_all(&folder).unwrap();
-                let (at, bytes) = (folder.join("harbour.png"), samples::png(width, 1));
+                let name = ["harbour.png", "Harbour.png"][width as usize % 2];
+                let (at, bytes) = (folder.join(name), samples::png(width, 1));
                 fs::write(&at, &bytes).unwrap();
                 (at, bytes)
             })
@@ -1078,6 +1079,7 @@ mod tests {
         for round in 0..20 {
             let root = dir.path().join(format!("project-{round}"));
             fs::create_dir_all(root.join(FOLDER)).unwrap();
+            fs::create_dir(root.join(".grimoire")).unwrap();
             let ready = std::sync::Barrier::new(photos.len());
             let names: Vec<String> = std::thread::scope(|s| {
                 let put = |at: &Path| {
@@ -1095,6 +1097,10 @@ mod tests {
             }
             let there = fs::read_dir(root.join(FOLDER)).unwrap().count();
             assert_eq!(there, photos.len(), "nothing else is left behind");
+            // Some drives take two such names for one.
+            let apart: std::collections::HashSet<_> =
+                names.iter().map(|name| name.to_lowercase()).collect();
+            assert_eq!(apart.len(), photos.len(), "{names:?}");
         }
     }
 
