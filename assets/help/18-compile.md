@@ -88,7 +88,7 @@ such as `[@baron, p. 194]`.
 
 `↑` `↓` move, a click picks, and `Space` ticks. The box reads from top to bottom:
 
-- **What to make**: a Word document, a PDF, a paperback, an ebook (EPUB) or Markdown. Tick as many as you like. `←` `→` on the paperback's row choose its page size.
+- **What to make**: a Word document, a PDF, a paperback, an ebook (EPUB) or Markdown. Tick as many as you like. An MLA paper goes out as Word, PDF or Markdown, so leave the other two unticked for one. `←` `→` on the paperback's row choose its page size.
 - **What goes in**: each part can stay in or out. On **How much**, `←` `→` choose the whole project, the first chapters, chapters 1-3 or the first 10,000 words (the samples agents ask for). Type a number to change it. The first character you type takes the place of the suggested number. Press `Backspace` first to add to it instead. The title page still gives the whole project's word count.
 - **How it looks**: five boxes, and what you pick in them is kept with the project. *Manuscript look…* and *Author details…* are below, *Paperback look…* and *Ebook details…* are in *Paperback & EPUB*, and *Paper details…* is above.
 - `x` exports from any row. So does `Enter` on the **Export** button, which says what it's about to make.

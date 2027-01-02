@@ -124,7 +124,8 @@ as your files take here. The page says how much that is before you say yes.
   and every one it has copied before. It stops looking after 500 projects or 5,000 folders. If you
   keep a project deeper, somewhere else, inside another project or in a folder whose name starts
   with a dot, or have that many, open it once and it's copied from then on.
-- When you quit or shut down, WrOS tries for up to three minutes to send your last changes.
+- When you quit or shut down, WrOS tries for about three minutes to send your last changes.
+  If a copy is already under way, it has to stop first, and that can add a little.
   Anything left waits for the next run.
 - It waits while the battery is at 20% or less.
 - The first copy also waits if sync is running.

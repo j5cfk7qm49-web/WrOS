@@ -35,7 +35,7 @@ Type, then `Enter` to keep it or `Esc` to leave it as it was. Finish typing befo
 
 ## Adding, removing and moving cards
 
-- `n` adds a new card, which is a new scene, at the end of the chapter you're in. You name it first.
+- `n` adds a new card, which is a new scene, at the end of the chapter you're in. You name it first. If the part has no chapter yet, you name that one before it.
 - `c` adds a new chapter at the end of the part. You name it, then its first scene, and you're back on the board with the new card. A chapter with no scenes yet still shows its heading.
 - `r` renames the card's scene.
 - `d` sends the card's scene to the Trash. It asks first.

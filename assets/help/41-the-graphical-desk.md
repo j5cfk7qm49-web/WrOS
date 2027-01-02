@@ -97,7 +97,7 @@ With a second screen connected, **Super+Ctrl+Tab** (**Take this view to the next
 screen**, also under **View › Desks**) moves the view you're in to it. Press it
 again to bring the view back. A view you open lands on the screen with the
 keyboard, and Ctrl-Alt with an arrow goes from one screen to the other. A desk
-can cover both, with four views in all. Moving a tab to its own tile counts toward that limit. After a swap, the arrow shortcuts follow the new positions.
+can cover both, with four tiles in all. Moving a tab to its own tile counts toward that limit. After a swap, the arrow shortcuts follow the new positions.
 
 Unplug the screen and WrOS brings back the arrangement it had without it. A view
 that was only on the other screen is closed then, and nothing you wrote is lost:
