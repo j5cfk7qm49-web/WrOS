@@ -250,7 +250,8 @@ impl Play {
                 by_name(to);
             }
         }
-        w.folders.sort_by(|a, b| a.place.cmp(&b.place));
+        w.folders
+            .sort_by(|a, b| crate::working::in_order(&a.place, &b.place));
         Some(())
     }
 }

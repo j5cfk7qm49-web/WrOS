@@ -12,7 +12,7 @@
 
 use crate::fresh_id;
 use crate::ids::{Edit, edits, follow, spans};
-use crate::working::details;
+use crate::working::{details, in_order};
 use anyhow::{Context, Result, anyhow, bail};
 use grimoire_core::typst_text::turn;
 use loro::{
@@ -662,9 +662,10 @@ impl Book {
             });
             words = lines.collect::<Vec<_>>().join("\n");
         }
+        let file = |scene: &String| files[scene.as_str()].as_str();
         if !new
             .windows(2)
-            .all(|pair| files[pair[0].as_str()] < files[pair[1].as_str()])
+            .all(|pair| in_order(file(&pair[0]), file(&pair[1])).is_lt())
         {
             bail!("The scene order would change. Add or move the scenes in the outline first.");
         }

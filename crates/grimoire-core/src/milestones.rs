@@ -46,12 +46,8 @@ impl MilestoneStore {
     }
 
     pub fn load(book_root: &Path) -> Result<Store<Self>> {
-        Store::load_with_limit(
-            book_root,
-            Path::new(".grimoire/writingdeck/milestones.json"),
-            Self::default(),
-            MILESTONE_MAX_BYTES,
-        )
+        let empty = Self::default();
+        crate::story_state::load_with_limit(book_root, "milestones", empty, MILESTONE_MAX_BYTES)
     }
 
     pub fn create_milestone(
