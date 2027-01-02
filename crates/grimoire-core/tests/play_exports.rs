@@ -63,7 +63,12 @@ fn bare(words: &str) -> String {
             c => out.push(c),
         }
     }
-    out
+    // Compose again at the end so `bare` is idempotent: dropping a star between a
+    // letter and its accent (`o*̈`) leaves them side by side but still apart, and
+    // a second pass would join them. The EPUB and Markdown text is bared once
+    // here and once more inside `in_order`, so without this the two passes differ
+    // and a clean round reads as a lost word (seed 942653).
+    out.nfc().collect()
 }
 
 /// The same with the spaces between words, each as one. A dash goes out with
@@ -73,21 +78,41 @@ fn spaced(words: &str) -> String {
     let words: Vec<&str> = (words.iter().map(String::as_str))
         .filter(|word| !word.is_empty())
         .collect();
-    words.join(" ").replace(" -", "-").replace("- ", "-")
+    let joined = words.join(" ").replace(" -", "-").replace("- ", "-");
+    // Stripping the spaces around a spaced dash can leave two dashes (`- -` ->
+    // `--`) where the page and `bare` show one, so a clean round reads as words
+    // running together (seed 805482). Collapse a run of dashes to a single one.
+    let mut out = String::new();
+    for c in joined.chars() {
+        if c == '-' && out.ends_with('-') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// No two words of `want` became one, and none became one with what's before
 /// or behind it. The number of a note may stand right behind a word.
 fn apart(there: &str, want: &[String], at: &str) -> Result<(), Fault> {
     let there = spaced(there);
+    // Every start where `words` sits, overlapping ones included: a word equal to
+    // the end of the one before it (". . ." -> "solid d d o") puts an earlier,
+    // rejected match over the clean one, and non-overlapping scanning would miss
+    // that the phrase really is there whole.
     let alone = |words: &String| {
         let words = spaced(words);
-        there.match_indices(&words).any(|(k, _)| {
-            let (before, after) = (&there[..k], &there[k + words.len()..]);
-            let joins = |c: Option<char>| c.is_some_and(char::is_alphabetic);
-            (words.starts_with('-') || !joins(before.chars().next_back()))
-                && (words.ends_with('-') || !joins(after.chars().next()))
-        })
+        if words.is_empty() {
+            return true;
+        }
+        let joins = |c: Option<char>| c.is_some_and(char::is_alphabetic);
+        (0..=there.len() - words.len())
+            .filter(|&k| there.is_char_boundary(k) && there[k..].starts_with(&words))
+            .any(|k| {
+                let (before, after) = (&there[..k], &there[k + words.len()..]);
+                (words.starts_with('-') || !joins(before.chars().next_back()))
+                    && (words.ends_with('-') || !joins(after.chars().next()))
+            })
     };
     match want.iter().find(|words| !alone(words)) {
         Some(words) => fault(
@@ -152,14 +177,26 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
     // What's left of `gap` without the titles, and without the words just before
     // `i` that are too short to look for.
     let stray = |gap: &str, i: usize| {
-        let mut gap = gap.to_string();
-        for title in titles {
-            gap = gap.replace(title.as_str(), " ");
-        }
         let first = want[..i]
             .iter()
             .rposition(|w| !short(w))
             .map_or(0, |k| k + 1);
+        let shorts = &want[first..i];
+        let mut gap = gap.to_string();
+        for title in titles {
+            // Don't strike out a title that sits inside the short paragraphs we
+            // expect here: a chapter titled after its number ("3" inside "w3"),
+            // a one-letter title ("é" inside "éà"), or a title that falls over
+            // the end of two that stand one behind the other ("24." across "w2"
+            // and "4.", seed 411116). Baring drops the spaces, so those short
+            // paragraphs run together in the export; compare against them joined.
+            // Taking the title out would break a word and leave its rest looking
+            // like a word from nowhere. There it is part of the word, not a stray.
+            if !title.is_empty() && shorts.concat().contains(title.as_str()) {
+                continue;
+            }
+            gap = gap.replace(title.as_str(), " ");
+        }
         let mut rest = gap.as_str();
         for words in &want[first..i] {
             if let Some((before, after)) = rest.split_once(words.as_str()) {

@@ -307,13 +307,20 @@ fn places(p: &writer::model::Para, word: &str) -> Vec<(usize, usize)> {
     let part = |l: &writer::model::Letter| {
         !l.kind.whole() && (l.c.is_alphanumeric() || "’'\u{301}\u{308}".contains(l.c))
     };
+    // With a letter on both sides `_` is one of the word, as in `one_two`.
+    let joins = |i: usize| {
+        p.letters[i].c == '_'
+            && i > 0
+            && part(&p.letters[i - 1])
+            && p.letters.get(i + 1).is_some_and(part)
+    };
     let mut out = Vec::new();
     let mut a = 0;
     while a < p.letters.len() {
         // A comment has its signs around it, though the page hides them.
         let kind = p.letters[a].kind;
-        let same = |l: &&writer::model::Letter| part(l) && l.kind == kind;
-        let end = p.letters[a..].iter().take_while(same).count() + a;
+        let same = |i: &usize| (part(&p.letters[*i]) || joins(*i)) && p.letters[*i].kind == kind;
+        let end = (a..p.letters.len()).take_while(same).count() + a;
         let there: String = p.letters[a..end].iter().map(|l| l.c).collect();
         if there == word {
             out.push((a, end));
@@ -1656,13 +1663,14 @@ impl Player<'_> {
         {
             return Ok(());
         }
-        // Of "n’w6" the app takes "w6" for a word, as "homme" in "l’homme".
+        // Of "n’w6" the app takes "w6" for a word, as "homme" in "l’homme", and
+        // of "w6’t2" too, as "Don" in "Don’s".
         let mut pages = self.book.leaves.values().flat_map(|leaf| &leaf.scene.now);
         if pages.any(|p| {
             let words = p.words();
-            ['\'', '’']
-                .iter()
-                .any(|a| words.contains(&format!("{a}{old}")))
+            ['\'', '’'].iter().any(|a| {
+                words.contains(&format!("{a}{old}")) || words.contains(&format!("{old}{a}"))
+            })
         }) {
             return Ok(());
         }

@@ -405,3 +405,52 @@ fn a_cut_that_empties_an_item_from_above_shows_no_backslash() {
         assert_eq!(shown(&e)[0].1, "", "{sign}");
     }
 }
+
+/// A paragraph in bold or in italics has a private note in it, and two lines
+/// are pasted into the note. Each line should have its stars, as when Enter
+/// parts it there. The first is left with one end of them and the second with
+/// the other: the stars show, and neither is in bold any more.
+#[test]
+fn lines_pasted_into_a_note_in_bold_stay_bold() {
+    for (sign, which) in [("**", 1), ("*", 0)] {
+        let text = format!("{sign}Ada left. %%ask Bo%% It rained.{sign}");
+        let parted = |how: fn(&mut Editor)| {
+            let mut e = page(&text);
+            go(&mut e, 0, "Ada left. ask".len());
+            how(&mut e);
+            e
+        };
+        let e = parted(Editor::newline);
+        assert_eq!(shown(&e)[0].1, "Ada left. ask");
+        assert!(in_look(&e, 1, which).ends_with("It rained."));
+
+        let e = parted(|e| e.replace_selection_with(" Nell\nor Cy"));
+        let lines: Vec<_> = shown(&e).into_iter().map(|line| line.1).collect();
+        assert_eq!(lines, ["Ada left. ask Nell", "or Cy Bo It rained."]);
+        assert!(in_look(&e, 0, which).starts_with("Ada left."));
+        assert!(in_look(&e, 1, which).ends_with("It rained."));
+    }
+}
+
+/// A paragraph is in bold and begins with a dot that is a word of it, `• oil`,
+/// as in a file from another program. Backspace joins the next one, in bold
+/// too. That makes an item of a list of it. The same with italics, and with
+/// Delete at the end of the first.
+#[test]
+fn a_bold_line_that_begins_with_a_dot_is_no_item_when_joined() {
+    for sign in ["**", "*"] {
+        for back in [true, false] {
+            let mut e = page(&format!("{sign}• oil{sign}\n {sign}and wick{sign}"));
+            assert_eq!(shown(&e)[0], (Block::Text, "• oil".to_string()));
+            if back {
+                go(&mut e, 1, 0);
+                e.backspace();
+            } else {
+                go(&mut e, 0, "• oil".chars().count());
+                e.delete();
+            }
+            let want = [(Block::Text, "• oil and wick".to_string())];
+            assert_eq!(shown(&e), want, "{:?}", e.lines);
+        }
+    }
+}

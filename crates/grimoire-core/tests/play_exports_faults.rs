@@ -116,3 +116,79 @@ fn a_line_in_the_middle_comes_back_without_signs() {
     assert!(bodies.iter().any(|b| b.contains("The end")));
     assert!(!bodies.iter().any(|b| b.contains("div")), "{bodies:#?}");
 }
+
+/// "F*ck this sh*t," someone says, and the stars are words on the page. With a
+/// footnote somewhere in the scene, Word and the EPUB leave both out and set
+/// what's between them in italics, over the end of a paragraph too. If the next
+/// one stands in the middle or on the right, its sign is printed as words.
+#[test]
+fn stars_that_are_words_stay_words_beside_a_footnote() {
+    for (scene, want) in [
+        (
+            "“F*ck this sh*t,” he said.",
+            vec!["“F*ck this sh*t,” he said."],
+        ),
+        (
+            "It was 3*4 feet.\nHers was 5*6.",
+            vec!["It was 3*4 feet.", "Hers was 5*6."],
+        ),
+        (
+            "It was 3*4 feet.\n{.right} 5*6.",
+            vec!["It was 3*4 feet.", "5*6."],
+        ),
+        (
+            "He typed ` once.\nThen ` again.",
+            vec!["He typed ` once.", "Then ` again."],
+        ),
+    ] {
+        let mut page = Editor::from_scene(scene);
+        page.clean = true;
+        for (y, words) in want.iter().enumerate() {
+            let there: String = page.face(y).letters().into_iter().collect();
+            assert_eq!(there, *words, "on the page");
+        }
+        for note in ["", "\n\nIt rained.[^fn-1]\n\n[^fn-1]: In May."] {
+            let home = tempfile::tempdir().unwrap();
+            let there = paragraphs(&exported(home.path(), &format!("{scene}{note}"), "docx"));
+            for words in &want {
+                assert!(
+                    there.iter().any(|p| p == words),
+                    "{words:?} isn't in {there:#?}"
+                );
+            }
+        }
+    }
+}
+
+/// A heading ends in a number sign, `Apartment #`. The page shows it, and in
+/// Word, the EPUB and Markdown it's gone.
+#[test]
+fn a_heading_keeps_its_last_number_sign() {
+    let mut e = Editor::from_scene("## ");
+    e.clean = true;
+    e.place(0, 3);
+    write(&mut e, "Apartment #");
+    let there: String = e.face(0).letters().into_iter().collect();
+    assert_eq!(there, "Apartment #");
+    let home = tempfile::tempdir().unwrap();
+    let words = paragraphs(&exported(home.path(), &e.text(), "docx"));
+    assert!(words.iter().any(|w| w == "Apartment #"), "{words:#?}");
+}
+
+/// A heading of two lines, with `Shift-Enter` between them. In Markdown a
+/// heading ends with its line, so there it reads `Tide\`, and the second line
+/// is a paragraph below it. It comes back in that way too.
+#[test]
+fn a_heading_of_two_lines_has_no_backslash_in_markdown() {
+    let mut e = Editor::from_scene("## Tide");
+    e.clean = true;
+    e.place(0, 7);
+    e.line_break();
+    write(&mut e, "and wind");
+    let home = tempfile::tempdir().unwrap();
+    let file = exported(home.path(), &e.text(), "md");
+    let words = std::fs::read_to_string(&file).unwrap();
+    assert!(!words.contains('\\'), "{words}");
+    let heading = words.lines().find(|l| l.contains("Tide")).unwrap();
+    assert!(heading.contains("and wind"), "{words}");
+}
