@@ -81,3 +81,37 @@ fn a_project_from_rc36_keeps_its_title_when_it_moves() {
     moved(&mut d);
     assert_eq!(d.app.project.meta.title, "The Lamp");
 }
+
+/// Scenes without a number in front are in the order a person puts them in, as
+/// in RC36. The plain copy of their chapter has that order too.
+#[test]
+fn the_plain_copy_of_a_chapter_has_the_order_of_the_outline() {
+    if !shelf_home("from_rc36::the_plain_copy_of_a_chapter_has_the_order_of_the_outline") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("The Lamp");
+    let chapter = root.join("manuscript/01-Harbour");
+    fs::create_dir_all(&chapter).unwrap();
+    for (name, words) in [
+        ("1", "Wren came."),
+        ("2", "Wren sat."),
+        ("10", "Wren left."),
+    ] {
+        fs::write(chapter.join(format!("Scene {name}.md")), words).unwrap();
+    }
+    let mut d = Desk::open(root, 120, 40);
+    moved(&mut d);
+    let inside = |all: &str| -> Vec<usize> {
+        let words = ["Wren came.", "Wren sat.", "Wren left."];
+        words.map(|w| all.find(w).unwrap()).to_vec()
+    };
+    let nodes = d.app.project.nodes.iter().filter(|n| n.path.is_file());
+    let outline: String = nodes
+        .map(|n| fs::read_to_string(&n.path).unwrap())
+        .collect();
+    assert!(inside(&outline).is_sorted(), "{outline}");
+    let copy = d.app.project.root.join("typst/manuscript/01-Harbour.typ");
+    let copy = fs::read_to_string(copy).unwrap();
+    assert!(inside(&copy).is_sorted(), "{copy}");
+}
