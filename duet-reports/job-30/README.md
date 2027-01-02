@@ -2,7 +2,30 @@
 
 Start point: `claude/rc37-draft` at `b3c5de9b`.
 Failing-tests / model-correction branch: `duet/long-runs-2`.
-This report: `duet/report-30`.
+This report: `duet/report-30`. My half is `play_exports` and `play_writer`
+2,400,000–4,000,000; the other session's half is in `part-2.md`.
+
+## My half: 1 real app fault (its test still pending)
+
+| # | Test | What the writer sees | RC36 |
+|---|---|---|---|
+| 1 | *(pending — see "The Rub family")* | After rubbing/undoing back over a bullet, the `•` shows as a literal mark instead of the line becoming a bullet again, and a bold span ends in the wrong place. Seeds 2602199, 3903375. | to check |
+
+Everything else found in my ranges is **not** a real app fault:
+
+- `play_exports`, three rounds: all the export **check** being too strict, not
+  the app. Two fixed and pushed earlier, one more (`280437`) fixed now —
+  commits below. The book is correct in every case; no words lost.
+- `play_writer`, six rounds (families Over/Paste/Outside): the **model**
+  over-marks — it keeps a literal `*`/`•`/`#` or an extra bold/italic where the
+  app's page is clean. Classified with a per-letter proof (in the working
+  notes); the model fix is located but not yet safely implementable (see
+  below). Not app faults.
+
+On the "recurrence" point: `play_writer_faults.rs` is green (59/59) on
+`b3c5de9b`, so the bold/italic tests distilled from reports 20 and 25 **pass**
+there, while the new keys above still fail the property run — so these are new
+variants, not the old tests resurfacing.
 
 ## What this job is
 
@@ -24,11 +47,15 @@ and that no two words ran into each other.
 
 ### Coverage this session
 
-Swept rounds **180,000 – 220,000** (40,000 rounds), 8 threads, `WROS_PLAY_ALL=1`
-(every fault kind counted, the run does not stop at the first).
+Swept rounds **180,000 – 340,000** (160,000 rounds), 8 threads, `WROS_PLAY_ALL=1`
+(every fault kind counted, the run does not stop at the first). **340,000 –
+1,000,000 is still to run** (about 3.3 hours at this machine's rate).
 
-- Before any change: 3 faulty rounds in 180,000–200,000, of two kinds.
-- After the two checker corrections below: **0 faulty rounds in 180,000–220,000.**
+- Three faulty rounds in all, at seeds 185458 & 186481 (in 180,000–200,000),
+  280437 (in 280,000–340,000), plus 183980 (the `apart` case). All are the
+  **check** being too strict; none is an app fault; no words lost.
+- After the three checker corrections below, 180,000–200,000 and 280,000–340,000
+  both re-swept **clean (0 faulty rounds)**.
 
 ### The faults found, and how each was classified
 
@@ -82,17 +109,20 @@ change, re-sweep the whole slice, not just the known seeds.
 The checker's own unit tests `r13_short_paragraphs_count_once` and
 `two_words_that_became_one_are_a_fault` both still pass after both corrections.
 
-### A third variant of the same checker slip, not yet fixed
+### A third variant, found and fixed
 
 Sweeping on (280,000–340,000) turned up one more round of the same kind, seed
-`280437`. The two corrections above don't cover it: here the leftover is the
-letter `à`, from the short paragraph `éà`, with a list number `1.` and the title
-`Scene Two` in the same stretch, which together confuse the short-paragraph and
-title stripping. The re-imported book has every word and the private note is
-correctly left out, so again **no writing is lost** — it is a third false alarm
-of the checker. A fix wants the same care as the second one (the first attempt
-there regressed nine rounds), so it is left for a focused follow-up rather than
-rushed.
+`280437`. The two corrections above didn't cover it: here a chapter is titled
+with a single letter `é`, and `é` is a substring of the short paragraph `éà`, so
+striking the title out turned `éà` into ` à` and the leftover `à` was reported
+as a word from nowhere. The re-imported book has every word and the private note
+is correctly left out — a third false alarm, no writing lost.
+→ checker correction `a046b58`: skip stripping any title that sits inside one of
+the short paragraphs expected in that stretch (there the title is part of the
+word, not a stray). This generalises `b9a95f4` (the number-only case) and covers
+`é` in `éà` too. Verified: 185458, 186481, 280437, 183980 all clean; the nine
+rounds the earlier (discarded) rewrite regressed all pass; 180,000–200,000 and
+280,000–340,000 re-swept clean; the checker's unit tests still pass.
 
 ## The second test: `play_writer`
 
@@ -111,41 +141,55 @@ These are recurrences of the bold/italic page families in reports 20 and 25.
 Report 25's paste fix (`68db620a`) is still in the draft's model, so they are
 variants its `unclear()` doesn't cover.
 
-**Classification (keys, the scene file's Markdown, and the page for each are in
-the working notes).** Judged by whether a writer would be surprised:
+**Classification.** Each was checked by dumping the model's `want` and the
+app's `page` letter by letter (keys, scene-file Markdown and page are in the
+working notes). Both sides are `read_afresh()` of their own raw, so a
+difference means the two produced different raw; `read_afresh` itself is shared
+and correct. Verdict per seed:
 
-- `2442890` and `2634554`: the app's page is clean — `2.` stays plain (it was
-  typed plain), `w2` stays plain (it was never bold) — and the model is the one
-  carrying a marker it shouldn't. So these read as the **model over-marking**,
-  not app faults. The correct fix is where the model carries a style across a
-  paste/split boundary (its paste/replace code, not `newline()`); it is located
-  and written up but **not yet implemented** — it edits the shared
-  `model.rs`/`page.rs`, so it wants to be right, not rushed.
-- `2602199` (Rub): checked for a lost sign first — the `.` is present in both
-  the app and the model, so **no writing is lost**. It is the same family as
-  report 25's fault 5, which was an app fault; left for the focused follow-up
-  with a faithful minimal repro.
-- The remaining Paste/Outside/Over seeds are the same families as the above.
+- **Model over-marks (app is right) — 2442890, 2634554, 3294330, 3040050,
+  3434099, 3539467.** In each the app's page is clean and matches what the
+  writer had (`2.` plain, `w2` never bold, `11` plain, a proper heading/bullet),
+  while the model carries a literal `*`/`•`/`#` or an extra bold/italic the raw
+  doesn't justify — i.e. the model expects stars/marks on the page the app
+  correctly avoids. These are model faults, not app faults. The fix is where the
+  model builds its raw for a split/paste boundary (it orphans a marker, which
+  then reads back as a literal star); that serialisation underpins the 59
+  star-related `play_writer_faults` tests, so a wrong edit risks that suite. I
+  could not find a safe, targeted fix this turn, so per the "take it back and
+  list it as not settled" instruction these are **not settled**, with the
+  per-letter proof and keys kept in the working notes. I own `model.rs`/`page.rs`
+  and will carry the fix there.
+- **App fault — 2602199, 3903375 (Rub).** Here it is the other way round: after
+  rubbing/undoing back over a bullet the app shows the `•` as a literal mark
+  (`[•]` in the dump) instead of the line becoming a bullet again, and a bold
+  span ends in the wrong place; the model has the clean bullet. This is report
+  25's fault-5 family, which was an app fault. No words are lost (for 2602199
+  the `.` is present in both). A small failing test and the RC36 check are
+  **pending a faithful minimal repro** — the shortest property sequence is ~18
+  keys with undo/paste/cut, and a careless translation isn't faithful (an
+  earlier hand-repro of 2602199 diverged), so it is not yet distilled.
 
 ## Where the runs stopped (my share of the split)
 
-- `play_writer` 2,400,000 – 4,000,000: **done** (families above; no lost
-  writing).
-- `play_exports` 180,000 – 340,000: done; clean but for the three checker false
-  alarms (two fixed, one — `280437` — left for follow-up). **340,000 –
-  1,000,000 not reached** (about 3.3 hours at this machine's rate, not
-  reachable in one turn).
+- `play_writer` 2,400,000 – 4,000,000: **done**. Nine faulty rounds, verdicts
+  above; no lost writing.
+- `play_exports` 180,000 – 340,000: **done**; three checker false alarms, all
+  three fixed and pushed; both affected slices re-swept clean. **340,000 –
+  1,000,000 still to run.**
 - The app player, `play_writer` page 150,000–400,000, and all of `stop.py` are
-  the other session's half (its write-up is `part-2.md`).
+  the other session's half (`part-2.md`).
 
 ## Commits on `duet/long-runs-2`
 
 ```
+a046b58  Don't strip any title that sits inside a short paragraph
 b9a95f4  Don't strip a number-only chapter title out of a body word
 18c8c0d  Let a word stand where its letter is the one before it
 b3c5de9  (start point)
 ```
 
-Both are checker corrections (test-side only); no app code changed. The model
-corrections for `2442890`/`2634554` are classified and located but not yet
-committed. Author `Claude <noreply@anthropic.com>`.
+All three are checker corrections (test-side only); no app code changed. The
+model corrections for the six over-marking seeds are classified and located but
+not yet committed (not settled). The Rub app-fault test is pending a faithful
+repro. Author `Claude <noreply@anthropic.com>`.
