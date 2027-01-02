@@ -1854,7 +1854,11 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
         let mut out = String::new();
         for (i, line) in lines.iter().enumerate() {
             out.push_str(if line.is_empty() { ">" } else { "> " });
-            out.push_str(&md_literal_starts(line));
+            out.push_str(&match alone(line) {
+                // The Markdown file is in a folder of its own.
+                Some(found) => crate::pictures::line(found.words, &format!("../{}", found.file)),
+                None => md_literal_starts(line),
+            });
             out.push_str(match lines.get(i + 1) {
                 None => "",
                 Some(next) if line.is_empty() || next.is_empty() => "\n",
@@ -1989,11 +1993,8 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
         paragraphs.extend(written(&s[end..block.start], &mut scan));
         if !block.is_empty() {
             let _ = blocks_in(&s[block.clone()], &mut scan);
-            paragraphs.push(
-                s[block.start..block.end]
-                    .trim_end_matches(['\r', '\n'])
-                    .to_string(),
-            );
+            let typed = s[block.start..block.end].trim_end_matches(['\r', '\n']);
+            paragraphs.push(footnote_source::markdown_beside_pictures(typed));
         }
         end = block.end;
     }

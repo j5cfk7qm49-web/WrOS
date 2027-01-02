@@ -361,9 +361,14 @@ pub fn merge_into(
             };
             let mut already_here = None;
             for path in by_stem.get(stem).into_iter().flatten() {
-                if fingerprint(path, cancel)? == incoming {
-                    already_here = Some(path.clone());
-                    break;
+                match fingerprint(path, cancel) {
+                    Ok(found) if found == incoming => {
+                        already_here = Some(path.clone());
+                        break;
+                    }
+                    Ok(_) => {}
+                    // Nobody can tell what's in it, so it isn't counted on.
+                    Err(_) => check_cancel(cancel, path)?,
                 }
             }
             if let Some(copy) = already_here {

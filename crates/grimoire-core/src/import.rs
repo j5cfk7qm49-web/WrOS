@@ -585,7 +585,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             && note.is_none()
         {
             if std::mem::take(&mut under_a_heading) {
-                name_the_heading(&mut out, &mut para);
+                name_the_heading(&mut out, &mut para, &notes);
             }
             flush(&mut para, &mut out);
             (headed, alone) = (None, None);
@@ -597,7 +597,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         let (heading, only) = (headed.take(), alone.take());
         if let Some(range) = code.next_if(|range| range.start <= offset + line.len()) {
             if std::mem::take(&mut under_a_heading) {
-                name_the_heading(&mut out, &mut para);
+                name_the_heading(&mut out, &mut para, &notes);
             }
             flush(&mut para, &mut out);
             let mut end = offset + line.len();
@@ -609,7 +609,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         }
         if let Some(&aligned) = alignment.get(&offset) {
             if std::mem::take(&mut under_a_heading) {
-                name_the_heading(&mut out, &mut para);
+                name_the_heading(&mut out, &mut para, &notes);
             }
             flush(&mut para, &mut out);
             side = aligned;
@@ -620,7 +620,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         let t = line.trim();
         if t.is_empty() {
             if std::mem::take(&mut under_a_heading) {
-                name_the_heading(&mut out, &mut para);
+                name_the_heading(&mut out, &mut para, &notes);
             }
             flush(&mut para, &mut out);
             continue;
@@ -654,7 +654,8 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         // starts with "Chapter Nine" is only the next piece of it.
         if !noted
             && (!wrapped || para.is_empty())
-            && one_line(t).is_some_and(|t| is_heading_line(&t))
+            && one_line(&footnotes::off_the_heading(t, &notes).0)
+                .is_some_and(|t| is_heading_line(&t))
         {
             flush(&mut para, &mut out);
             let text = typed(t, hard == Some(true));
@@ -692,7 +693,7 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         para.push(words);
     }
     if under_a_heading {
-        name_the_heading(&mut out, &mut para);
+        name_the_heading(&mut out, &mut para, &notes);
     }
     flush(&mut para, &mut out);
     if let Some((_, from)) = note {
@@ -1069,9 +1070,10 @@ fn named(number: &str, name: &str) -> Option<String> {
 }
 
 /// A line alone right under a heading goes with it when it can be its name.
-fn name_the_heading(out: &mut [Block], line: &mut Vec<String>) {
+fn name_the_heading(out: &mut [Block], line: &mut Vec<String>, notes: &HashSet<String>) {
     if let ([name], Some(Block::Para(heading))) = (line.as_slice(), out.last_mut())
-        && heading_text(&format!("{heading}\n{name}")).is_some()
+        && let (whole, _) = footnotes::off_the_heading(&format!("{heading}\n{name}"), notes)
+        && heading_text(&whole).is_some()
     {
         heading.push('\n');
         heading.push_str(name.trim_end());
@@ -1153,16 +1155,16 @@ fn lone_number(line: &str) -> Option<usize> {
 
 /// The chapters of a draft that only counts them: 1, 2, 3, each on a line of
 /// its own. A lone number somewhere in a story is the story's.
-fn counted(blocks: &[Block]) -> Vec<(usize, String)> {
+fn counted(blocks: &[Block], labels: &HashSet<String>) -> Vec<(usize, String)> {
     let mut found: Vec<(usize, String)> = Vec::new();
     // The last number, and the words since then.
     let (mut last, mut words) = (0, 0);
     for (i, b) in blocks.iter().enumerate() {
-        if let Block::Noted(t, _) = b {
-            words += count_words(t);
-        }
-        let Block::Para(t) = b else { continue };
-        let said = one_line(t).unwrap_or_default();
+        let (Block::Para(t) | Block::Noted(t, _)) = b else {
+            continue;
+        };
+        let said = without_marks(b, labels).and_then(|(t, _)| one_line(&t));
+        let said = said.unwrap_or_default();
         if is_typed_part(&said) {
             last = 0;
         } else if lone_number(&said) == Some(last + 1) && (found.is_empty() || words > 0) {
@@ -1181,10 +1183,23 @@ fn counted(blocks: &[Block]) -> Vec<(usize, String)> {
     found
 }
 
+/// A paragraph's words without the marks of its notes, and those marks.
+/// `labels` are the notes of a Markdown draft. In Word it has its own.
+fn without_marks(b: &Block, labels: &HashSet<String>) -> Option<(String, Option<Block>)> {
+    match b {
+        Block::Para(t) => Some(footnotes::off_the_heading(t, labels)),
+        Block::Noted(t, own) => {
+            let own = own.iter().map(|l| crate::footnotes::normalize(l)).collect();
+            Some(footnotes::off_the_heading(t, &own))
+        }
+        _ => None,
+    }
+}
+
 /// Word has a style for the book's name, and some writers give it to every
 /// chapter. With no real headings, those are the chapters: from the first one
 /// that reads as a chapter, or that has more under it than a title page has.
-fn titles_as_chapters(blocks: &mut [Block]) {
+fn titles_as_chapters(blocks: &mut [Block], labels: &HashSet<String>) {
     const TITLE_PAGE: usize = 60;
     let reads = |t: &str| is_part(t) || is_plain_chapter(t);
     // Each title, and the words under it.
@@ -1194,7 +1209,12 @@ fn titles_as_chapters(blocks: &mut [Block]) {
             Block::Heading(..) => return,
             Block::Title(_) => titles.push((i, 0)),
             Block::Break | Block::HeadingNote(..) => {}
-            Block::Para(t) if heading_text(t).is_some_and(|t| is_typed_chapter(&t)) => return,
+            _ if without_marks(b, labels)
+                .and_then(|(t, _)| heading_text(&t))
+                .is_some_and(|t| is_typed_chapter(&t)) =>
+            {
+                return;
+            }
             Block::Para(t) | Block::Code(t) | Block::Noted(t, _) => {
                 if let Some(last) = titles.last_mut() {
                     last.1 += count_words(t);
@@ -1292,7 +1312,15 @@ fn build(
             *b = Block::Break;
         }
     }
-    titles_as_chapters(&mut blocks);
+    // What the notes of a Markdown draft are called.
+    let labels: HashSet<String> = (blocks.iter())
+        .filter_map(|b| match b {
+            Block::Code(t) => Some(t.strip_prefix("[^")?.split_once("]:")?.0),
+            _ => None,
+        })
+        .map(crate::footnotes::normalize)
+        .collect();
+    titles_as_chapters(&mut blocks, &labels);
     // With no headings marked, lines that read as headings count as them. So
     // do the sure ones ("Chapter Two") where only the book's name is marked,
     // or a few other lines, and no chapter is.
@@ -1303,10 +1331,7 @@ fn build(
             _ => None,
         })
         .collect();
-    let said = |b: &Block| match b {
-        Block::Para(t) => heading_text(t),
-        _ => None,
-    };
+    let said = |b: &Block| heading_text(&without_marks(b, &labels)?.0);
     let typed = (blocks.iter().filter_map(said))
         .filter(|t| is_heading_line(t))
         .count();
@@ -1316,13 +1341,19 @@ fn build(
         let numbers = if only_sure || blocks.iter().filter_map(said).any(|t| is_typed_chapter(&t)) {
             Vec::new()
         } else {
-            counted(&blocks)
+            counted(&blocks, &labels)
         };
-        for b in &mut blocks {
+        // The marks of a heading's notes stand under it.
+        let mut marks: HashMap<usize, Block> = HashMap::new();
+        let mut take_marks = |i: usize, b: &Block| {
+            marks.extend(without_marks(b, &labels).and_then(|(_, marks)| Some((i, marks?))));
+        };
+        for (i, b) in blocks.iter_mut().enumerate() {
             if let Some(t) = said(b)
                 && (is_typed_chapter(&t) || is_typed_part(&t))
                 && (!only_sure || is_heading_line(&t))
             {
+                take_marks(i, b);
                 *b = Block::Heading(
                     if is_part(&t) {
                         top
@@ -1334,7 +1365,14 @@ fn build(
             }
         }
         for (i, title) in numbers {
+            take_marks(i, &blocks[i]);
             blocks[i] = Block::Heading(top.saturating_add(1), title);
+        }
+        if !marks.is_empty() {
+            let with_marks = blocks.into_iter().enumerate();
+            blocks = with_marks
+                .flat_map(|(i, b)| std::iter::once(b).chain(marks.remove(&i)))
+                .collect();
         }
     }
     contents_as_words(&mut blocks);

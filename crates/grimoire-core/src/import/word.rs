@@ -383,6 +383,7 @@ struct Style {
     based_on: Option<String>,
     outline: Option<u8>,
     look: [Option<bool>; 2],
+    underlined: Option<bool>,
     list: ListRef,
 }
 
@@ -434,6 +435,11 @@ impl Styles {
                     switch(props, "i").or(named("emphasis")),
                     switch(props, "b").or(named("strong")),
                 ],
+                // That line says where a link is, and nothing about its words.
+                underlined: match name.as_str() {
+                    "hyperlink" | "followedhyperlink" => Some(false),
+                    _ => switch(props, "u"),
+                },
                 list: ListRef::read(para),
                 name,
             };
@@ -515,6 +521,11 @@ impl Styles {
                 .find_map(|(_, s)| s.look[kind])
                 .unwrap_or(false)
         })
+    }
+
+    fn underlined(&self, id: Option<&str>) -> bool {
+        let mut chain = self.chain(id.unwrap_or_default());
+        chain.find_map(|(_, s)| s.underlined).unwrap_or(false)
     }
 
     fn list(&self, id: Option<&str>) -> ListRef {
@@ -1089,7 +1100,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         // A name with a footnote stays a line of its own, or the note would be
         // in the name.
         if self.out.len() == before + 1 && !noted {
-            name_the_heading(&mut self.out, &mut para);
+            name_the_heading(&mut self.out, &mut para, &HashSet::new());
         }
         self.push(&mut para, &mut references);
     }
@@ -1237,13 +1248,15 @@ impl<'a, 'i> Reader<'a, 'i> {
 
     fn look_of(&self, run: Xml, place: Place) -> Look {
         let props = child(run, "rPr");
-        let style = self.styles.look(props.and_then(|p| val(p, "rStyle")));
+        let id = props.and_then(|p| val(p, "rStyle"));
+        let style = self.styles.look(id);
         // Italics in a letter that is all in italics stand upright.
         let look = |kind: usize, name: &str| {
             switch(props, name).unwrap_or(place.paragraph[kind] != style[kind])
         };
         // A typescript has a line under the words that a book has in italics.
-        let underlined = !place.in_a_link && switch(props, "u").unwrap_or(false);
+        let underlined =
+            !place.in_a_link && switch(props, "u").unwrap_or_else(|| self.styles.underlined(id));
         [look(0, "i") || underlined, look(1, "b")]
     }
 

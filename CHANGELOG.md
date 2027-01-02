@@ -156,6 +156,7 @@
   - Word endnotes come in as footnotes, and comments as notes to yourself. Text boxes and moved text
     come in once. A missing footnote no longer refuses the whole draft.
   - A Word title styled as Heading 9 no longer hides chapters named in plain text.
+  - A footnote on a typed chapter heading stands under it, and not in the chapter's name.
   - A draft that stops halfway leaves nothing that looks like a finished project.
 
   Smaller things:

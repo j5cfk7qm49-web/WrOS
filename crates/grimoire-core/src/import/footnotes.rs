@@ -256,7 +256,11 @@ pub(super) fn go_with_their_scenes(draft: &mut Draft) -> Result<()> {
             break;
         }
     }
-    for ((text, page), coming) in texts.iter_mut().zip(&pages).zip(coming) {
+    // The scenes that had nothing but the notes of others.
+    let mut emptied = vec![false; texts.len()];
+    for (((text, page), coming), emptied) in
+        (texts.iter_mut().zip(&pages).zip(coming)).zip(&mut emptied)
+    {
         let gone = |n: &&Note| n.used_elsewhere && !n.used_here;
         if coming.is_empty() && !page.notes.iter().any(|n| gone(&n)) {
             continue;
@@ -272,15 +276,24 @@ pub(super) fn go_with_their_scenes(draft: &mut Draft) -> Result<()> {
         left.extend(coming.iter().map(String::as_str));
         left.retain(|t| !t.trim().is_empty());
         **text = left.join("\n\n");
+        *emptied = text.is_empty();
     }
-    // A scene that had nothing but the notes of the others.
+    // Without a name of its own such a scene goes, and those below it count on from the one above.
+    let mut emptied = emptied.into_iter().skip(1);
     for chapter in draft.shape.parts.iter_mut().flat_map(|p| &mut p.chapters) {
-        let n = chapter.scenes.len();
-        if chapter.scenes.last().is_some_and(|s| {
-            s.body.is_empty() && s.title == crate::manuscript::numbered("Scene", n)
-        }) {
-            chapter.scenes.pop();
-        }
+        let (mut was, mut is) = (0, 0);
+        chapter.scenes.retain_mut(|scene| {
+            was += 1;
+            let counted = scene.title == crate::manuscript::numbered("Scene", was);
+            if emptied.next() == Some(true) && counted {
+                return false;
+            }
+            is += 1;
+            if counted && is < was {
+                scene.title = crate::manuscript::numbered("Scene", is);
+            }
+            true
+        });
     }
     Ok(())
 }
@@ -289,7 +302,7 @@ pub(super) fn go_with_their_scenes(draft: &mut Draft) -> Result<()> {
 /// so they stand under it, as they do for a Word file.
 pub(super) fn off_the_heading(text: &str, notes: &HashSet<String>) -> (String, Option<Block>) {
     let (mut name, mut labels, mut from) = (String::new(), Vec::new(), 0);
-    if !notes.is_empty() {
+    if !notes.is_empty() && text.contains("[^") {
         for mark in analyze_footnotes(text).references {
             if notes.contains(&normalize(&mark.label)) {
                 name.push_str(&text[from..mark.offset]);

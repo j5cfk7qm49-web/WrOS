@@ -205,7 +205,8 @@ fn tidy(text: &str) -> String {
     let mut out: Vec<&str> = Vec::with_capacity(lines.len());
     for (i, ((line, fence), at)) in code_lines(text, true).zip(paragraphs).enumerate() {
         let said = line.trim_end();
-        let slashes = said.bytes().rev().take_while(|&b| b == b'\\').count();
+        // With spaces behind it a backslash is a word.
+        let slashes = line.bytes().rev().take_while(|&b| b == b'\\').count();
         let last = lines.get(i + 1).is_none_or(|next| next.trim().is_empty());
         let dangling = last && slashes % 2 == 1 && slashes < said.len();
         let words = if dangling {
