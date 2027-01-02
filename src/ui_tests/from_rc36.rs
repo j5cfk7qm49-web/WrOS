@@ -139,6 +139,46 @@ fn a_project_with_many_scene_variants_can_move() {
     assert!(d.shows("make the new project"), "{}", d.screen());
 }
 
+/// Its editing notes can still be read, and the other versions come along.
+#[test]
+fn many_scene_variants_stop_neither_the_notes_nor_the_move() {
+    if !shelf_home("from_rc36::many_scene_variants_stop_neither_the_notes_nor_the_move") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("The Lamp");
+    let chapter = root.join("manuscript/01-Harbour");
+    fs::create_dir_all(&chapter).unwrap();
+    let words = "The lamp went out over the harbour. ".repeat(7_000);
+    fs::write(chapter.join("01-Rain.md"), words).unwrap();
+    let mut d = Desk::open(root, 120, 40);
+    for title in ["Wren stays", "Wren leaves", "No Wren", "Snow", "No snow"] {
+        d.app.run_action(palette::Action::Milestones);
+        d.key(KeyCode::Char('2'));
+        d.key(KeyCode::Char('n'));
+        d.app.paste(title);
+        d.key(KeyCode::Enter);
+        let said = &d.app.milestones.notice;
+        assert!(said.contains("Saved scene variant"), "{said}");
+        d.key(KeyCode::Esc);
+    }
+    d.app.focus = Focus::Tree;
+    let nodes = &d.app.project.nodes;
+    d.app.sel = (d.app.visible.iter())
+        .position(|&i| nodes[i].title == "Rain")
+        .unwrap();
+    d.key(KeyCode::Char('r'));
+    d.typed("Storm");
+    d.key(KeyCode::Enter);
+    let named = (d.app.project.nodes.iter()).any(|n| n.title.contains("Storm"));
+    assert!(named, "{}", d.app.msg);
+    let notes = grimoire_core::review_notes::ReviewNotes::load(&d.app.project.root);
+    assert!(notes.is_ok(), "{:#}", notes.err().unwrap());
+    moved(&mut d);
+    let now = grimoire_core::milestones::VariantStore::load(&d.app.project.root).unwrap();
+    assert_eq!(now.value.variants.len(), 5);
+}
+
 /// A milestone holds the whole manuscript, so a few of a novel are more than a
 /// megabyte. The file they are in isn't allowed to be.
 #[test]
