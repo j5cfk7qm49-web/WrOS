@@ -190,8 +190,8 @@ impl State {
 
     fn show_desk(&mut self, desk: usize, there: Layout, left: Option<Layout>) {
         self.edits_waiting_for_screens.clear();
-        let desks = self.desks.clone();
-        self.desks_before.get_or_insert(desks);
+        self.desks_before
+            .push((self.desks.clone(), self.saved.clone()));
         self.desks.others.remove(&desk);
         let from = std::mem::replace(&mut self.desks.front, desk);
         if let Some(left) = left {
@@ -233,7 +233,13 @@ impl State {
         if self.saved.as_ref().is_some_and(there) {
             return;
         }
-        let before = self.desks_before.take();
+        // Of several changes sway may have shown some. Otherwise it's the first.
+        let before = std::mem::take(&mut self.desks_before);
+        let at = before
+            .iter()
+            .rposition(|(_, was)| was.as_ref().is_some_and(there))
+            .unwrap_or(0);
+        let before = before.into_iter().nth(at).map(|(desks, _)| desks);
         let desk = self.desks.others.iter().find(|(_, other)| there(other));
         if let Some(desk) = desk.map(|(&n, _)| n) {
             self.desks.others.remove(&desk);

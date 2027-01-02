@@ -985,8 +985,8 @@ pub struct State {
     persisted_desks: Desks,
     /// The screen with the keyboard, as sway last said.
     pub(crate) on: String,
-    /// The desks as they were before a change that sway hasn't shown yet.
-    desks_before: Option<Desks>,
+    /// The desks before each change that sway hasn't shown yet, with the one in front.
+    desks_before: Vec<(Desks, Option<Layout>)>,
     imported: bool,
     explained: bool,
 }
@@ -1076,7 +1076,7 @@ impl State {
             None => (None, Desks::default()),
         };
         self.desks.clone_from(&self.persisted_desks);
-        self.desks_before = None;
+        self.desks_before.clear();
         self.saved = match record {
             Ok(None) => load_legacy_pair(legacy),
             _ => self.persisted.clone(),
@@ -1097,7 +1097,7 @@ impl State {
 
     fn confirm_record(&mut self, path: &Path) -> io::Result<()> {
         self.pending = false;
-        self.desks_before = None;
+        self.desks_before.clear();
         if self.imported || self.saved != self.persisted || self.desks != self.persisted_desks {
             self.book_save_pending = true;
             save_desks(path, self.active_setup(), self.saved.as_ref(), &self.desks)?;
@@ -1116,7 +1116,7 @@ impl State {
         self.mode = Mode::Solo;
         self.saved.clone_from(&self.persisted);
         self.desks.clone_from(&self.persisted_desks);
-        self.desks_before = None;
+        self.desks_before.clear();
     }
 
     pub(crate) fn remember_book(&mut self, book: Option<String>) {
