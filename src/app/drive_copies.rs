@@ -38,11 +38,12 @@ impl App {
     /// Take in a run that ended, and start one when it's time.
     pub(crate) fn tick_copies(&mut self) {
         let busy = self.changing_project_files();
+        let words_wait = self.words_wait();
         let backup = &mut self.deck.shell.backup;
         if let Some(line) = backup.copies.tick() {
             self.msg = line;
         }
-        if self.project.dirty_count() > 0 {
+        if words_wait {
             backup.copies.stay();
         }
         let low = self.deck.gauges.battery.is_some_and(|p| p <= BATTERY);
@@ -191,7 +192,10 @@ impl App {
         let library = self.commonplace.commonplace_path();
         self.commonplace.read.coming = self.deck.shell.backup.back.sums(&library);
         if let Some(said) = said {
-            self.msg.clone_from(&said);
+            // What holds up a download is found again at every try.
+            if self.deck.shell.backup.notice != said {
+                self.msg.clone_from(&said);
+            }
             self.deck.shell.backup.notice = said;
         }
         let low = self.deck.gauges.battery.is_some_and(|p| p <= BATTERY);

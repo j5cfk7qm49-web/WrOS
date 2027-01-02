@@ -167,7 +167,8 @@ WrOS reports the problem and keeps the previous copy.
 - A project comes into a new folder in Documents. Nothing on this laptop is written over. WrOS
   compares every word before the folder appears. Sync is off in it until you turn it on.
 - Commonplace comes back with its notes first, even if there is no room for all its books,
-  PDFs and recordings. Those follow in the background as space allows. Your reading places
+  PDFs and recordings. Those follow in the background as space allows, and WrOS says how much
+  the next one needs if it has to wait. Your reading places
   stay as they are. WrOS adds only missing places. If some reading places can't be saved,
   WrOS tells you and brings back the others. After an interruption, it tries the
   reading places it could still find. If Commonplace was empty, open views refresh

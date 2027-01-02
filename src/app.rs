@@ -2069,6 +2069,7 @@ impl App {
             return false;
         }
         self.save_state = SaveState::Waiting(PROJECT_AWAY.into());
+        self.unsaved_since = None;
         if !told {
             self.msg = PROJECT_AWAY.into();
         }
@@ -2079,6 +2080,12 @@ impl App {
     /// in its scenes, or on this computer while the project's folder is away.
     pub(crate) fn words_are_safe(&mut self) -> bool {
         self.commit_saves() && (self.project.dirty_count() == 0 || self.folder_is_away())
+    }
+
+    /// Was something written that isn't safe yet? While the project's folder is
+    /// away, words are safe on this computer, though its scenes don't have them.
+    pub(crate) fn words_wait(&self) -> bool {
+        self.project.dirty_count() > 0 && (self.unsaved_since.is_some() || !self.folder_is_away())
     }
 
     /// The project's folder is there again: what waited for it can be saved.

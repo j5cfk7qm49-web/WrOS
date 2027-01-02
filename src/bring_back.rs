@@ -90,6 +90,8 @@ pub(crate) struct Notes {
     copy: Manifest,
     pub lacks: Vec<String>,
     places: Vec<(tempfile::TempPath, PathBuf)>,
+    /// The places that couldn't be saved here.
+    no_place: usize,
 }
 
 #[derive(Debug)]
@@ -167,6 +169,7 @@ impl BringBack {
             },
             lacks: Vec::new(),
             places: Vec::new(),
+            no_place: 0,
         }))));
     }
 
@@ -422,7 +425,7 @@ impl BringBack {
             return Err(shown(why));
         }
         atomic::sync_parent(&to);
-        let mut missing_places = failed_to_stage;
+        let mut missing_places = notes.no_place + failed_to_stage;
         if let Some(mut coming) = pending {
             let before = coming.clone();
             let completed = resume_reading_places(&to, &mut coming.places);
@@ -554,6 +557,18 @@ fn restore_mark(path: &Path) -> Option<PathBuf> {
 
 /// Is there room for this much?
 fn room(parent: &Path, bytes: u64) -> Result<(), String> {
+    match lacks_room(parent, bytes)? {
+        None => Ok(()),
+        Some((need, free)) => Err(format!(
+            "There isn't enough room on this laptop: it needs {}, and {} is free.",
+            size(need),
+            size(free)
+        )),
+    }
+}
+
+/// What it needs and what is free, if that's too little.
+fn lacks_room(parent: &Path, bytes: u64) -> Result<Option<(u64, u64)>, String> {
     fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     #[cfg(test)]
     let free = TEST_FREE
@@ -564,14 +579,7 @@ fn room(parent: &Path, bytes: u64) -> Result<(), String> {
     #[cfg(not(test))]
     let free = crate::library::available_bytes(parent).map_err(|e| format!("{e:#}"))?;
     let need = bytes.saturating_add(RESERVE);
-    if free < need {
-        return Err(format!(
-            "There isn't enough room on this laptop: it needs {}, and {} is free.",
-            size(need),
-            size(free)
-        ));
-    }
-    Ok(())
+    Ok((free < need).then_some((need, free)))
 }
 
 #[cfg(test)]
@@ -691,10 +699,10 @@ fn notes(
         .map(|(key, _)| (*key, dir.path().join(key)))
         .collect();
     unfold_brain(&got, &new, &staged).map_err(|e| unusable(&e))?;
-    let mut places = Vec::new();
+    let (mut places, mut no_place) = (Vec::new(), 0);
     for ((_, from), (_, to)) in staged.iter().zip(&library.places) {
         if from.is_dir() {
-            stage_places(from, to, &mut places).map_err(|e| e.to_string())?;
+            no_place += stage_places(from, to, &mut places).map_err(|e| e.to_string())?;
         }
     }
     // A place in a book that is here already stays, and isn't lacking.
@@ -703,34 +711,46 @@ fn notes(
         dir,
         _alone: alone,
         places,
+        no_place,
         copy,
         lacks,
     }))
 }
 
-// Stage on the reader's filesystem, which can be separate from Documents.
+/// Stage on the reader's filesystem, which can be separate from Documents.
+/// Says how many can't be saved there: the notes come back without them.
 fn stage_places(
     from: &Path,
     to: &Path,
     out: &mut Vec<(tempfile::TempPath, PathBuf)>,
-) -> std::io::Result<()> {
-    fs::create_dir_all(to)?;
-    if !to.symlink_metadata()?.is_dir() {
-        return Err(std::io::Error::other("The reading places need a folder."));
-    }
+) -> std::io::Result<usize> {
+    let mut failed = 0;
     for entry in fs::read_dir(from)? {
         let entry = entry?;
         let path = to.join(entry.file_name());
         if entry.file_type()?.is_dir() {
-            stage_places(&entry.path(), &path, out)?;
-        } else if !path.try_exists()? {
+            failed += stage_places(&entry.path(), &path, out)?;
+            continue;
+        }
+        let put = || -> std::io::Result<Option<tempfile::TempPath>> {
+            fs::create_dir_all(to)?;
+            if !to.symlink_metadata()?.is_dir() {
+                return Err(std::io::Error::other("The reading places need a folder."));
+            }
+            if path.try_exists()? {
+                return Ok(None);
+            }
             let mut file = tempfile::NamedTempFile::new_in(to)?;
             std::io::copy(&mut File::open(entry.path())?, &mut file)?;
             file.as_file().sync_all()?;
-            out.push((file.into_temp_path(), path));
+            Ok(Some(file.into_temp_path()))
+        };
+        match put() {
+            Ok(file) => out.extend(file.map(|file| (file, path))),
+            Err(_) => failed += 1,
         }
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// Save the inputs inside the new library before installing it. The
@@ -1057,7 +1077,15 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     }
     let mut gone = coming.damaged;
     if let Some(file) = missing.first().cloned() {
-        let one = room(parent, file.size.saturating_mul(2)).and_then(|()| {
+        // The smallest comes first, so nothing else would fit either.
+        if let Ok(Some((need, _))) = lacks_room(parent, file.size.saturating_mul(2)) {
+            return Err(format!(
+                "Commonplace's files wait on Google Drive until this laptop has more room. The \
+                 next one needs {} free.",
+                size(need)
+            ));
+        }
+        let one = (|| {
             let mut copy = coming.copy.clone();
             copy.files = vec![file.clone()];
             // It may only have been damaged on the way, so there's a second try.
@@ -1073,8 +1101,8 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
                     return Ok(true);
                 }
             }
-            Ok(false)
-        });
+            Ok::<_, String>(false)
+        })();
         // Otherwise it's tried again later.
         if let Ok(there) = one {
             gone = gone.saturating_add(usize::from(!there));

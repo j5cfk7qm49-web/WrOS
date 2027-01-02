@@ -366,7 +366,7 @@ impl App {
             }
             return;
         }
-        if self.project.dirty_count() != 0 {
+        if self.words_wait() {
             // The writer went back to writing: their words come first.
             self.deck.power_wait = None;
             self.deck.shell.backup.copies.stay();
