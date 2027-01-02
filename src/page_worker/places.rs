@@ -473,6 +473,58 @@ mod tests {
         }
     }
 
+    /// English and Hebrew in one row, whichever of them the paragraph is in.
+    #[test]
+    fn a_row_in_two_directions_has_its_ends_and_what_is_selected() {
+        let (ab, gd) = ("\u{5d0}\u{5d1}", "\u{5d2}\u{5d3}");
+        let rows = [
+            format!("sea {ab}"),
+            format!("{ab} sea"),
+            format!("{ab} sea {gd}"),
+            format!("sea {ab} tide"),
+        ];
+        for (text, lang) in rows.iter().flat_map(|t| [(t, "en"), (t, "he")]) {
+            let prefix = format!("#set text(size: 10pt, lang: \"{lang}\")\n#par[#");
+            let said = text.char_indices().enumerate().map(|(n, (i, c))| Said {
+                byte: i as u32,
+                c,
+                from: n,
+                to: n + 1,
+            });
+            let mut chapter = Chapter::default();
+            chapter.pieces.push(Piece {
+                at: prefix.len(),
+                scene: 7,
+                line: 0,
+                letters: said.collect(),
+                locked: false,
+            });
+            let mut helper = super::super::Helper::start().unwrap();
+            let layout = helper.lay_out(&format!("{prefix}\"{text}\"]")).unwrap();
+            let places = Places::new(&chapter, &layout.letters);
+            assert_eq!(places.rows.len(), 1, "{text} {lang}");
+            let count = text.chars().count();
+            for col in 0..=count {
+                let ends = places.ends(at(0, col));
+                assert_eq!(ends, Some((at(0, 0), at(0, count))), "{text} {lang} {col}");
+            }
+            for from in 0..count {
+                for to in from + 1..=count {
+                    let bands = places.between(at(0, from), at(0, to));
+                    for spot in &places.spots {
+                        let middle = spot.x + spot.width / 2.0;
+                        let inside = bands.iter().filter(|b| b.left < middle && middle < b.right);
+                        let want = usize::from((from..to).contains(&spot.at.col));
+                        assert_eq!(inside.count(), want, "{text} {lang} {from}..{to}: {spot:?}");
+                    }
+                    if from + 1 == to {
+                        assert_eq!(bands.len(), 1);
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn rows_are_walked_and_their_ends_found() {
         let places = laid(&["The lamp", "went out"]);
