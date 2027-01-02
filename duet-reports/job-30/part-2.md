@@ -1,8 +1,8 @@
 DUET REPORT 30, part 2
 
-**3 real faults, each with a test that fails on `b3c5de9b`. None of them loses words.** Start with 2: a scene made today is enough. It is in RC36 too. The tests are on `duet/long-runs-2`, one commit for each fault, and only test files are changed there.
+**4 real faults, each with a test that fails on `b3c5de9b`. None of them loses words.** Start with 4: a scene with a footnote and someone who says "F*ck this sh*t" is enough, and the printed book has "Fck this sht". Then 2, where a scene made today is enough. Both are in RC36 too. The tests are on `duet/long-runs-2`, one commit for each fault, and only test files are changed there.
 
-# Stops, the app player, and the page from 150,000 to 400,000
+# Stops, the app player, the page from 150,000 to 400,000, and exports from 670,000 to 1,000,000
 
 Whole parts and chapters can be renamed, moved, deleted and brought back on a network drive again, and no stop in the middle of that left anything wrong.
 
@@ -11,8 +11,9 @@ Whole parts and chapters can be renamed, moved, deleted and brought back on a ne
 | 1 | `long_runs::lines_pasted_into_a_note_in_bold_stay_bold` | A paragraph in bold or italics has a private note in it: `**Ada left. %%ask Bo%% It rained.**` They paste two lines into the note. The stars show at the start of the first line and at the end of the second, and neither line is in bold any more. The same with one line break pasted there. Enter at the same place goes well. Rare. | no |
 | 2 | `ui_tests::long_runs::a_replacement_is_undone_in_a_scene_made_today` | They make a scene, write in it, and replace a word in the whole project. Then they make another scene. `Ctrl-Z` in the outline takes that scene back, and then says "undid: replace … (1 scene changed since, left as it is)". Nobody changed it, and the new word stays in that scene only. The same in an older scene that begins with an empty line, and there `Ctrl-Y` leaves it out too. | yes |
 | 3 | `ui_tests::long_runs::a_scene_comes_back_to_its_part_when_its_chapter_was_there_for_a_moment` | They delete a scene, and then the part it was in. They bring back the chapter out of that part and undo that. Then they bring back the scene. It stands in a chapter outside every part. Without the two steps in between, its part is made for it again too. Rare. | no, it's right there |
+| 4 | `play_exports_faults::stars_that_are_words_stay_words_beside_a_footnote` | "F*ck this sh*t," someone says, or a room is 3*4 feet and the next one 5*6. On the page the stars are words. When the scene has a footnote anywhere, Word and the EPUB leave both stars out and set everything between them in italics, over the end of a paragraph too. If that next paragraph stands in the middle or on the right, `{.right}` is printed as words. Two single backticks in two paragraphs make one paragraph of both. Without a footnote everything is right, and the scene itself is never changed. | yes, and there without a footnote too |
 
-2 and 3 ran with the same steps on `v0.1.0-rc36`: 2 fails there, 3 passes. 1 is about the page with its signs hidden, which RC36 doesn't have.
+2, 3 and 4 ran with the same steps on `v0.1.0-rc36`: 2 and 4 fail there, 3 passes. 4 already fails there at its first scene, before the footnote. 1 is about the page with its signs hidden, which RC36 doesn't have.
 
 ## Where each one is
 
@@ -21,6 +22,7 @@ Line numbers are those of `b3c5de9b`.
 1. `clean::paste_into_note` in `crates/grimoire-core/src/clean.rs:1484`. Every line gets `%%` of its own, but the stars around the note aren't closed on the first line and opened again on the next: `**Ada left. %%ask Nell%%` and `%%or Cy Bo%% It rained.**`. Enter does that in the same place.
 2. `src/app.rs:5765`, where the project has been read again: `self.editor.text() != self.project.nodes[i].body`. The page has `It sank.` and the file ends with a line break, so the two differ, and `set_text` puts one more step into the scene's undo. `adopt_project_replace` (`crates/grimoire-core/src/editor.rs:592`) then finds its own step, but not as the last one, and takes that for a change by the writer. `same_words` a little further on already leaves the line break out. `update_document_editor` in `src/app/documents.rs:204` compares in the same way. With an empty line at the start, `split_frontmatter` drops it when the file is read, and then the words differ for `swap_replaced` as well.
 3. `follow_origins` in `crates/grimoire-core/src/project.rs`. When the chapter comes back from the Trash, the scene's home in `.origins` follows it to its new place. When that is undone, the chapter goes back into the Trash, and the scene's home stays where the chapter was. RC36 has no such step, so I take it that it came with the fix for fault 8 of report 25.
+4. `with_scene` in `crates/grimoire-core/src/export/footnote_source.rs:299`. A scene without a footnote is read line by line, by the page's rules. One with a footnote goes through a Markdown reader as a whole, and there `F*ck … sh*t` is italics, and lines that follow each other are one paragraph. `{.right}` is only taken for a sign at the start of a piece of text, and inside such italics it isn't at one. Fixed cases of the same reader are `two_spaces_at_the_end_of_a_paragraph_join_nothing_in_word` and its neighbours. The MLA paper (`export/mla.rs`) reads such events too. I haven't tried it, nor the PDF.
 
 ## Seen, not counted
 
@@ -43,7 +45,13 @@ And `bb48c57` adds four kinds of work to `stop.py`: parts that are moved, rename
 - **A line in a block of source.** In ```` ```typst ```` the app refuses a heading or an alignment on purpose, "this part is source · it stays as it's written". The model gives the line one. Seed 111561: writes `w4 ` at the start of the source, then Heading for line 1. Seed 124220: writes `7 ` at the start of the source, then On the right for line 2, which is the closing ```` ``` ````.
 - **Lines pasted behind a `%%` that is never closed.** The app takes it for a note that ends with its line, closes it, and makes each pasted line private. That is the rule in `what_is_pasted_into_a_note_stays_out_of_the_book`. The model shows the `%%` as words and expects it to stay. Seed 106664: types a comment, undoes once, which leaves `%%1…`, cuts from line 0 to line 1 and pastes that again. Seed 118241: the same start, and four lines from another program at the end of the line.
 
-A consequence of that rule, which I don't count because it is meant so: after `He was 100%% sure.` the rest of the line is private already, and paragraphs pasted right behind it on the same line become private too. They are in the scene, and not in the book.
+**Not corrected either, for whoever has `play_exports.rs`.** Three slips of the check. In each I opened the exported file, and it is right:
+
+- **Seed 702607**, "words come twice or from nowhere in the EPUB". The footnote says `2n2`. The check takes the last `2n2` out of the text, without spaces. Here that is the number of the second footnote, `2`, and the paragraph after it, `n 22’t19`. So the real note stays and seems to be too much.
+- **Seed 942653**, "words are missing or in the wrong place in the EPUB". The text has `o*̈`, an o, a star and then two dots that belong over a letter. `bare` takes the star out after it has joined letters and accents. The EPUB's text goes through `bare` twice, so the second time the dots join the o, and the words it looks for went through once.
+- **Seed 805482**, "words run into each other in Word". `don’t11- - w14` goes out as `don’t11-—w14`, as the spaced dash is meant to. `spaced` makes one dash of those two, and `--` of `- -` in the words it looks for.
+
+A consequence of the rule for an open `%%`, which I don't count because it is meant so: after `He was 100%% sure.` the rest of the line is private already, and paragraphs pasted right behind it on the same line become private too. They are in the scene, and not in the book.
 
 ## What ran
 
@@ -78,11 +86,16 @@ Rounds 80,000 to 150,000, built with the debug checks on, and the whole stretch 
 
 `play_writer` from 150,000 to 400,000 with the stricter model: 250,000 rounds, **no fault in any of them**. The rounds from 150,000 to 200,000 ran once more with `WROS_PLAY_STRAY=1`, for the stars that nobody typed.
 
+### Exports
+
+`play_exports` from 670,000 to 1,000,000 with the tool at `a046b589`: 330,000 projects out to Word, EPUB, Markdown and Typst, and back in from Word and Markdown. **Five stood out.** Two are fault 4 (677428, 818044), and three are the slips of the check above. The check leaves stars out of what it compares, so it finds fault 4 only where `{.center}` or `{.right}` is printed.
+
 ## What didn't run
 
 - `stop.py` with `cut` and `disk`, which weren't on the list this time.
 - The four drives were played on a RAM disk, "an ordinary disk" too. I had begun on a real ext4, and went over when that showed the slip with the numbers. After the correction I didn't go back to ext4 for the whole run.
 - A real power cut, a real network drive and a real exFAT stick.
 - The player past 150,000.
+- Exports to PDF and the MLA paper.
 
-The tests: `cargo test --locked -p grimoire-core --test long_runs` and `cargo test --locked -p grimoire-tui --bin grimoire long_runs`. The other 25 tests in those two files, from report 25 and after, pass.
+The tests: `cargo test --locked -p grimoire-core --test long_runs --test play_exports_faults` and `cargo test --locked -p grimoire-tui --bin grimoire long_runs`. The other 29 tests in those files pass.
