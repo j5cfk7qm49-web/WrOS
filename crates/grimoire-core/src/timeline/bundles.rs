@@ -422,7 +422,7 @@ pub(super) fn set_aside(repo: &Path) -> Result<Vec<PathBuf>> {
     Ok(out)
 }
 
-pub(super) fn move_aside(repo: &Path) -> Result<PathBuf> {
+pub(crate) fn move_aside(repo: &Path) -> Result<PathBuf> {
     let stamp = Local::now().format("%Y%m%d-%H%M%S-%f");
     let mut suffix = 0;
     loop {

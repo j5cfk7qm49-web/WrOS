@@ -290,8 +290,15 @@ pub fn move_history_out(root: &Path) -> Result<PathBuf> {
         Err(f) => bail!(f.describe("fsck")),
     }
     let head_before = head_commit(root)?;
+    let mut aside = None;
     let mut dir = match outside_dir(root) {
         Some(d) if !d.exists() => d,
+        // The project has a timeline already. That one is put beside it, where
+        // Forget finds it.
+        Some(d) if try_claims(&d, root)? => {
+            aside = Some(crate::timeline::move_aside(&d)?);
+            d
+        }
         _ => {
             assign_id(root, true)?;
             outside_dir(root).context("giving the project an id")?
@@ -301,25 +308,41 @@ pub fn move_history_out(root: &Path) -> Result<PathBuf> {
         assign_id(root, true)?;
         dir = outside_dir(root).context("giving the project an id")?;
     }
-    copy_tree(&inside, &dir)?;
-    let copy = |args: &[&str]| {
-        git(root, args.iter().copied())
-            .env("GIT_DIR", &dir)
-            .env("GIT_WORK_TREE", root)
-            .lookup()
-    };
-    let sound = copy(&["fsck", "--no-progress", "--connectivity-only"]).is_ok_and(|r| r.is_some())
-        && copy(&["rev-parse", "--verify", "-q", "HEAD^{commit}"])
-            .ok()
-            .flatten()
-            == head_before;
-    if !sound {
+    let made = (|| {
+        // Whose it is comes first. Stopped halfway, it can still be forgotten.
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let here = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let owner = || fs::write(dir.join("grimoire-book"), here.to_string_lossy().as_bytes());
+        owner()?;
+        copy_tree(&inside, &dir)?;
+        owner()?;
+        let copy = |args: &[&str]| {
+            git(root, args.iter().copied())
+                .env("GIT_DIR", &dir)
+                .env("GIT_WORK_TREE", root)
+                .lookup()
+        };
+        let sound = copy(&["fsck", "--no-progress", "--connectivity-only"])
+            .is_ok_and(|r| r.is_some())
+            && copy(&["rev-parse", "--verify", "-q", "HEAD^{commit}"])
+                .ok()
+                .flatten()
+                == head_before;
+        if !sound {
+            bail!("the copy of the writing history didn't check out; nothing was moved");
+        }
+        Ok(())
+    })();
+    if let Err(e) = made {
         // Only our own fresh copy is removed; the book's `.git` is as it was.
         let _ = fs::remove_dir_all(&dir);
-        bail!("the copy of the writing history didn't check out; nothing was moved");
+        if let Some(aside) = aside {
+            fs::rename(&aside, &dir).with_context(|| {
+                format!("after the move failed ({e:#}), moving the timeline back")
+            })?;
+        }
+        return Err(e);
     }
-    let here = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    fs::write(dir.join("grimoire-book"), here.to_string_lossy().as_bytes())?;
     let trash = root.join(".grimoire").join("trash");
     fs::create_dir_all(&trash).with_context(|| format!("creating {}", trash.display()))?;
     let stamp = Local::now().format("%Y-%m-%d_%H%M%S");

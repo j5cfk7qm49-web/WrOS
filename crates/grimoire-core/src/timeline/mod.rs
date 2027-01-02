@@ -8,6 +8,7 @@ use std::fs;
 use std::path::Path;
 
 mod bundles;
+pub(crate) use bundles::move_aside;
 pub use bundles::{
     Bundle, is_damaged, machine_name, mark_uploaded, next_bundle, probe_damaged,
     probe_damaged_with_fsck_timeout, rebuild,

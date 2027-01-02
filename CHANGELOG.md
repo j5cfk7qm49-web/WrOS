@@ -3,7 +3,8 @@
 ## Next release
 
 - Spellcheck remembers words you teach it or take back while the dictionary loads.
-- Draft milestones can take up to 64 MB instead of 1 MB, so a long novel can have more than two. If you go back to RC36, it can't open milestones over 1 MB, or ones you keep of text with a `•` list. Your files stay as they are.
+- Draft milestones can take up to 64 MB instead of 1 MB, so a long novel can have more than two. If you go back to RC36, it can't open milestones over 1 MB, or ones you keep of text with a `•` list or a centred line. Your files stay as they are.
+- If WrOS can't move a project's own Git history out of its folder, the project keeps the timeline it had.
 - Revision notes open in a project with more than 1 MB of scene variants. Before, WrOS couldn't read them.
 - Take recovered words out of the Trash and WrOS asks what to do with them. Before, you saw them only the next time you opened the project.
 - When WrOS sees a scene disappear, a new scene with the same name no longer inherits its undo. WrOS also tries to keep a copy before saving your first changes.
