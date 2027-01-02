@@ -50,3 +50,34 @@ fn a_milestone_from_rc36_with_a_list_in_it_opens() {
     d.key(KeyCode::Enter);
     assert!(scene(&d), "{}", d.app.msg);
 }
+
+/// Moves the open project, with the keys of the box that offers it.
+fn moved(d: &mut Desk) {
+    d.app.open_new_format();
+    d.draw();
+    assert!(d.shows("make the new project"), "{}", d.screen());
+    d.key(KeyCode::Enter);
+    let end = std::time::Instant::now() + Duration::from_secs(60);
+    while d.app.moving.is_some() {
+        assert!(std::time::Instant::now() < end, "{}", d.app.msg);
+        d.app.tick_book_file(std::time::Instant::now());
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    d.draw();
+    assert!(d.app.msg.contains("moved to"), "{}", d.app.msg);
+}
+
+/// RC36 writes no `project.toml` for an empty project: its title is the name
+/// of its folder. The new folder is called `The Lamp (new)`, and the book
+/// still The Lamp, here and on the title page of every export.
+#[test]
+fn a_project_from_rc36_keeps_its_title_when_it_moves() {
+    if !shelf_home("from_rc36::a_project_from_rc36_keeps_its_title_when_it_moves") {
+        return;
+    }
+    let (_dir, root) = made_by_rc36("a-list-and-a-milestone");
+    let mut d = Desk::open(root, 120, 40);
+    assert_eq!(d.app.project.meta.title, "The Lamp");
+    moved(&mut d);
+    assert_eq!(d.app.project.meta.title, "The Lamp");
+}
