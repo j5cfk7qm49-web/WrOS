@@ -678,7 +678,7 @@ fn emptying_the_trash_leaves_what_came_in_after_the_question() {
         "{}",
         d.app.msg
     );
-    let said = "deleted the items named in the prompt · other items remain in the Trash";
+    let said = "deleted the items named in the prompt Â· other items remain in the Trash";
     assert_eq!(d.app.msg, said);
     // Asked again, the question is about that one too.
     d.app.start_empty_trash();
@@ -789,7 +789,7 @@ fn a_scene_deleted_elsewhere_is_not_taken_for_another_empty_one() {
     d.app.start_empty_trash();
     d.key(KeyCode::Char('y'));
     assert_eq!(d.app.editor.text(), "", "it closed");
-    let said = "isn't in the project any more · its unsaved words are kept";
+    let said = "isn't in the project any more Â· its unsaved words are kept";
     let notice = d.app.deck.shell.notices.latest().unwrap_or_default();
     assert!(notice.contains(said), "{notice} / {}", d.app.msg);
     d.app.commit_saves();
@@ -1169,4 +1169,56 @@ fn a_move_that_cant_be_undone_loses_nothing() {
     assert!(now.contains("typed after the move"), "{now}");
     assert!(root.join("arrival").is_file());
     fs::remove_dir_all(dest).unwrap();
+}
+
+#[test]
+fn r15_away_retry_says_when_the_words_are_safe() {
+    if !shelf_home("keeping::r15_away_retry_says_when_the_words_are_safe") {
+        return;
+    }
+    let root = book("away-retry", true);
+    let mut d = Desk::open(root.clone(), 120, 35);
+    d.key(KeyCode::Tab);
+    d.typed("A second chance.");
+    let here = recovery::away::folder(&root);
+    fs::create_dir_all(here.parent().unwrap()).unwrap();
+    fs::write(&here, "blocked").unwrap();
+    let gone = root.with_extension("gone");
+    fs::rename(&root, &gone).unwrap();
+    assert!(!d.app.commit_saves());
+    assert!(d.app.msg.contains("Keep it open"), "{}", d.app.msg);
+    fs::remove_file(here).unwrap();
+    assert!(d.app.commit_saves());
+    assert!(d.app.msg.contains("kept on this computer"), "{}", d.app.msg);
+    fs::rename(gone, root).unwrap();
+}
+
+#[test]
+fn r15_returning_folder_keeps_save_warnings() {
+    if !shelf_home("keeping::r15_returning_folder_keeps_save_warnings") {
+        return;
+    }
+    for conflict in [true, false] {
+        let root = book(if conflict { "back-conflict" } else { "back-history" }, true);
+        let scene = first_scene(&root);
+        let mut d = Desk::open(root.clone(), 120, 35);
+        d.key(KeyCode::Tab);
+        d.typed("Words about a lantern.");
+        let gone = root.with_extension("gone");
+        fs::rename(&root, &gone).unwrap();
+        assert!(d.app.commit_saves());
+        fs::rename(&gone, &root).unwrap();
+        if conflict {
+            fs::write(&scene, "Written elsewhere.").unwrap();
+        } else {
+            block(&root, "history");
+        }
+        looks(&mut d);
+        if conflict {
+            beside(&d);
+            assert!(d.app.msg.contains("changed elsewhere"), "{}", d.app.msg);
+        } else {
+            assert!(d.app.msg.contains("earlier versions"), "{}", d.app.msg);
+        }
+    }
 }

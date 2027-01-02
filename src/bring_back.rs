@@ -1925,4 +1925,59 @@ mod tests {
         assert_eq!(red.back.coming, None);
         assert!(!library.exists());
     }
+
+    #[test]
+    fn r15_project_clears_interrupted_download_before_refusing_space() {
+        let mut red = laptop(|red| drop(red.project()));
+        let copy = red.look().found.remove(0).manifest;
+        let (script, env) = red.drive();
+        let shelf = DriveShelf::new(script, env, Arc::default());
+        let parent = red.documents();
+        let old = hidden(&parent).unwrap().keep();
+        TEST_FREE.set(Some(RESERVE));
+        let result = project(&shelf, &red.back.state, &copy, &parent, &Shared::default());
+        TEST_FREE.set(None);
+        assert!(result.unwrap_err().contains("room"));
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn r15_notes_clear_interrupted_download_before_refusing_space() {
+        let mut red = laptop(Laptop::commonplace);
+        let copy = red.look().found.remove(0).manifest;
+        let (script, env) = red.drive();
+        let shelf = DriveShelf::new(script, env, Arc::default());
+        let old = hidden(&red.documents()).unwrap().keep();
+        TEST_FREE.set(Some(RESERVE));
+        let result = notes(&shelf, &red.back.state, copy, &red.library(), &Shared::default());
+        TEST_FREE.set(None);
+        assert!(result.unwrap_err().contains("room"));
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn r15_media_clear_interrupted_download_before_refusing_space() {
+        let (red, _) = waiting_for_lamps();
+        let coming = red.back.coming.clone().unwrap();
+        let (script, env) = red.drive();
+        let shelf = DriveShelf::new(script, env, Arc::default());
+        let old = hidden(&red.documents()).unwrap().keep();
+        TEST_FREE.set(Some(RESERVE));
+        let result = media(&shelf, &red.back.state, coming, &Shared::default());
+        TEST_FREE.set(None);
+        assert!(result.unwrap_err().contains("room"));
+        assert!(!old.exists());
+    }
+
+    #[test]
+    fn r15_replaced_library_leaves_the_queue_with_its_warning() {
+        let (mut red, at) = waiting_for_lamps();
+        assert!(!red.back.sums(&at).is_empty());
+        fs::rename(&at, at.with_extension("old")).unwrap();
+        fs::create_dir_all(at.join("store")).unwrap();
+        let why = red.media().unwrap().unwrap_err();
+        assert!(why.contains("folder for these downloads has changed"));
+        assert_eq!(red.back.still_there(), None);
+        assert!(red.back.sums(&at).is_empty());
+    }
 }
