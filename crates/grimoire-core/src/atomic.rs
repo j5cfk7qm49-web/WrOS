@@ -25,7 +25,9 @@
 //! A file is written where it stands in one case only: it's another account's
 //! (a scene in a folder two people share), and a new file in its place would
 //! shut them out of it. The hidden copy then stays until the last byte is
-//! down, so even a power cut in the middle leaves the new words whole.
+//! down, so even a power cut in the middle leaves the new words whole. On
+//! Linux that isn't done for a scene saved from the page: what the save
+//! replaces couldn't be kept, so it's refused ([`crate::sync::save_guarded`]).
 //!
 //! A new file is also written under its own name, on the few drives that have
 //! neither a rename that stops at a taken name nor a second name for a file:
@@ -675,8 +677,11 @@ pub(crate) fn write_inside(
     };
     // If power goes during the in-place write the complete staged
     // sibling must already be reachable by name.
-    if let Some(parent) = tmp.parent() {
-        crate::recovery::make_sure(parent, parent)?;
+    if let Some(parent) = tmp.parent()
+        && let Err(e) = crate::recovery::make_sure(parent, parent)
+    {
+        let _ = fs::remove_file(tmp);
+        return Err(e.into());
     }
     let done = put(bytes);
     // When it stopped half-way, the old words go back. If they won't, the
@@ -1060,8 +1065,11 @@ fn displace_to(path: &Path, keep: &Path) -> io::Result<()> {
 
 /// Give what stepped aside its name back, if that's still free. Where no copy
 /// of it can be made, such as a file of another account, the file itself goes.
+/// It never steps aside again on the way: the receipt knows only this name.
 fn give_back(waiting: &Path, name: &Path) -> io::Result<()> {
-    publish_waiting(waiting, name).or_else(|e| displace_to(waiting, name).map_err(|_| e))
+    claim(waiting, name)
+        .or_else(|_| publish_waiting(waiting, name))
+        .or_else(|e| displace_to(waiting, name).map_err(|_| e))
 }
 
 /// Publish from a private name. On error the source stays there.
@@ -1154,16 +1162,17 @@ fn pour(from: &Path, to: &Path) -> io::Result<()> {
         if let Ok(when) = source.metadata()?.modified() {
             let _ = file.set_modified(when);
         }
-        flush(&file)
+        flush(&file)?;
+        source.seek(SeekFrom::Start(0))?;
+        let mut still = Vec::new();
+        source.read_to_end(&mut still)?;
+        if still != bytes {
+            return Err(io::Error::other("The original changed during the move."));
+        }
+        Ok(())
     })();
     match (read_ordinary(to), put) {
         (Ok(now), Ok(())) if now == bytes && same_entry(&file, to) => {
-            source.seek(SeekFrom::Start(0))?;
-            let mut still = Vec::new();
-            source.read_to_end(&mut still)?;
-            if still != bytes {
-                return Err(io::Error::other("The original changed during the move."));
-            }
             sync_parent(to);
             fs::remove_file(from)
         }
@@ -1553,8 +1562,7 @@ pub(crate) fn swap_by_hand(
         Ok(Replaced::Kept(keep.clone()))
     });
     if !matches!(result, Ok(Replaced::Kept(_))) {
-        let back = publish_new(&keep, path).or_else(|_| give_back(&keep, path));
-        back.map_err(|e| {
+        give_back(&keep, path).map_err(|e| {
             io::Error::new(
                 e.kind(),
                 format!("The previous version is in {}. {e}", keep.display()),
@@ -1774,9 +1782,7 @@ pub(crate) fn restore_displacement(log: &Path, root: Option<&Path>) -> Option<Pa
         if root.is_none() {
             publish_complete(&kept, &to).ok()?;
         } else {
-            publish_new(&kept, &to)
-                .or_else(|_| give_back(&kept, &to))
-                .ok()?;
+            give_back(&kept, &to).ok()?;
         }
         sync_parent(&to);
         finish_displacement(Some(log.to_owned()));

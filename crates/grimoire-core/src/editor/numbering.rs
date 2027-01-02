@@ -85,14 +85,31 @@ impl Editor {
                 ),
             );
         }
-        let first = if source.is_some() { 0 } else { start };
+        // The lines whose notes changed, as far as from the first to the last.
+        let noted = notes.then(|| clean::noted(&self.lines));
+        let changed = noted.as_ref().and_then(|noted| {
+            let differs = |y: &usize| known[*y].noted != noted[*y];
+            let first = (0..noted.len()).find(differs)?;
+            Some((first, (0..noted.len()).rfind(differs)?))
+        });
+        if let Some(noted) = noted {
+            for (at, noted) in known.iter_mut().zip(noted) {
+                at.noted = noted;
+            }
+        }
+        let first = if source.is_some() {
+            0
+        } else {
+            changed.map_or(start, |(first, _)| start.min(first))
+        };
         let mut scan = first
             .checked_sub(1)
             .map_or(Scan::default(), |y| known[y].after(&self.lines[y]));
         for (y, (text, at)) in self.lines.iter_mut().zip(known).enumerate().skip(first) {
             let fresh = (start..end).contains(&y);
             let source_here = source.as_ref().map_or(at.source, |source| source[y]);
-            if !fresh && source.is_none() && scan == at.scan && restart.is_none() {
+            let settled = y >= end && changed.is_none_or(|(_, last)| y > last);
+            if settled && source.is_none() && scan == at.scan && restart.is_none() {
                 break;
             }
             // Words are there again for the empty lines below to go on from.
@@ -177,11 +194,6 @@ impl Editor {
                 noted: at.noted,
             };
             scan = at.after(text);
-        }
-        if notes && let Some(known) = self.paragraphs.get_mut() {
-            for (at, noted) in known.iter_mut().zip(clean::noted(&self.lines)) {
-                at.noted = noted;
-            }
         }
         left
     }

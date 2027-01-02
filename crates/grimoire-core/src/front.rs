@@ -36,9 +36,11 @@ fn is_rule(line: &str) -> bool {
 /// Is this a block of keys, or the first words of a story between two rules?
 /// Every line has to be a key or belong to one. A key of several words
 /// (`date created`) counts when the block has a key in small letters, so
-/// `Ada Quill: Where were you?` stays on the page.
+/// `Ada Quill: Where were you?` stays on the page. One longer than most names
+/// for a thing can be a sentence, so it takes a key that Grimoire knows.
 fn is_front_matter(front: &str) -> bool {
     let (mut keys, mut words, mut small) = (0, false, false);
+    let (mut long, mut known) = (false, false);
     for line in front.lines() {
         if line.trim().is_empty() || line.trim_start().starts_with('#') {
             continue;
@@ -54,8 +56,10 @@ fn is_front_matter(front: &str) -> bool {
             .chars()
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
         small |= key.starts_with(char::is_lowercase);
+        long |= key.split_whitespace().count() > 4;
+        known |= matches!(key, "title" | "synopsis" | "aliases");
     }
-    front.trim().is_empty() || keys > 0 && (!words || small)
+    front.trim().is_empty() || keys > 0 && (!words || small) && (!long || known)
 }
 
 /// The key at the left edge of a line, and what stands after its colon.
@@ -79,9 +83,7 @@ fn key_of(line: &str) -> Option<(&str, &str)> {
         .map(|(i, _)| i)
         .find(|i| ends(&line[i + 1..]))?;
     let key = line[..colon].trim_end();
-    // Longer than any name for a thing: a sentence with a colon in it.
-    let named = !key.is_empty() && key.split_whitespace().count() <= 4;
-    named.then_some((key, &line[colon + 1..]))
+    (!key.is_empty()).then_some((key, &line[colon + 1..]))
 }
 
 /// Does this line belong to the key above it?
@@ -936,7 +938,7 @@ fn inside(quoted: &str) -> String {
         if let Some((letter, len)) = by_number(rest) {
             out.push(letter);
             rest = &rest[len..];
-        } else if rest.starts_with(['"', '\\']) {
+        } else if rest.starts_with(['"', '\\', '/']) {
             out.push_str(&rest[..1]);
             rest = &rest[1..];
         } else {

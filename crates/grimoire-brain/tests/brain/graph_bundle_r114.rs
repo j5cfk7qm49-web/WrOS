@@ -380,10 +380,15 @@ fn r114_disk_pin_waits_for_the_publication_lock() {
         let own = std::process::id().to_string();
         // Linux marks a queued request with an arrow. A reader that skips
         // the lock finishes instead, however late the scheduler starts it.
+        let began = std::time::Instant::now();
         loop {
             assert!(
                 !reader.is_finished(),
                 "the pin did not wait for publication"
+            );
+            assert!(
+                began.elapsed().as_secs() < 60,
+                "/proc/locks never showed the request"
             );
             if fs::read_to_string("/proc/locks")
                 .unwrap()

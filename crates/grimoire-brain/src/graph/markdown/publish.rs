@@ -2525,7 +2525,9 @@ mod tests {
                         LOCK_BLOCKED.set(Some(blocked_tx));
                         b.publish(&CancelHandle::default())
                     });
-                    blocked_rx.recv().expect("B never waited for A");
+                    blocked_rx
+                        .recv_timeout(std::time::Duration::from_secs(60))
+                        .expect("B never waited for A");
                     *b_thread.borrow_mut() = Some(handle);
                 }),
             },

@@ -1,9 +1,9 @@
 #![cfg(test)]
 #![cfg(all(feature = "runtime", target_os = "linux"))]
 
-//! Brain data written by the pinned `loro`, `rusqlite` and `fsrs` must keep opening.
+//! Brain data written by earlier versions of `loro`, `rusqlite` and `fsrs` must keep opening.
 //!
-//! `tests/fixtures/old-stores/` holds an invented library saved by today's code (see its
+//! `tests/fixtures/old-stores/` holds an invented library that they saved (see its
 //! README). These tests open a copy, check every part of it, add to it, close it and open
 //! it again. A store cut off in the middle of a save must open too.
 //!
@@ -51,7 +51,7 @@ use grimoire_brain::review::CardKey;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-/// The library as today's code saves it: the journal under `store/` and the device ID. The
+/// The library as that code saved it: the journal under `store/` and the device ID. The
 /// plain-text `readable/` copies are made again on every open, so they are left out.
 const FIXTURE: &str = "library";
 /// The SQLite read model that version kept in the machine's cache for that library. It can be

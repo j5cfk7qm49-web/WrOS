@@ -109,9 +109,10 @@ fn retire_repair_link(
     name: &str,
     hash: &str,
     expected: &publication::Inode,
+    // What a swap put here goes only while it has another name.
+    swapped: bool,
 ) -> Result<()> {
-    // Only unlink a checked private leaf with another surviving link.
-    if !filing::retire_detach(kept, name, expected, true)? {
+    if !filing::retire_detach(kept, name, expected, swapped)? {
         filing::keep_in(kept, kept, name, hash)?;
     }
     Ok(())

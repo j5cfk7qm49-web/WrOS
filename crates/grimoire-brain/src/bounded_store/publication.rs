@@ -366,7 +366,7 @@ impl Rules {
                 #[cfg(test)]
                 run_test_hook(&AFTER_REPLACEMENT_STAGED);
                 let remove_staged =
-                    || super::retire_repair_link(&kept, &staged_name, hash, &staged_inode);
+                    || super::retire_repair_link(&kept, &staged_name, hash, &staged_inode, false);
                 // Preserve an unexpected occupant even when the recheck fails.
                 let current = match folder
                     .open_file(OsStr::new(name))
@@ -412,7 +412,7 @@ impl Rules {
                 }
                 sync_after_swap(&folder, 0)?;
                 sync_after_swap(&kept, 1)?;
-                super::retire_repair_link(&kept, &staged_name, hash, &displaced_inode)?;
+                super::retire_repair_link(&kept, &staged_name, hash, &displaced_inode, true)?;
                 verify_path(root, &path, media)
             }
             other => other,

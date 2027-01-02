@@ -1,14 +1,14 @@
 # Old Brain stores
 
-Brain data saved by the pinned store libraries, so a version move can prove it still opens.
+Brain data saved by earlier store libraries, so a version move can prove it still opens.
 `tests/old_stores.rs` opens a copy of it, checks every part, adds to it, closes it and opens
 it again. Every word in it is invented.
 
 ## How it was made
 
 - **Code:** WrOS `development` at `193fce39` (25 December 2026).
-- **Versions:** `loro` 1.20.0, `rusqlite` 0.43.0 (bundled SQLite), `fsrs` 7.0.0, as pinned in
-  `crates/grimoire-brain/Cargo.toml`. Rust 1.100.1, Ubuntu 24.04, x86_64.
+- **Versions:** `loro` 1.20.0, `rusqlite` 0.43.0 (bundled SQLite), `fsrs` 7.0.0, as
+  `crates/grimoire-brain/Cargo.toml` had them in that commit. Rust 1.100.1, Ubuntu 24.04, x86_64.
 - **Command:**
 
   ```sh
@@ -42,4 +42,4 @@ everywhere, a checkpoint, and a save made after the checkpoint.
 
 The two cut-off cases are made from a copy at test time, so the fixture stays small: half of
 the newest save written to its temporary `.new` file, and the newest save cut to half its
-length under its own name. The bytes are still the pinned version's.
+length under its own name. The bytes are still the earlier version's.

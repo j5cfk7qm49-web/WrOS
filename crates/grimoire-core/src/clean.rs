@@ -315,7 +315,12 @@ impl At {
             scan.end_line();
             scan
         } else {
-            self.scan.after(text)
+            let mut scan = self.scan.after(text);
+            // No export has the heading of a private note, so it ends no list.
+            if self.noted.from && scan.last == 0 {
+                scan.last = self.scan.last;
+            }
+            scan
         }
     }
 }
