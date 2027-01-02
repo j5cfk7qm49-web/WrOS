@@ -594,3 +594,23 @@ fn battery_warnings_and_the_countdown_show_in_the_status_bar_and_notices() {
     desk.draw();
     assert!(desk.app.msg.contains("battery reached its reserve"));
 }
+
+#[test]
+fn a_reserve_request_survives_reopening_the_lid_during_a_backup() {
+    let mut desk = sleepy("reserve-and-lid");
+    let now = std::time::Instant::now();
+    let low = crate::battery::Reading {
+        percent: Some(7),
+        discharging: true,
+        critical: true,
+    };
+    desk.app.deck.shell.backup.job = running();
+    desk.app.power_event(false, low, now);
+    let due = now + crate::battery::GRACE;
+    assert_eq!(desk.app.power_event(true, low, due), Some(true));
+    assert!(desk.app.request_power_lock(true));
+    desk.app.power_event(false, low, due);
+    desk.app.deck.shell.backup.job = None;
+    desk.app.tick_deck();
+    assert!(desk.app.deck.suspend_requested);
+}
