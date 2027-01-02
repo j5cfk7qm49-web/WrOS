@@ -26,6 +26,12 @@ class Verdicts(unittest.TestCase):
             self.assertTrue(stop.judge(look, old, new, [], "rename", again=old))
         self.assertFalse(stop.judge(new, old, new, [], "rename", again=old))
 
+    def test_words_it_called_saved_are_missed_even_when_the_whole_run_lost_them(self):
+        old = state()
+        self.assertEqual(stop.judge(old, old, old, [(0, "said/save")], "save"), [])
+        self.assertEqual(stop.judge(old, old, old, [(0, "said/saved")], "save"),
+                         ["LOST: first921 (WrOS had said it was saved)"])
+
     def test_retry_must_reach_the_requested_folder(self):
         old, trash = state(), state()
         trash["folders"]["Draft"]["scenes"][0]["trash"] = True
