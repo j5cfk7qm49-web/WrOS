@@ -28,8 +28,10 @@ The existing typography formatter carries quote context across inline prose
 runs; literal code and targets remain exact. Markdown keeps footnoted syntax.
 
 Missing, duplicate, uncited, empty or nested notes and unsupported structures
-such as lists inside a note, images or raw HTML in footnoted scenes refuse before any output
-directory or companion format is written. The paperback sets the same notes
+such as lists inside a note, pictures inside a note or among words, or raw HTML
+in footnoted scenes refuse before any output directory or companion format is
+written. A picture on a line of its own, outside the notes, is set as in any
+other scene. The paperback sets the same notes
 at the foot of its pages, in its Word file and its PDF.
 Markdown-only export remains available. Bounds are 2 MiB and 8192 markers per
 scene, 64 KiB per definition, 4096 references and 16 MiB of rendered note XML

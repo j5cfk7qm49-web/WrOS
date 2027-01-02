@@ -27,6 +27,7 @@ Hold an editing key to repeat it.
 | `Ctrl-F` | find in the scene; again for the whole project (in an open PDF or EPUB, opens Find in book) |
 | `Ctrl-D` | focus mode |
 | `Ctrl-P` | on the graphical desk, write on the page as it will print. Press again to go back |
+| `Ctrl-Alt-P` | on the graphical desk, show that page beside the text. Press again to close it |
 | `Ctrl-V` | paste, from the computer's clipboard |
 | `Ctrl-A` | select the whole scene |
 | `Ctrl-B` | bold on the selection or the word at the cursor, or off again |
