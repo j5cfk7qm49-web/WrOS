@@ -374,7 +374,10 @@ fn r114_disk_pin_waits_for_the_publication_lock() {
     {
         use std::os::unix::fs::MetadataExt;
         // Btrfs reports different device numbers in stat and /proc/locks.
+        // Another file system can have the same number, so the request must
+        // be this program's own too.
         let target = lock.metadata().unwrap().ino().to_string();
+        let own = std::process::id().to_string();
         // Linux marks a queued request with an arrow. A reader that skips
         // the lock finishes instead, however late the scheduler starts it.
         loop {
@@ -388,7 +391,8 @@ fn r114_disk_pin_waits_for_the_publication_lock() {
                 .any(|line| {
                     let mut fields = line.split_whitespace().skip(1);
                     fields.next() == Some("->")
-                        && fields.nth(4).and_then(|id| id.rsplit(':').next())
+                        && fields.nth(3) == Some(own.as_str())
+                        && fields.next().and_then(|id| id.rsplit(':').next())
                             == Some(target.as_str())
                 })
             {
