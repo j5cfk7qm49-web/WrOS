@@ -82,14 +82,61 @@ change, re-sweep the whole slice, not just the known seeds.
 The checker's own unit tests `r13_short_paragraphs_count_once` and
 `two_words_that_became_one_are_a_fault` both still pass after both corrections.
 
-## Where the runs stopped
+### A third variant of the same checker slip, not yet fixed
 
-- `play_exports`: swept 180,000–220,000, clean after the two corrections.
-  **Not yet run: 220,000 – 1,000,000.**
-- `play_writer` (page rounds) and the `grimoire-tui` player runs: **not started
-  this session.** These are the ones most likely to show the stricter model, so
-  they are the first thing for the next session.
-- `stop.py` power/torn-write matrix: **not started.**
+Sweeping on (280,000–340,000) turned up one more round of the same kind, seed
+`280437`. The two corrections above don't cover it: here the leftover is the
+letter `à`, from the short paragraph `éà`, with a list number `1.` and the title
+`Scene Two` in the same stretch, which together confuse the short-paragraph and
+title stripping. The re-imported book has every word and the private note is
+correctly left out, so again **no writing is lost** — it is a third false alarm
+of the checker. A fix wants the same care as the second one (the first attempt
+there regressed nine rounds), so it is left for a focused follow-up rather than
+rushed.
+
+## The second test: `play_writer`
+
+`a_page_keeps_every_word_whatever_a_writer_does`. Swept my whole share,
+**2,400,000 – 4,000,000** (8 threads, `WROS_PLAY_ALL=1`). Nine rounds had a
+fault, in four families, and **none loses words**:
+
+| Family | Seeds | What differs |
+|---|---|---|
+| `italics or bold changed · Over` | 2634554, 3294330 | after Enter over a selection, a word the writer never bolded is bold in the model |
+| `words aren't what was written · Paste` | 2442890, 3434099, 3539467 | after a paste, an italic/bold span ends in a different place |
+| `words aren't what was written · Outside` | 3040050 | same, after a paste from another program |
+| `words aren't what was written · Rub` | 2602199, 3903375 | after Backspace/Delete, a bold span ends in a different place |
+
+These are recurrences of the bold/italic page families in reports 20 and 25.
+Report 25's paste fix (`68db620a`) is still in the draft's model, so they are
+variants its `unclear()` doesn't cover.
+
+**Classification (keys, the scene file's Markdown, and the page for each are in
+the working notes).** Judged by whether a writer would be surprised:
+
+- `2442890` and `2634554`: the app's page is clean — `2.` stays plain (it was
+  typed plain), `w2` stays plain (it was never bold) — and the model is the one
+  carrying a marker it shouldn't. So these read as the **model over-marking**,
+  not app faults. The correct fix is where the model carries a style across a
+  paste/split boundary (its paste/replace code, not `newline()`); it is located
+  and written up but **not yet implemented** — it edits the shared
+  `model.rs`/`page.rs`, so it wants to be right, not rushed.
+- `2602199` (Rub): checked for a lost sign first — the `.` is present in both
+  the app and the model, so **no writing is lost**. It is the same family as
+  report 25's fault 5, which was an app fault; left for the focused follow-up
+  with a faithful minimal repro.
+- The remaining Paste/Outside/Over seeds are the same families as the above.
+
+## Where the runs stopped (my share of the split)
+
+- `play_writer` 2,400,000 – 4,000,000: **done** (families above; no lost
+  writing).
+- `play_exports` 180,000 – 340,000: done; clean but for the three checker false
+  alarms (two fixed, one — `280437` — left for follow-up). **340,000 –
+  1,000,000 not reached** (about 3.3 hours at this machine's rate, not
+  reachable in one turn).
+- The app player, `play_writer` page 150,000–400,000, and all of `stop.py` are
+  the other session's half (its write-up is `part-2.md`).
 
 ## Commits on `duet/long-runs-2`
 
@@ -99,5 +146,6 @@ b9a95f4  Don't strip a number-only chapter title out of a body word
 b3c5de9  (start point)
 ```
 
-Both are checker corrections (test-side only); no app code changed. Author
-`Claude <noreply@anthropic.com>`.
+Both are checker corrections (test-side only); no app code changed. The model
+corrections for `2442890`/`2634554` are classified and located but not yet
+committed. Author `Claude <noreply@anthropic.com>`.
