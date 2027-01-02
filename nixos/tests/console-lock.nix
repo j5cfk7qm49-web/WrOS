@@ -35,7 +35,7 @@ pkgs.testers.runNixOSTest {
     installed.succeed("test \"$(systemctl is-enabled suspend-then-hibernate.target || true)\" = masked")
     installed.succeed("test \"$(systemctl is-enabled getty@tty8.service || true)\" = masked")
     installed.succeed("test \"$(systemctl is-enabled autovt@tty8.service || true)\" = masked")
-    installed.fail("/run/current-system/sw/libexec/wros-lock assert-suspend")
+    sleep_is_refused(installed)
 
     # 3. Log in as writer on tty1 via wros-greeter and open the writing editor
     # The console session draws the editor as text on tty1, which is what the screen

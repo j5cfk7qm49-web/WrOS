@@ -210,6 +210,15 @@ rec {
         machine.shutdown()
         machine.start(allow_reboot=True)
 
+    def sleep_is_refused(machine) -> None:
+        """Nothing holds the lock. Started by systemd, as before a real sleep: run any other
+        way, the helper refuses whoever calls it and the lock is never looked at."""
+        said = machine.fail(
+            "systemd-run --wait --pipe --quiet --collect "
+            "/run/current-system/sw/libexec/wros-lock assert-suspend 2>&1"
+        )
+        assert "lock could not be verified" in said, said
+
     def log_in(machine, username: str, password: str, *, colemak: bool, console: bool = False) -> None:
         # crates/wros-greeter/src/form.rs: the form opens on an empty username field; Enter
         # moves to the password and Enter there submits. Down in the username field cycles

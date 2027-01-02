@@ -57,6 +57,10 @@ mod linux {
     const CHECKING: &str = "Checking…";
     const WRONG: &str = "That password didn't work. Try again.";
 
+    /// Keys are dropped while PAM checks. If it never answers, the lock ends as a failed one:
+    /// the check goes with this program, and the writing session closes safely.
+    const CHECK_LIMIT: Duration = Duration::from_secs(60);
+
     /// A fixed line for the journal; never typed text.
     fn log(message: &'static CStr) {
         unsafe {
@@ -323,11 +327,14 @@ mod linux {
     /// What PAM said, if it has answered.
     fn verdict(
         answer: &mpsc::Receiver<bool>,
-        _waited: Duration,
+        waited: Duration,
     ) -> Result<Option<bool>, &'static CStr> {
         match answer.try_recv() {
             Ok(accepted) => Ok(Some(accepted)),
             Err(mpsc::TryRecvError::Disconnected) => Ok(Some(false)),
+            Err(mpsc::TryRecvError::Empty) if waited >= CHECK_LIMIT => {
+                Err(c"the password check did not end")
+            }
             Err(mpsc::TryRecvError::Empty) => Ok(None),
         }
     }
