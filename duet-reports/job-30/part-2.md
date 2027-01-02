@@ -1,0 +1,88 @@
+DUET REPORT 30, part 2
+
+**3 real faults, each with a test that fails on `b3c5de9b`. None of them loses words.** Start with 2: a scene made today is enough. It is in RC36 too. The tests are on `duet/long-runs-2`, one commit for each fault, and only test files are changed there.
+
+# Stops, the app player, and the page from 150,000 to 400,000
+
+Whole parts and chapters can be renamed, moved, deleted and brought back on a network drive again, and no stop in the middle of that left anything wrong.
+
+| | Test | What the writer sees | RC36 |
+|---|---|---|---|
+| 1 | `long_runs::lines_pasted_into_a_note_in_bold_stay_bold` | A paragraph in bold or italics has a private note in it: `**Ada left. %%ask Bo%% It rained.**` They paste two lines into the note. The stars show at the start of the first line and at the end of the second, and neither line is in bold any more. The same with one line break pasted there. Enter at the same place goes well. Rare. | no |
+| 2 | `ui_tests::long_runs::a_replacement_is_undone_in_a_scene_made_today` | They make a scene, write in it, and replace a word in the whole project. Then they make another scene. `Ctrl-Z` in the outline takes that scene back, and then says "undid: replace … (1 scene changed since, left as it is)". Nobody changed it, and the new word stays in that scene only. The same in an older scene that begins with an empty line, and there `Ctrl-Y` leaves it out too. | yes |
+| 3 | `ui_tests::long_runs::a_scene_comes_back_to_its_part_when_its_chapter_was_there_for_a_moment` | They delete a scene, and then the part it was in. They bring back the chapter out of that part and undo that. Then they bring back the scene. It stands in a chapter outside every part. Without the two steps in between, its part is made for it again too. Rare. | no, it's right there |
+
+2 and 3 ran with the same steps on `v0.1.0-rc36`: 2 fails there, 3 passes. 1 is about the page with its signs hidden, which RC36 doesn't have.
+
+## Where each one is
+
+Line numbers are those of `b3c5de9b`.
+
+1. `clean::paste_into_note` in `crates/grimoire-core/src/clean.rs:1484`. Every line gets `%%` of its own, but the stars around the note aren't closed on the first line and opened again on the next: `**Ada left. %%ask Nell%%` and `%%or Cy Bo%% It rained.**`. Enter does that in the same place.
+2. `src/app.rs:5765`, where the project has been read again: `self.editor.text() != self.project.nodes[i].body`. The page has `It sank.` and the file ends with a line break, so the two differ, and `set_text` puts one more step into the scene's undo. `adopt_project_replace` (`crates/grimoire-core/src/editor.rs:592`) then finds its own step, but not as the last one, and takes that for a change by the writer. `same_words` a little further on already leaves the line break out. `update_document_editor` in `src/app/documents.rs:204` compares in the same way. With an empty line at the start, `split_frontmatter` drops it when the file is read, and then the words differ for `swap_replaced` as well.
+3. `follow_origins` in `crates/grimoire-core/src/project.rs`. When the chapter comes back from the Trash, the scene's home in `.origins` follows it to its new place. When that is undone, the chapter goes back into the Trash, and the scene's home stays where the chapter was. RC36 has no such step, so I take it that it came with the fix for fault 8 of report 25.
+
+## Seen, not counted
+
+- **Half a word in bold or italics that gets a space.** I looked for stars that nobody typed in 50,000 rounds of the page: 48 had some. In report 25 it was about 930 in 100,000. In all of them half a word, or a word right beside a digit, was in bold or italics, and then a space or another word came inside. By the page's rule such stars are shown.
+- **A footnote next to stars that show.** In `**1**2` the stars show, because a digit follows. A footnote put between them makes the 1 bold (seeds 92850 and 135905). And in `no **Ada*`, which only comes from another program, "Ada" is in italics with a star before it. A footnote right before the stars takes the italics away (135087). No words change.
+- **Done again after the stop,** two works leave one thing too many, both known from reports 21 and 25: a finished *Replace* of a project sets one more copy aside, and bringing notes back makes a second *Commonplace from Google Drive*. *The Lamp 2* doesn't come up any more.
+
+## Who was wrong: the tool
+
+Corrected, each in a commit of its own on `duet/long-runs-2`:
+
+- `f76359b`, `stop.py`. With `power` on a real disk, a new file can get the number of one that was just deleted. The tool then put the deleted file's words into it, and a scene seemed to be there twice. With a test.
+- `fdc50ff`, `player.rs`. In `一_w1_` the search doesn't find `w1`, and it shouldn't: an underscore between two letters belongs to the word (90422).
+- `bceff29`, `player.rs`. In `w4’t2` the app takes `w4` for a word, as "Don" in "Don’s", and the player didn't (114772, 134792).
+
+And `bb48c57` adds four kinds of work to `stop.py`: parts that are moved, renamed, deleted and brought back, with chapters that go to another part.
+
+**Not corrected, for whoever has `writer/model.rs`.** Two slips of the model, and I left the file alone:
+
+- **A line in a block of source.** In ```` ```typst ```` the app refuses a heading or an alignment on purpose, "this part is source · it stays as it's written". The model gives the line one. Seed 111561: writes `w4 ` at the start of the source, then Heading for line 1. Seed 124220: writes `7 ` at the start of the source, then On the right for line 2, which is the closing ```` ``` ````.
+- **Lines pasted behind a `%%` that is never closed.** The app takes it for a note that ends with its line, closes it, and makes each pasted line private. That is the rule in `what_is_pasted_into_a_note_stays_out_of_the_book`. The model shows the `%%` as words and expects it to stay. Seed 106664: types a comment, undoes once, which leaves `%%1…`, cuts from line 0 to line 1 and pastes that again. Seed 118241: the same start, and four lines from another program at the end of the line.
+
+A consequence of that rule, which I don't count because it is meant so: after `He was 100%% sure.` the rest of the line is private already, and paragraphs pasted right behind it on the same line become private too. They are in the scene, and not in the book.
+
+## What ran
+
+### Stops
+
+`stop.py` with every kind of work it knows, 19 as before and the 4 new ones, and every call of each.
+
+| Drive | `kill` | `torn` | `power` |
+|---|---|---|---|
+| an ordinary disk, 23 of 23 | 3,518 | 503 | 1,867 |
+| like exFAT, 23 of 23 | 3,839 | 537 | 1,919 |
+| like NFS, 23 of 23 | 4,578 | 419 | 1,882 |
+| plain, that can do none of it, 23 of 23 | 6,323 | 739 | 2,378 |
+
+Together 28,502 stops, 1,790 of them on parts. **No words were lost at any of them**, and nothing that WrOS had called saved was missing. The project was whole right afterwards each time. On NFS and plain drives, converting, moving home, bringing back from Drive and replacing a whole project still end in a refusal, as your list says, so their stops are on the way to it.
+
+### The app player
+
+Rounds 80,000 to 150,000, built with the debug checks on, and the whole stretch again after the corrections. I looked at every round that stood out.
+
+| | First time | Again |
+|---|---|---|
+| Fault 1 (117326, 146324) | 2 | 2 |
+| Fault 2 (106873, 123718, 144328) | 3 | 3 |
+| Fault 3 (149051) | 1 | 1 |
+| A footnote next to stars that show (92850, 135087, 135905) | 3 | 3 |
+| Slips of the model (106664, 111561, 118241, 124220) | 4 | 4 |
+| Slips of the player (90422, 114772, 134792) | 3 | 0 |
+| **Together** | **16** | **13** |
+
+### The page
+
+`play_writer` from 150,000 to 400,000 with the stricter model: 250,000 rounds, **no fault in any of them**. The rounds from 150,000 to 200,000 ran once more with `WROS_PLAY_STRAY=1`, for the stars that nobody typed.
+
+## What didn't run
+
+- `stop.py` with `cut` and `disk`, which weren't on the list this time.
+- The four drives were played on a RAM disk, "an ordinary disk" too. I had begun on a real ext4, and went over when that showed the slip with the numbers. After the correction I didn't go back to ext4 for the whole run.
+- A real power cut, a real network drive and a real exFAT stick.
+- The player past 150,000.
+
+The tests: `cargo test --locked -p grimoire-core --test long_runs` and `cargo test --locked -p grimoire-tui --bin grimoire long_runs`. The other 25 tests in those two files, from report 25 and after, pass.
