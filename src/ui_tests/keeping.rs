@@ -714,6 +714,25 @@ fn undo_does_not_cross_a_scene_that_disappeared_and_was_replaced() {
     if !shelf_home("keeping::undo_does_not_cross_a_scene_that_disappeared_and_was_replaced") {
         return;
     }
+    let mut d = reused_scene();
+    let now = d.app.editor.text();
+    d.ctrl('z');
+    assert_eq!(d.app.editor.text(), now);
+}
+
+#[test]
+fn first_edit_of_a_reused_scene_keeps_its_original_version() {
+    if !shelf_home("keeping::first_edit_of_a_reused_scene_keeps_its_original_version") {
+        return;
+    }
+    let mut d = reused_scene();
+    d.typed("New ");
+    assert!(d.app.commit_saves());
+    let kept = history::versions(&d.root, &first_scene(&d.root));
+    assert!(kept.iter().any(|v| v.text == "Fresh snow."));
+}
+
+fn reused_scene() -> Desk {
     let root = book("reused-scene", true);
     let scene = first_scene(&root);
     fs::write(&scene, "The old lantern.").unwrap();
@@ -722,15 +741,27 @@ fn undo_does_not_cross_a_scene_that_disappeared_and_was_replaced() {
     d.typed("Cold ");
     assert!(d.app.commit_saves());
     let open = |d: &mut Desk, path: &Path| {
-        let i = d.app.project.nodes.iter().position(|n| n.path == path).unwrap();
+        let i = d
+            .app
+            .project
+            .nodes
+            .iter()
+            .position(|n| n.path == path)
+            .unwrap();
         d.app.reveal(i);
         d.app.focus = Focus::Tree;
         d.key(KeyCode::Enter);
         assert_eq!(d.app.open, Some(i));
     };
-    let other = d.app.project.nodes.iter().find(|n| {
-        n.kind == grimoire_core::project::Kind::Scene && n.path != scene
-    }).unwrap().path.clone();
+    let other = d
+        .app
+        .project
+        .nodes
+        .iter()
+        .find(|n| n.kind == grimoire_core::project::Kind::Scene && n.path != scene)
+        .unwrap()
+        .path
+        .clone();
     open(&mut d, &other);
     fs::remove_file(&scene).unwrap();
     d.app.reload_tree().unwrap();
@@ -738,10 +769,8 @@ fn undo_does_not_cross_a_scene_that_disappeared_and_was_replaced() {
     fs::write(&scene, "Fresh snow.").unwrap();
     d.app.reload_tree().unwrap();
     open(&mut d, &scene);
-    let now = d.app.editor.text();
-    assert!(now.contains("Fresh snow."));
-    d.ctrl('z');
-    assert_eq!(d.app.editor.text(), now);
+    assert!(d.app.editor.text().contains("Fresh snow."));
+    d
 }
 
 #[test]
