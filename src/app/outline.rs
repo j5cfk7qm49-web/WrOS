@@ -197,6 +197,19 @@ struct Location {
     unfiled: bool,
 }
 
+/// Close what is open in `slot` once `keep` has its unsaved words. False if it has to stay.
+pub(super) fn put_away<T>(
+    slot: &mut Option<T>,
+    unsaved: impl Fn(&T) -> Option<String>,
+    keep: &mut impl FnMut(Option<String>) -> bool,
+) -> bool {
+    let kept = slot.as_ref().is_none_or(|open| keep(unsaved(open)));
+    if kept {
+        *slot = None;
+    }
+    kept
+}
+
 struct Prompt {
     command: Command,
     editor: Editor,
@@ -1174,6 +1187,33 @@ impl CommonplaceDesk {
 }
 
 impl Outline {
+    /// See [`App::put_away_notes`].
+    fn put_away_notes(
+        &mut self,
+        drafts: bool,
+        keep: &mut impl FnMut(Option<String>) -> bool,
+    ) -> bool {
+        let mut safe = true;
+        #[cfg(target_os = "linux")]
+        {
+            let pdf = super::read::pdf::capture::CaptureForm::unsaved;
+            safe &= put_away(&mut self.pdf_edit, pdf, keep);
+            let epub = super::read::epub_capture::EpubEdit::unsaved;
+            safe &= put_away(&mut self.epub_edit, epub, keep);
+        }
+        if drafts {
+            let rows = &self.rows;
+            let note = |draft: &Draft| {
+                let text = draft.editor.text();
+                let saved = |row: &OutlineRow| Some(row.id) == draft.node && row.body == text;
+                (!text.trim().is_empty() && !rows.iter().any(saved)).then_some(text)
+            };
+            safe &= put_away(&mut self.draft, note, keep);
+            safe &= put_away(&mut self.card_draft, cards::CardDraftBox::unsaved, keep);
+        }
+        safe
+    }
+
     pub(super) fn has_source_edit(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -2076,14 +2116,64 @@ impl App {
     }
 
     pub(super) fn save_outline_panes(&mut self) -> bool {
-        if !self.save_outline_note() {
+        let side = self.commonplace.active_side;
+        // One that can't be saved doesn't keep the other from it.
+        self.commonplace.select_side(!side);
+        let other = self.save_outline_note();
+        self.commonplace.select_side(side);
+        let why = (!other).then(|| self.msg.clone());
+        let saved = self.save_outline_note();
+        if saved && let Some(why) = why {
+            self.msg = why;
+        }
+        saved && other
+    }
+
+    /// [`App::save_outline_panes`] before the app or the project closes. A note on a PDF or an
+    /// EPUB isn't saved until the writer says so.
+    pub(super) fn notes_are_safe(&mut self) -> bool {
+        if !self.save_outline_panes() {
             return false;
         }
-        let side = self.commonplace.active_side;
-        self.commonplace.select_side(!side);
-        let saved = self.save_outline_note();
-        self.commonplace.select_side(side);
-        saved
+        if self.commonplace.read.has_unsaved_note() {
+            self.msg = "Finish or cancel the open note in Read first.".into();
+            return false;
+        }
+        true
+    }
+
+    /// Nobody can be asked about the notes that are open: keep their words for recovery and close
+    /// them. With `drafts`, also those in Outline that are saved on the way out, when they
+    /// couldn't be. False if some words have no safe copy.
+    pub(crate) fn put_away_notes(&mut self, drafts: bool) -> bool {
+        let (project, msg) = (&self.project, &mut self.msg);
+        let mut keep = |words: Option<String>| {
+            let Some(words) = words else { return true };
+            let kept = grimoire_core::recovery::keep_apart(project, "Note", &words);
+            if let Err(e) = &kept {
+                *msg = format!("Couldn't keep the open note: {e}");
+            }
+            kept.is_ok()
+        };
+        let desk = &mut self.commonplace;
+        let mut safe = self.review_notes.put_away(&mut keep);
+        safe &= desk.study.put_away(&mut keep);
+        #[cfg(target_os = "linux")]
+        {
+            safe &= desk.read.put_away_notes(&mut keep);
+        }
+        let panes = [&mut desk.outline, &mut desk.other_outline];
+        for outline in panes.into_iter().flatten() {
+            safe &= outline.put_away_notes(drafts, &mut keep);
+        }
+        safe
+    }
+
+    /// [`App::rescue`] when the app is about to go, with every note that is open.
+    pub(crate) fn rescue_all(&mut self) -> bool {
+        let scenes = self.rescue();
+        let notes = std::panic::AssertUnwindSafe(|| self.put_away_notes(true));
+        std::panic::catch_unwind(notes).unwrap_or(false) && scenes
     }
 
     pub fn on_desk_key(&mut self, key: KeyEvent) {

@@ -64,6 +64,8 @@ shows the fix.
 ## Your draft is safe
 
 Normal quit saves Outline drafts even if you have unplugged the open project.
+If a draft can't be saved when the window closes, its words wait for you in
+the project. See *History & recovery*.
 
 A draft remembers the note and the place you started it in. Switch views and
 come back, and it's still there. If saving fails, the draft stays open so you

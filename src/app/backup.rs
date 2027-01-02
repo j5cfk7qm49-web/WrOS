@@ -1064,8 +1064,9 @@ impl App {
     }
     /// Save and queue the final pass before tearing down a closed display.
     pub(crate) fn prepare_sync_after_close(&mut self) -> bool {
+        self.put_away_notes(false);
         if !self.save_for_exit() {
-            self.rescue();
+            self.rescue_all();
             return false;
         }
         self.final_sync_done();

@@ -383,8 +383,9 @@ pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// Keep the complete Source draft apart from the scene and its normal recovery copy.
-pub fn keep_source(p: &Project, text: &str) -> Result<()> {
+/// Keep words that no scene's own recovery copy can take: a Source draft, or a note that is open.
+/// They are offered under `name`.
+pub fn keep_apart(p: &Project, name: &str, text: &str) -> Result<()> {
     let root = &p.root;
     let here = || -> Result<()> {
         anyhow::ensure!(
@@ -393,14 +394,14 @@ pub fn keep_source(p: &Project, text: &str) -> Result<()> {
         );
         let folder = fresh_set_aside(root).join(NO_SCENE);
         verify_real_dir_chain(root, &folder, true)?;
-        write_source(&folder.join("Source.md"), text)?;
+        write_apart(&folder.join(format!("{name}.md")), text)?;
         make_sure(root, &folder)?;
         Ok(())
     };
-    here().or_else(|_| away::keep_source(p, text))
+    here().or_else(|_| away::keep_apart(p, name, text))
 }
 
-fn write_source(path: &Path, text: &str) -> Result<()> {
+fn write_apart(path: &Path, text: &str) -> Result<()> {
     let tmp = crate::atomic::stage_private(path, text.as_bytes())?;
     if let Err(e) = crate::atomic::publish_new(&tmp, path) {
         let _ = fs::remove_file(tmp);

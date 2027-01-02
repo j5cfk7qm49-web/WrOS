@@ -271,6 +271,10 @@ impl App {
             ));
             return false;
         }
+        if !self.notes_are_safe() {
+            self.power_notice(format!("{} {}", kind.refused(), self.msg));
+            return false;
+        }
         if kind == PowerWait::UpdateRestart && !self.update_staged_confirmed() {
             self.power_notice(
                 "Not restarting: the system has not confirmed a staged update. Refresh Recovery status first.",

@@ -497,7 +497,7 @@ fn main() -> Result<()> {
         Err(_) => {
             // ratatui's panic hook has already put the terminal back and
             // printed the panic. Keep every unsaved word before leaving.
-            let kept = app.rescue();
+            let kept = app.rescue_all();
             reset_terminal_modes(&mut std::io::stdout(), enhanced);
             let _ = display::suspend(&mut terminal);
             ratatui::restore();
@@ -517,7 +517,7 @@ fn main() -> Result<()> {
         }
         // The terminal or the window failed: what couldn't be saved is kept.
         res => res.map_err(|e| {
-            let kept = app.rescue();
+            let kept = app.rescue_all();
             e.context(words_after_a_crash(kept))
         }),
     };
@@ -2079,10 +2079,15 @@ fn quit_or_arm(app: &mut App, armed: &mut bool) -> bool {
     if *armed {
         // Whatever is still unsaved has to be safe somewhere first.
         app.commit_saves();
-    } else if app.try_quit() {
+    } else if app.try_quit() && app.put_away_notes(false) {
         return true;
     }
-    if !app.rescue() {
+    let kept = if *armed {
+        app.rescue_all()
+    } else {
+        app.rescue()
+    };
+    if !kept {
         *armed = false;
         app.msg =
             "couldn't save, or keep a copy to recover · copy your words somewhere safe before closing"
@@ -2116,7 +2121,8 @@ fn save_on_the_way_out(app: &mut App) -> bool {
 /// Leaving for any reason but a key (the window closed, the terminal broke):
 /// save what can be saved and keep the rest in recovery.
 fn save_or_rescue(app: &mut App) {
+    app.put_away_notes(false);
     if !app.finish_quit() {
-        app.rescue();
+        app.rescue_all();
     }
 }

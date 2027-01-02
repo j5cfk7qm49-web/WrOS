@@ -2529,9 +2529,9 @@ impl App {
         }
         // Outline is independent of the missing project.
         if self.folder_is_away() {
-            return self.words_are_safe() && self.save_outline_panes();
+            return self.words_are_safe() && self.notes_are_safe();
         }
-        if !self.commit_saves() || self.project.dirty_count() != 0 || !self.save_outline_panes() {
+        if !self.commit_saves() || self.project.dirty_count() != 0 || !self.notes_are_safe() {
             return false;
         }
         if !self.checkpoint_productivity(true) {

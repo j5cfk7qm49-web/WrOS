@@ -51,6 +51,11 @@ impl ReadPdf {
             .is_some_and(|book| book.capture.is_some())
     }
 
+    /// The note being written on the open PDF.
+    pub(super) fn capture(&mut self) -> Option<&mut Option<capture::CaptureForm>> {
+        self.book.as_mut().map(|book| &mut book.capture)
+    }
+
     pub(super) fn active(&self) -> bool {
         self.review.is_some() || self.book.is_some() || self.chooser.is_some()
     }

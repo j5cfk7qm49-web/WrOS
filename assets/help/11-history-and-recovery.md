@@ -52,6 +52,8 @@ If another WrOS window closed badly while you kept writing in the same scene, it
 
 If the scene some of those words belonged to has gone since (deleted, or renamed on another computer), they're still offered. Restoring keeps them in the Trash as a file marked *recovered*, to read, copy from, or bring back with `u`.
 
+A note you were still writing can come back this way too, under the name *Note*: one on a PDF or an EPUB, a comment in Revision notes, or the text for a card with two versions. WrOS keeps its words if the window closes or the writing app restarts before you've saved it.
+
 If WrOS reloads the outline and can no longer read a scene's file, it keeps any unsaved words for recovery and leaves the unreadable file alone.
 
 Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keystroke at launch can't lose anything.

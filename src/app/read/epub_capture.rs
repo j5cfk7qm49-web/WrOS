@@ -91,6 +91,11 @@ impl EpubEdit {
         self.form.paste(text);
     }
 
+    /// The words typed here that aren't saved.
+    pub(in crate::app) fn unsaved(&self) -> Option<String> {
+        self.form.unsaved()
+    }
+
     /// Undo or redo in the field being edited.
     pub(in crate::app) fn edit_history(&mut self, redo: bool) {
         let (editor, _) = self.form.active_editor();

@@ -224,16 +224,17 @@ fn reserve_folder(p: &Project) -> Result<PathBuf> {
     Ok(base)
 }
 
-/// A detached draft is raw Typst, never a replacement for a scene. A file at
-/// the top of a run cannot match any manuscript entry in the record.
-pub(super) fn keep_source(p: &Project, text: &str) -> Result<()> {
+/// A detached draft is raw Typst, and a note is no scene either: never a
+/// replacement for one. A file at the top of a run cannot match any
+/// manuscript entry in the record.
+pub(super) fn keep_apart(p: &Project, name: &str, text: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     let _turn = reservation()?;
     let run = reserve_folder(p)?.join(this_run());
     fs::create_dir_all(&run)?;
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    write_source(&run.join(format!("Source-{n}.md")), text)?;
+    write_apart(&run.join(format!("{name}-{n}.md")), text)?;
     make_sure(&crate::paths::data_dir(), &run)?;
     Ok(())
 }

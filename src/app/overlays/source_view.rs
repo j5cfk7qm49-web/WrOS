@@ -351,7 +351,7 @@ impl App {
             && !source.recovered
         {
             if let Err(e) =
-                grimoire_core::recovery::keep_source(&self.project, &source.editor.text())
+                grimoire_core::recovery::keep_apart(&self.project, "Source", &source.editor.text())
             {
                 self.msg = format!("Couldn't keep the source edits: {e}");
                 return false;

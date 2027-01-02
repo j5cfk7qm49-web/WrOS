@@ -142,7 +142,10 @@ Each save makes one Brain note under today with a normal link to the work.
 These notes never make study cards, even if the quote or your note looks
 like card syntax. If a save fails, the box stays open, and saving again
 doesn't make a second note. While the box is open, WrOS doesn't open
-another note or source until you save it or press Esc.
+another note or source until you save it or press Esc. It also asks you to
+finish or cancel the note before it quits, shuts down or opens another
+project. If the window closes anyway, your words wait for you in the project.
+See *History & recovery*.
 
 The note remembers the passage itself, not the screen, so it still finds
 the words after you resize read or change your type. In Outline, the note

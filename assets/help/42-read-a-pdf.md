@@ -151,7 +151,9 @@ to remove or keep it. Once you edit Quote yourself, Ctrl-H does nothing
 so your edits stay intact. If a very long selection exceeds the note
 record budget, WrOS trims highlight context and shortens the quote so
 it still saves. These notes never make study cards, even if the quote
-or your note looks like card syntax.
+or your note looks like card syntax. WrOS asks you to finish or cancel an
+open note before it quits, shuts down or opens another project. If the window
+closes anyway, your words wait for you in the project. See *History & recovery*.
 
 Saved notes keep a normal Brain link to the work and show as marks on the
 page. In Outline, press Shift-O for **Open source** to jump back to the page

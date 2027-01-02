@@ -34,6 +34,8 @@
 
 - Moving a scene still counts when revision notes need reconnecting. WrOS tells you.
 - Read aloud keeps a name like J. Smith at the start of a sentence in one piece, also when part of it is a link or bold.
+- WrOS asks about a note you're still writing on a PDF or an EPUB before it quits, shuts down or opens
+  another project. Before, the note was gone. If the window closes, WrOS offers its words the next time.
 - Changing Jellyfin or Plex tracks keeps music paused.
 - Percent signs in inline code stay as written. They can't hide a private note's warning.
 - Fixing a name keeps its possessive ending.

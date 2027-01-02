@@ -227,6 +227,29 @@ impl ReadDesk {
         self.pdf.flush()
     }
 
+    /// Close the notes being written on the open PDF and EPUB, each once `keep` has its words.
+    /// False if one of them has to stay open.
+    #[cfg(target_os = "linux")]
+    pub(super) fn put_away_notes(&mut self, keep: &mut impl FnMut(Option<String>) -> bool) -> bool {
+        let pdf = self.pdf.capture().is_none_or(|note| {
+            super::outline::put_away(note, pdf::capture::CaptureForm::unsaved, keep)
+        });
+        let form = reader::capture::EpubCaptureForm::unsaved;
+        super::outline::put_away(&mut self.epub.capture, form, keep) && pdf
+    }
+
+    /// A note on the open PDF or EPUB has words that aren't saved.
+    pub(super) fn has_unsaved_note(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let pdf = self.pdf.capture().and_then(|note| note.as_ref()?.unsaved());
+            let epub = self.epub.capture.as_ref().and_then(|note| note.unsaved());
+            pdf.or(epub).is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
+    }
+
     pub(super) fn has_input(&self) -> bool {
         #[cfg(target_os = "linux")]
         if self.pdf.editing() || self.epub.editing() {
