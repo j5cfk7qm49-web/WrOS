@@ -208,14 +208,17 @@ impl Places {
 
     fn in_row(&self, row: usize, x: f32) -> Option<At> {
         let spots = &self.spots[self.rows[row].spots.clone()];
-        let spot = spots
-            .iter()
-            .min_by(|a, b| {
-                let off = |s: &Spot| (s.x - x).max(x - s.x - s.width).max(0.0);
-                off(a).total_cmp(&off(b))
-            })
-            .copied()?;
+        let spot = spots.iter().min_by(|a, b| {
+            let off = |s: &Spot| (s.x - x).max(x - s.x - s.width).max(0.0);
+            off(a).total_cmp(&off(b))
+        })?;
         let after = (x > spot.x + spot.width / 2.0) != spot.back;
+        self.beside(row, spot, after)
+    }
+
+    /// Before or after a letter of a row, and still in that row.
+    fn beside(&self, row: usize, spot: &Spot, after: bool) -> Option<At> {
+        let spots = &self.spots[self.rows[row].spots.clone()];
         // After the space that ends a row the cursor would be in the next.
         let last = spots.iter().max_by_key(|s| s.at)?;
         let ends_here = last.at == spot.at && spot.c == ' ' && spots.len() > 1;
@@ -257,10 +260,15 @@ impl Places {
     /// The two ends of the row the cursor is in.
     pub fn ends(&self, at: At) -> Option<(At, At)> {
         let (row, _) = self.stands(at)?;
-        // Far off any paper, and still near enough to tell two letters apart.
-        const FAR: f32 = 1.0e5;
-        let (left, right) = (self.in_row(row, -FAR)?, self.in_row(row, FAR)?);
-        Some((left.min(right), left.max(right)))
+        // By what was written first and last. Where Hebrew and English share a
+        // row, neither has to be at a side of it.
+        let spots = &self.spots[self.rows[row].spots.clone()];
+        let first = spots.iter().min_by_key(|s| s.at)?;
+        let last = spots.iter().max_by_key(|s| s.at)?;
+        Some((
+            self.beside(row, first, false)?,
+            self.beside(row, last, true)?,
+        ))
     }
 
     /// The rows from one place to another in the same scene, each as far as
@@ -268,14 +276,18 @@ impl Places {
     pub fn between(&self, from: At, to: At) -> Vec<Band> {
         let mut bands = Vec::new();
         for row in &self.rows {
-            let taken = |s: &&Spot| s.at >= from && s.at < to && s.at.scene == from.scene;
+            let taken = |s: &Spot| s.at >= from && s.at < to && s.at.scene == from.scene;
             let spots = &self.spots[row.spots.clone()];
-            let left = spots.iter().filter(taken).map(|s| s.x).reduce(f32::min);
-            let right = (spots.iter().filter(taken))
-                .map(|s| s.x + s.width)
-                .reduce(f32::max);
-            if let (Some(left), Some(right)) = (left, right) {
-                bands.push(row.band(left, right));
+            // What's taken in can stand in two places, around words that aren't.
+            for run in spots.chunk_by(|a, b| taken(a) == taken(b)) {
+                if !run.first().is_some_and(taken) {
+                    continue;
+                }
+                let left = run.iter().map(|s| s.x).reduce(f32::min);
+                let right = run.iter().map(|s| s.x + s.width).reduce(f32::max);
+                if let (Some(left), Some(right)) = (left, right) {
+                    bands.push(row.band(left, right));
+                }
             }
         }
         bands
