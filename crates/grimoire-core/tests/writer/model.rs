@@ -232,13 +232,17 @@ pub fn half(p: &Para) -> bool {
 /// The same, where the quotes alone don't count: every word with them is in
 /// italics as a whole or not at all, so the page can show it.
 pub fn unclear(p: &Para) -> bool {
-    VISITS.set(VISITS.get() + p.letters.len());
+    unclear_letters(&p.letters)
+}
+
+fn unclear_letters(letters: &[Letter]) -> bool {
+    VISITS.set(VISITS.get() + letters.len());
     let word = |l: &Letter| !l.c.is_whitespace() && !l.kind.whole();
     // What came in takes the look of one side, and half a word on the other
     // side has to go with it.
     let between = || {
         let mut last = None;
-        p.letters.windows(2).any(|two| {
+        letters.windows(2).any(|two| {
             last = two[0].look.or(last);
             word(&two[0])
                 && word(&two[1])
@@ -246,9 +250,9 @@ pub fn unclear(p: &Para) -> bool {
                 && matches!((last, two[1].look), (Some(a), Some(b)) if a != b)
         })
     };
-    p.letters.iter().any(|l| "*\\".contains(l.c))
+    letters.iter().any(|l| "*\\".contains(l.c))
         || between()
-        || p.letters.windows(2).any(|two| {
+        || letters.windows(2).any(|two| {
             word(&two[0]) && word(&two[1]) && {
                 let looks = (two[0].look, two[1].look);
                 match looks {
@@ -260,21 +264,19 @@ pub fn unclear(p: &Para) -> bool {
         })
 }
 
-/// Is the word that letter `k` is in one of those? A star or a backslash can
-/// belong to any word of the paragraph.
-fn unclear_at(p: &Para, k: usize) -> bool {
+/// A star or backslash blurs the whole paragraph. Otherwise each word
+/// and the space just after it share one answer.
+fn blurred_words(p: &Para) -> Vec<bool> {
     if p.letters.iter().any(|l| "*\\".contains(l.c)) {
-        return true;
+        return vec![true; p.letters.len()];
     }
-    let gap = |l: &Letter| l.c.is_whitespace();
-    let k = k.min(p.letters.len());
-    let from = p.letters[..k].iter().rposition(gap).map_or(0, |at| at + 1);
-    let to = (p.letters[k..].iter().position(gap)).map_or(p.letters.len(), |at| k + at);
-    let word = Para {
-        letters: p.letters[from..to.max(from)].to_vec(),
-        ..p.clone()
-    };
-    unclear(&word)
+    let mut blurred = Vec::with_capacity(p.letters.len());
+    for part in p.letters.split_inclusive(|l| l.c.is_whitespace()) {
+        let end = part.len() - usize::from(part.last().unwrap().c.is_whitespace());
+        let unclear = unclear_letters(&part[..end]);
+        blurred.extend(std::iter::repeat_n(unclear, part.len()));
+    }
+    blurred
 }
 
 pub fn starless(p: &Para) -> String {
@@ -353,9 +355,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         if inside
             && p.block == Block::Text
             && matches!(w.block, Block::Number(_))
-            && let Some((n, rest)) = p.words().split_once(". ")
-            && n.chars().all(|c| c.is_ascii_digit())
-            && rest == w.words()
+            && p.words() == w.block.sign() + &w.words()
         {
             w.letters = p.letters.clone();
             w.block = Block::Text;
@@ -441,13 +441,14 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         // to do anything, and then it does nothing at all. And words that come
         // up against such a word may have to take its look, or it theirs.
         let looks = |p: &Para| p.letters.iter().map(|l| l.look).collect::<Vec<_>>();
-        let all = halved
-            && unclear(&w)
+        let ambiguous = halved && unclear(&w);
+        let all = ambiguous
             && (before.get(i)).is_none_or(|b| b.words() != w.words() || looks(b) == looks(p));
         // The key may not be able to do anything for a comment beside a footnote.
         let refused = touch[i] != Touch::No
             && (before.get(i)).is_some_and(|b| b.words() == w.words() && looks(b) == looks(p));
-        let blurred = |k: usize| all || halved && (unclear_at(p, k) || unclear_at(&w, k));
+        let words = (halved && !all).then(|| (blurred_words(p), blurred_words(&w)));
+        let blurred = |k: usize| all || words.as_ref().is_some_and(|(a, b)| a[k] || b[k]);
         for (_, (a, b)) in pairs.enumerate().filter(|(k, _)| !blurred(*k)) {
             // A comment that's cut in two, or typed beside, is one again or
             // it isn't. Nobody loses a word by that.
@@ -458,7 +459,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             // A comment beside words that only got half of it can do without.
             let shows = a.c.is_alphanumeric()
                 && !a.kind.whole()
-                && !(a.kind == Kind::Note && (refused || halved && unclear(&w)));
+                && !(a.kind == Kind::Note && (refused || ambiguous));
             if shows && b.look.is_some_and(|look| Some(look) != a.look) {
                 return fault(
                     if untouched {

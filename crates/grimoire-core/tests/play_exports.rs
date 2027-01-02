@@ -267,14 +267,24 @@ fn text_of(xml: &str, only: Option<&str>, ends: &[&str]) -> String {
     out
 }
 
-fn word_text(path: &Path) -> (String, String) {
-    let part = |name| {
-        let xml = unzipped(path, name);
-        xml.map_or(String::new(), |xml| {
-            text_of(&xml, Some("t"), &["p", "br", "tab"])
+fn word_notes(xml: &str) -> Vec<String> {
+    let doc = roxmltree::Document::parse(xml).unwrap();
+    doc.descendants()
+        .filter(|n| n.has_tag_name("footnote"))
+        .filter(|n| {
+            !n.attributes().any(|a| {
+                a.name() == "type" && matches!(a.value(), "separator" | "continuationSeparator")
+            })
         })
-    };
-    (part("word/document.xml"), part("word/footnotes.xml"))
+        .map(|note| {
+            let words: String = note
+                .descendants()
+                .filter(|n| n.has_tag_name("t"))
+                .filter_map(|n| n.text())
+                .collect();
+            bare(&words)
+        })
+        .collect()
 }
 
 fn epub_text(path: &Path) -> String {
@@ -588,11 +598,18 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
             .filter(|f| f.extension().is_some_and(|e| e == ext));
         found.next().unwrap().clone()
     };
-    let (word, below) = word_text(&file("docx"));
+    let path = file("docx");
+    let word = text_of(
+        &unzipped(&path, "word/document.xml").unwrap(),
+        Some("t"),
+        &["p", "br", "tab"],
+    );
     in_order(&word, &want, &titles, "Word").map_err(about)?;
     apart(&word, &written, "Word")?;
-    let below = bare(&below);
-    check_word_notes(&notes, &below)?;
+    let below = unzipped(&path, "word/footnotes.xml")
+        .map(|xml| word_notes(&xml))
+        .unwrap_or_default();
+    check_notes(&notes, &below, "Word")?;
     round.did("goes out as Word", String::new());
     // A note stands at the end of its chapter there.
     let epub = epub_text(&file("epub"));
@@ -655,7 +672,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
                 below.extend(prose(&page, true).1.iter().map(|words| bare(words)));
             }
         }
-        check_back_notes(&notes, &below, what)?;
+        check_notes(&notes, &below, what)?;
         let mut known = numbered(&back);
         known.extend(titles.iter().cloned());
         known.sort_by_key(|t| std::cmp::Reverse(t.len()));
@@ -681,35 +698,37 @@ fn every_word_goes_out_and_comes_back() {
     );
 }
 
-fn check_word_notes(notes: &[String], below: &str) -> Result<(), Fault> {
-    if let Some(note) = notes.iter().find(|n| !below.contains(n.as_str())) {
-        return fault("a footnote isn't in Word", format!("{note}\\n{below}"));
-    }
-    Ok(())
-}
-
-fn check_back_notes(notes: &[String], below: &[String], what: &str) -> Result<(), Fault> {
-    for note in notes {
-        if !below.iter().any(|b| b.ends_with(note.as_str())) {
-            return fault(
-                &format!("a footnote is missing in {what}"),
-                format!("{note} isn't in {below:?}"),
-            );
-        }
+fn check_notes(notes: &[String], below: &[String], what: &str) -> Result<(), Fault> {
+    let sorted = |words: &[String]| {
+        let mut words = words.to_vec();
+        words.sort_unstable();
+        words
+    };
+    if sorted(notes) != sorted(below) {
+        return fault(
+            &format!("the footnotes changed in {what}"),
+            format!("expected {notes:?}, found {below:?}"),
+        );
     }
     Ok(())
 }
 
 #[test]
 fn r14_word_note_cannot_repeat_words() {
-    assert!(check_word_notes(&["Ice".into()], "IceIce").is_err());
+    let note = "<footnote><t>Ice</t></footnote>";
+    let twice = "<footnote><t>Ice</t><t>Ice</t></footnote>";
+    let read = |notes: &str| word_notes(&format!("<footnotes>{notes}</footnotes>"));
+    let want = ["Ice".into()];
+    assert!(check_notes(&want, &read(note), "Word").is_ok());
+    assert!(check_notes(&want, &read(twice), "Word").is_err());
+    assert!(check_notes(&want, &read(&note.repeat(2)), "Word").is_err());
 }
 
 #[test]
 fn r14_imported_notes_keep_their_words_and_count() {
     let notes = ["Ice".into()];
     for back in [vec!["IceIce".into()], vec!["Ice".into(), "Ice".into()]] {
-        assert!(check_back_notes(&notes, &back, "Word").is_err());
+        assert!(check_notes(&notes, &back, "Word").is_err());
     }
-    assert!(check_back_notes(&["Ice".into(), "Ice".into()], &notes, "Word").is_err());
+    assert!(check_notes(&["Ice".into(), "Ice".into()], &notes, "Word").is_err());
 }

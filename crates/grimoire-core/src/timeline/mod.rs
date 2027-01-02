@@ -516,7 +516,7 @@ fn words_changed(diff: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sessions::tests::{cleanup, temp_dir, write};
+    use crate::sessions::tests::{clean_book, cleanup, temp_dir, write};
     use chrono::TimeZone;
     use std::path::PathBuf;
 
@@ -557,8 +557,7 @@ mod tests {
         // A history of the writer's own is theirs.
         fs::create_dir_all(root.join(".git")).unwrap();
         assert!(forget(&root).is_err());
-        cleanup(&[&root]);
-        assert!(!repo.is_symlink() && !repo.exists());
+        clean_book(&root);
     }
 
     /// A project with a timeline, and then a Git history inside it as well.
@@ -702,8 +701,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &repo).unwrap();
         let result = forget(&root);
         let owner = target.join("grimoire-book").is_file();
-        cleanup(&[&root]);
-        assert!(!repo.is_symlink() && !repo.exists());
+        clean_book(&root);
         assert!(result.is_err());
         assert!(owner);
     }
@@ -783,10 +781,6 @@ mod tests {
 
     fn subject(root: &Path) -> String {
         git(root, ["log", "-1", "--format=%s"]).text().unwrap()
-    }
-
-    fn clean_book(root: &Path) {
-        cleanup(&[root, &sessions::outside_dir(root).unwrap()]);
     }
 
     #[test]

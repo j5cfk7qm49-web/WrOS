@@ -1987,11 +1987,26 @@ pub(crate) mod tests {
 
     pub(crate) fn temp_dir(tag: &str) -> PathBuf {
         own_data();
-        let d =
-            std::env::temp_dir().join(format!("grimoire-sessions-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+        tempfile::Builder::new()
+            .prefix(&format!("grimoire-sessions-{tag}-"))
+            .tempdir()
+            .unwrap()
+            .keep()
+    }
+
+    pub(crate) fn clean_book(root: &Path) {
+        let repo = outside_dir(root).unwrap();
+        if repo.is_symlink() {
+            fs::remove_file(&repo).unwrap();
+        } else {
+            fs::remove_dir_all(&repo).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            repo.symlink_metadata().unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!root.exists());
     }
 
     #[test]
@@ -2276,9 +2291,7 @@ pub(crate) mod tests {
         write(&d, A1, &scene(12));
         assert!(has_writing(&d), "words changed");
         assert!(!has_remote(&d));
-        let repo = outside_dir(&d).unwrap();
-        let _ = fs::remove_dir_all(&d);
-        assert!(!d.exists() && repo.symlink_metadata().is_err());
+        clean_book(&d);
     }
 
     /// A session remembers where a scene was then. Coming back to it, it's
@@ -2310,7 +2323,7 @@ pub(crate) mod tests {
         let trash = d.join(".grimoire/trash/02-The-Crossing.md");
         fs::rename(d.join(native_path(moved)), trash).unwrap();
         assert_eq!(now(), None);
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     /// A timeline records what is in the Trash as well.
@@ -3003,7 +3016,7 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("Act Two, Scene One\n")
         );
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -3048,9 +3061,7 @@ pub(crate) mod tests {
             file_at(&d, "HEAD", Path::new(A1)).unwrap().unwrap(),
             revised
         );
-        let repo = outside_dir(&d).unwrap();
-        cleanup(&[&d]);
-        assert!(!d.exists() && repo.symlink_metadata().is_err());
+        clean_book(&d);
     }
 
     #[test]
@@ -3066,7 +3077,7 @@ pub(crate) mod tests {
         assert_eq!(pending_label(&d, tuesday_evening()).unwrap(), None);
         assert_eq!(commit_session(&d, tuesday_evening()).unwrap(), None);
         assert_eq!(sessions(&d, 10).unwrap().len(), 1);
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -3085,7 +3096,7 @@ pub(crate) mod tests {
         let files = committed_files(&d);
         assert!(!files.contains(&"typst/wros.typ".to_string()), "{files:?}");
         assert!(files.contains(&"typst/mine.typ".to_string()), "{files:?}");
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -3197,9 +3208,7 @@ pub(crate) mod tests {
         assert_eq!(labels[0], "Tuesday evening · Act Three · 12 words");
         assert_eq!(labels[9], "Session history begins");
         assert_eq!(sessions(&d, 3).unwrap().len(), 3);
-        let repo = outside_dir(&d).unwrap();
-        cleanup(&[&d]);
-        assert!(!d.exists() && repo.symlink_metadata().is_err());
+        clean_book(&d);
     }
 
     /// Check the pending label matches what gets committed, then return it.
@@ -3232,8 +3241,7 @@ pub(crate) mod tests {
             assert_eq!(got[0].path, native_path(A1));
             assert_eq!(got[0].kind, kind);
         }
-        let repo = outside_dir(&d).unwrap();
-        assert!(!d.exists() && repo.symlink_metadata().is_err());
+        clean_book(&d);
     }
 
     #[test]
@@ -3319,7 +3327,7 @@ pub(crate) mod tests {
         assert_eq!(got_sorted, want_sorted);
         assert!(changes(&d, "no-such-session").is_err());
         assert!(changes(&d, "--output=oops").is_err());
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -3352,7 +3360,7 @@ pub(crate) mod tests {
         assert_eq!(file_at(&d, &first, Path::new("manuscript")).unwrap(), None);
         assert!(file_at(&d, &first, Path::new("../outside.md")).is_err());
         assert!(file_at(&d, "0000000", &a1).is_err());
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -3387,7 +3395,8 @@ pub(crate) mod tests {
         );
         // Nothing new still counts as pushed.
         assert_eq!(push(&d), PushOutcome::Pushed);
-        cleanup(&[&d, &remote]);
+        clean_book(&d);
+        cleanup(&[&remote]);
     }
 
     #[test]
@@ -3414,7 +3423,7 @@ pub(crate) mod tests {
             other => panic!("expected a failure, got {other:?}"),
         }
         assert_eq!(unpushed(&d), None);
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -3468,7 +3477,7 @@ pub(crate) mod tests {
                 Err(e) => panic!("git is still holding the connection open ({e})"),
             }
         }
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -3483,7 +3492,7 @@ pub(crate) mod tests {
             run(&d, &["log", "-1", "--format=%an <%ae>"]),
             "Wren Marsh <wren@example.com>"
         );
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -3529,6 +3538,7 @@ pub(crate) mod tests {
                 .is_none()
         );
         assert_eq!(run(&outer, &["ls-files"]), "");
+        clean_book(&d);
         cleanup(&[&outer]);
     }
 

@@ -128,11 +128,10 @@ fn a_line_that_ends_in_an_open_quote_can_be_made_bold() {
     }
 }
 
-fn made_bold(_before: &[(Block, String)], e: &Editor) -> bool {
-        let words: String = shown(e).remove(0).1;
-        let bold = in_look(e, 0, 1);
-        let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
-        letters(&bold) == letters(&words)
+fn made_bold(before: &[(Block, String)], e: &Editor) -> bool {
+    let bold = in_look(e, 0, 1);
+    let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+    shown(e) == before && letters(&bold) == letters(&before[0].1)
 }
 
 #[test]
@@ -152,8 +151,10 @@ fn words_chosen_with_the_dash_before_them_can_be_made_bold() {
         ("Ada:no", 3, 6),
     ] {
         let mut e = page(text);
+        let before = shown(&e);
         choose(&mut e, (0, from), (0, to));
         e.toggle_wrap("**");
+        assert_eq!(shown(&e), before);
         assert!(in_look(&e, 0, 1).ends_with("no"), "{:?}", e.text());
     }
 }
@@ -254,10 +255,13 @@ fn an_empty_item_goes_on_again_when_the_words_above_it_do() {
 fn words_chosen_with_a_note_before_them_can_be_made_bold_and_plain_again() {
     let text = "He ran.[^1]%%sure?%%no one saw\n\n[^1]: Ada";
     let mut e = page(text);
+    let before = shown(&e);
     choose(&mut e, (0, 8), (0, 16));
     e.toggle_wrap("**");
+    assert_eq!(shown(&e), before);
     assert!(in_look(&e, 0, 1).ends_with("no"), "{:?}", e.text());
     e.toggle_wrap("**");
+    assert_eq!(shown(&e), before);
     assert_eq!(in_look(&e, 0, 1), "", "{:?}", e.text());
 }
 
