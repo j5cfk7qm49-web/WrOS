@@ -32,7 +32,8 @@ pub trait Shelf {
     fn get(&self, name: &str, size: u64, to: &Path) -> Result<()> {
         self.get_matching(name, size, to, None)
     }
-    /// Prefer the matching duplicate when the expected checksum is known.
+    /// Only the duplicate with this size whose checksum begins like this, if
+    /// that's known.
     fn get_matching(&self, name: &str, size: u64, to: &Path, sum: Option<&str>) -> Result<()>;
     /// Delete one file with this name for good, and not into a bin.
     fn delete(&self, name: &str) -> Result<()>;

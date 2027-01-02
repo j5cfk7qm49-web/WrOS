@@ -20,6 +20,20 @@ struct Spot {
     c: char,
     x: f32,
     width: f32,
+    /// It's in words that run from right to left, as in Hebrew.
+    back: bool,
+}
+
+impl Spot {
+    /// Where the cursor stands before it, and where behind it.
+    fn sides(&self) -> (f32, f32) {
+        let (left, right) = (self.x, self.x + self.width);
+        if self.back {
+            (right, left)
+        } else {
+            (left, right)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +103,9 @@ impl Places {
                 r.page == letter.page
                     // A raised or lowered glyph still belongs to this line.
                     && (r.baseline - letter.baseline).abs() < 0.5 * r.size.max(letter.size)
-                    && places.spots.last().is_some_and(|s| s.x <= letter.x + 0.5)
+                    // With Hebrew in it, a line's words can come in any order.
+                    && ((r.baseline - letter.baseline).abs() < 0.01
+                        || places.spots.last().is_some_and(|s| s.x <= letter.x + 0.5))
             });
             if !same_row {
                 let end = places.spots.len();
@@ -117,6 +133,7 @@ impl Places {
                     c: l.c,
                     x: letter.x + width * n as f32,
                     width: if whole { letter.width } else { width },
+                    back: false,
                 });
             }
             if let Some(row) = places.rows.last_mut() {
@@ -124,6 +141,20 @@ impl Places {
                 if letter.size > row.size {
                     row.baseline = letter.baseline;
                     row.size = letter.size;
+                }
+            }
+        }
+        for row in &places.rows {
+            let spots = &mut places.spots[row.spots.clone()];
+            spots.sort_by(|a, b| a.x.total_cmp(&b.x));
+            // From the left, each Hebrew letter comes before the one that was
+            // written before it.
+            for right in 1..spots.len() {
+                let (one, two) = (spots[right - 1], spots[right]);
+                let same = (one.at.scene, one.at.line) == (two.at.scene, two.at.line);
+                if same && two.to == one.at.col {
+                    spots[right - 1].back = true;
+                    spots[right].back = true;
                 }
             }
         }
@@ -138,11 +169,11 @@ impl Places {
     fn stands(&self, at: At) -> Option<(usize, f32)> {
         let row_of = |i: usize| self.rows.iter().position(|r| r.spots.contains(&i));
         let here = |s: &Spot| (s.at.scene, s.at.line) == (at.scene, at.line);
-        let before = (self.spots.iter()).rposition(|s| here(s) && s.at.col < at.col);
-        let after = self
-            .spots
-            .iter()
-            .position(|s| here(s) && s.at.col >= at.col);
+        let spots = || self.spots.iter().enumerate().filter(|(_, s)| here(s));
+        let before = spots().filter(|(_, s)| s.at.col < at.col);
+        let before = before.max_by_key(|(_, s)| s.at.col).map(|(i, _)| i);
+        let after = spots().filter(|(_, s)| s.at.col >= at.col);
+        let after = after.min_by_key(|(_, s)| s.at.col).map(|(i, _)| i);
         if let Some(b) = before {
             let (row, spot) = (row_of(b)?, self.spots[b]);
             // Between two rows: the start of the next one. A raised number is a
@@ -150,9 +181,11 @@ impl Places {
             if let Some(a) = after
                 && let Some(next) = row_of(a)
                 && next != row
-                && (spot.c == ' ' || self.spots[a].at.col > at.col || self.spots[a].x <= spot.x)
+                && (spot.c == ' '
+                    || self.spots[a].at.col > at.col
+                    || (self.spots[a].x <= spot.x) != spot.back)
             {
-                return Some((next, self.spots[a].x));
+                return Some((next, self.spots[a].sides().0));
             }
             // Spaces at the end of a row take no room there.
             let hidden = if after.is_none() {
@@ -160,11 +193,11 @@ impl Places {
             } else {
                 0
             };
-            let space = self.rows[row].size * 0.25;
-            return Some((row, spot.x + spot.width + hidden as f32 * space));
+            let space = self.rows[row].size * if spot.back { -0.25 } else { 0.25 };
+            return Some((row, spot.sides().1 + hidden as f32 * space));
         }
         let a = after?;
-        Some((row_of(a)?, self.spots[a].x))
+        Some((row_of(a)?, self.spots[a].sides().0))
     }
 
     /// A line as high as the letters, where the cursor stands.
@@ -182,10 +215,10 @@ impl Places {
                 off(a).total_cmp(&off(b))
             })
             .copied()?;
-        let after = x > spot.x + spot.width / 2.0;
+        let after = (x > spot.x + spot.width / 2.0) != spot.back;
         // After the space that ends a row the cursor would be in the next.
-        let last = spots.last().is_some_and(|s| s.at == spot.at);
-        let ends_here = last && spot.c == ' ' && spots.len() > 1;
+        let last = spots.iter().max_by_key(|s| s.at)?;
+        let ends_here = last.at == spot.at && spot.c == ' ' && spots.len() > 1;
         let col = if after && !ends_here {
             spot.to
         } else {
@@ -197,7 +230,7 @@ impl Places {
         }
         // Where a row breaks inside a word, its end is the start of the next.
         // Before its last letter the cursor stays in it.
-        spots.last().map(|last| last.at)
+        Some(last.at)
     }
 
     /// The place nearest to a point on a page.
@@ -226,7 +259,8 @@ impl Places {
         let (row, _) = self.stands(at)?;
         // Far off any paper, and still near enough to tell two letters apart.
         const FAR: f32 = 1.0e5;
-        Some((self.in_row(row, -FAR)?, self.row_from(at, 0, FAR)?))
+        let (left, right) = (self.in_row(row, -FAR)?, self.in_row(row, FAR)?);
+        Some((left.min(right), left.max(right)))
     }
 
     /// The rows from one place to another in the same scene, each as far as
@@ -251,6 +285,14 @@ impl Places {
     /// for a letter that isn't on the page yet.
     pub fn after(&self, at: At) -> Option<Band> {
         let (row, x) = self.stands(at)?;
+        // In Hebrew it's what's on the left. The page shows that itself, a
+        // moment later.
+        if self.spots[self.rows[row].spots.clone()]
+            .iter()
+            .any(|s| s.back)
+        {
+            return None;
+        }
         let end = self.spots[self.rows[row].spots.clone()]
             .iter()
             .map(|s| s.x + s.width)

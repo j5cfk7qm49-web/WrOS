@@ -117,13 +117,37 @@ impl Manifest {
         name: &str,
         there: &[Entry],
     ) -> Result<Manifest> {
-        // Its own checksum is in its name.
+        // The beginning of its own checksum is in its name.
         let mark = manifest_parts(name).map(|(_, mark)| mark);
         let good =
             |e: &&Entry| (e.sha256.as_deref().zip(mark)).is_some_and(|(s, m)| s.starts_with(m));
         let one = there.iter().find(good);
-        let sum = one.and_then(|e| e.sha256.as_deref());
-        let size = one.or(there.last()).map_or(0, |e| e.size);
+        if let Some(one) = one {
+            return Self::get_one(shelf, folder, device, name, one.size, one.sha256.as_deref());
+        }
+        // Without checksums any of them can be the good one.
+        let mut sizes: Vec<_> = there.iter().rev().map(|e| e.size).collect();
+        sizes.dedup();
+        let mut wrong = None;
+        for size in sizes {
+            let sum = mark.filter(|_| size > 0);
+            match Self::get_one(shelf, folder, device, name, size, sum) {
+                Err(e @ Trouble::Damaged(_)) => wrong = wrong.or(Some(e)),
+                done => return done,
+            }
+        }
+        Err(wrong.unwrap_or_else(|| Trouble::Damaged("it isn't there".into())))
+    }
+
+    fn get_one(
+        shelf: &dyn Shelf,
+        folder: &str,
+        device: &str,
+        name: &str,
+        size: u64,
+        sum: Option<&str>,
+    ) -> Result<Manifest> {
+        let mark = manifest_parts(name).map(|(_, mark)| mark);
         let too_big = || Trouble::Damaged("the list of a copy is too big".into());
         if size > MOST {
             return Err(too_big());

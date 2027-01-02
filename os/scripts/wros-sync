@@ -862,7 +862,7 @@ class Service:
                             digest.update(block)
                             out.write(block)
                             left -= len(block)
-                        if digest.hexdigest() == sha256:
+                        if digest.hexdigest().startswith(sha256):
                             found.append(True)
                             return
             except OSError as error:
@@ -921,7 +921,8 @@ class Service:
                 found = True
             if found is None or not stat.S_ISREG(staged.lstat().st_mode):
                 raise CopyTrouble('missing', 'It is not on Google Drive any more.')
-            if sha256 and (staged.stat().st_size != size or digests(staged)[1] != sha256):
+            # The name of a copy's list has only the beginning of its checksum.
+            if sha256 and (staged.stat().st_size != size or not digests(staged)[1].startswith(sha256)):
                 if not size or not self.copy_duplicates(at, staged, size, sha256):
                     raise CopyTrouble('missing', 'No file with that name matches the copy.')
             publish_new(staged, pinned)
