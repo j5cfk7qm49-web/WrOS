@@ -1994,6 +1994,16 @@ pub(crate) mod tests {
         d
     }
 
+    #[test]
+    fn r14_two_projects_with_the_same_tag_are_independent() {
+        let first = temp_dir("same-tag");
+        write(&first, "scene", "Ice");
+        let second = temp_dir("same-tag");
+        let words = fs::read_to_string(first.join("scene"));
+        cleanup(&[&first, &second]);
+        assert_eq!(words.unwrap(), "Ice");
+    }
+
     pub(crate) fn cleanup(dirs: &[&Path]) {
         for d in dirs {
             let _ = fs::remove_dir_all(d);
@@ -2266,7 +2276,9 @@ pub(crate) mod tests {
         write(&d, A1, &scene(12));
         assert!(has_writing(&d), "words changed");
         assert!(!has_remote(&d));
+        let repo = outside_dir(&d).unwrap();
         let _ = fs::remove_dir_all(&d);
+        assert!(!d.exists() && repo.symlink_metadata().is_err());
     }
 
     /// A session remembers where a scene was then. Coming back to it, it's
@@ -3036,7 +3048,9 @@ pub(crate) mod tests {
             file_at(&d, "HEAD", Path::new(A1)).unwrap().unwrap(),
             revised
         );
+        let repo = outside_dir(&d).unwrap();
         cleanup(&[&d]);
+        assert!(!d.exists() && repo.symlink_metadata().is_err());
     }
 
     #[test]
@@ -3183,7 +3197,9 @@ pub(crate) mod tests {
         assert_eq!(labels[0], "Tuesday evening · Act Three · 12 words");
         assert_eq!(labels[9], "Session history begins");
         assert_eq!(sessions(&d, 3).unwrap().len(), 3);
+        let repo = outside_dir(&d).unwrap();
         cleanup(&[&d]);
+        assert!(!d.exists() && repo.symlink_metadata().is_err());
     }
 
     /// Check the pending label matches what gets committed, then return it.
@@ -3216,6 +3232,8 @@ pub(crate) mod tests {
             assert_eq!(got[0].path, native_path(A1));
             assert_eq!(got[0].kind, kind);
         }
+        let repo = outside_dir(&d).unwrap();
+        assert!(!d.exists() && repo.symlink_metadata().is_err());
     }
 
     #[test]

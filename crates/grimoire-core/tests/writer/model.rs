@@ -232,6 +232,7 @@ pub fn half(p: &Para) -> bool {
 /// The same, where the quotes alone don't count: every word with them is in
 /// italics as a whole or not at all, so the page can show it.
 pub fn unclear(p: &Para) -> bool {
+    VISITS.set(VISITS.get() + p.letters.len());
     let word = |l: &Letter| !l.c.is_whitespace() && !l.kind.whole();
     // What came in takes the look of one side, and half a word on the other
     // side has to go with it.
@@ -1091,5 +1092,19 @@ impl Edit {
             self.mark(y);
         }
         true
+    }
+}
+
+thread_local! {
+    static VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[test]
+fn r14_ambiguity_work_is_linear_in_the_letters() {
+    for words in ["\u{201c}word ".repeat(500), "\u{201c}".repeat(2000)] {
+        let text = vec![Para::plain(&words)];
+        VISITS.set(0);
+        assert!(agree(&text, &text, &[Touch::Kept], &text).is_ok());
+        assert!(VISITS.get() <= 10 * text[0].letters.len());
     }
 }

@@ -120,14 +120,25 @@ fn a_cut_into_a_heading_of_signs_leaves_no_sign_of_it() {
 fn a_line_that_ends_in_an_open_quote_can_be_made_bold() {
     for text in ["*Ada* said: “", "*Ada* said—“", "*他*说：“"] {
         let mut e = page(text);
+        let before = shown(&e);
         let all = e.face(0).cells.len();
         choose(&mut e, (0, 0), (0, all));
         e.toggle_wrap("**");
-        let words: String = shown(&e).remove(0).1;
-        let bold = in_look(&e, 0, 1);
-        let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
-        assert_eq!(letters(&bold), letters(&words), "{text}: {:?}", e.text());
+        assert!(made_bold(&before, &e), "{text}: {:?}", e.text());
     }
+}
+
+fn made_bold(_before: &[(Block, String)], e: &Editor) -> bool {
+        let words: String = shown(e).remove(0).1;
+        let bold = in_look(e, 0, 1);
+        let letters = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).count();
+        letters(&bold) == letters(&words)
+}
+
+#[test]
+fn r14_bold_cannot_lose_the_italic_word() {
+    let before = shown(&page("*Ice* fell"));
+    assert!(!made_bold(&before, &page("**fell**")));
 }
 
 /// Words are chosen with the dash or colon in front of them, which stands right

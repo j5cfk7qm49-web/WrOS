@@ -592,9 +592,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
     in_order(&word, &want, &titles, "Word").map_err(about)?;
     apart(&word, &written, "Word")?;
     let below = bare(&below);
-    if let Some(note) = notes.iter().find(|n| !below.contains(n.as_str())) {
-        return fault("a footnote isn't in Word", format!("{note}\n{below}"));
-    }
+    check_word_notes(&notes, &below)?;
     round.did("goes out as Word", String::new());
     // A note stands at the end of its chapter there.
     let epub = epub_text(&file("epub"));
@@ -657,14 +655,7 @@ fn one(thread: usize, seeds: &[Seed], round: &mut Round) -> Result<(), Fault> {
                 below.extend(prose(&page, true).1.iter().map(|words| bare(words)));
             }
         }
-        for note in &notes {
-            if !below.iter().any(|b| b.ends_with(note.as_str())) {
-                return fault(
-                    &format!("a footnote is missing in {what}"),
-                    format!("{note} isn't in {below:?}\n{there}"),
-                );
-            }
-        }
+        check_back_notes(&notes, &below, what)?;
         let mut known = numbered(&back);
         known.extend(titles.iter().cloned());
         known.sort_by_key(|t| std::cmp::Reverse(t.len()));
@@ -688,4 +679,37 @@ fn every_word_goes_out_and_comes_back() {
         |seed| vec![Seed(seed.wrapping_mul(7919).wrapping_add(3))],
         play,
     );
+}
+
+fn check_word_notes(notes: &[String], below: &str) -> Result<(), Fault> {
+    if let Some(note) = notes.iter().find(|n| !below.contains(n.as_str())) {
+        return fault("a footnote isn't in Word", format!("{note}\\n{below}"));
+    }
+    Ok(())
+}
+
+fn check_back_notes(notes: &[String], below: &[String], what: &str) -> Result<(), Fault> {
+    for note in notes {
+        if !below.iter().any(|b| b.ends_with(note.as_str())) {
+            return fault(
+                &format!("a footnote is missing in {what}"),
+                format!("{note} isn't in {below:?}"),
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn r14_word_note_cannot_repeat_words() {
+    assert!(check_word_notes(&["Ice".into()], "IceIce").is_err());
+}
+
+#[test]
+fn r14_imported_notes_keep_their_words_and_count() {
+    let notes = ["Ice".into()];
+    for back in [vec!["IceIce".into()], vec!["Ice".into(), "Ice".into()]] {
+        assert!(check_back_notes(&notes, &back, "Word").is_err());
+    }
+    assert!(check_back_notes(&["Ice".into(), "Ice".into()], &notes, "Word").is_err());
 }

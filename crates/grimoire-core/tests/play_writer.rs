@@ -64,3 +64,18 @@ fn a_page_keeps_every_word_whatever_a_writer_does() {
         |_, acts, round| play(acts, round),
     );
 }
+
+#[test]
+fn r14_literal_item_keeps_its_number() {
+    use grimoire_core::clean::Block;
+    use writer::model::{Para, Touch, agree};
+    let mut want = vec![Para::plain("A"), Para::plain("C")];
+    want[0].goes_on = true;
+    want[1].block = Block::Number(1);
+    let mut page = want.clone();
+    for literal in ["1. C", "9. C", ". C", "01. C"] {
+        page[1] = Para::plain(literal);
+        let result = agree(&page, &want, &[Touch::No, Touch::Kept], &want);
+        assert_eq!(result.is_ok(), literal == "1. C", "{literal}");
+    }
+}

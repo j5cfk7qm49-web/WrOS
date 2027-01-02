@@ -558,6 +558,7 @@ mod tests {
         fs::create_dir_all(root.join(".git")).unwrap();
         assert!(forget(&root).is_err());
         cleanup(&[&root]);
+        assert!(!repo.is_symlink() && !repo.exists());
     }
 
     /// A project with a timeline, and then a Git history inside it as well.
@@ -702,6 +703,7 @@ mod tests {
         let result = forget(&root);
         let owner = target.join("grimoire-book").is_file();
         cleanup(&[&root]);
+        assert!(!repo.is_symlink() && !repo.exists());
         assert!(result.is_err());
         assert!(owner);
     }
