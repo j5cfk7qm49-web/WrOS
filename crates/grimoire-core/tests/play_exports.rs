@@ -184,12 +184,15 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
         let shorts = &want[first..i];
         let mut gap = gap.to_string();
         for title in titles {
-            // Don't strike out a title that sits inside one of the short
-            // paragraphs we expect here: a chapter titled after its number
-            // ("3" inside "w3") or a one-letter title ("é" inside "éà"). Taking
-            // it out would break the word and leave its rest looking like a word
-            // from nowhere. There the title is part of the word, not a stray.
-            if !title.is_empty() && shorts.iter().any(|w| w.contains(title.as_str())) {
+            // Don't strike out a title that sits inside the short paragraphs we
+            // expect here: a chapter titled after its number ("3" inside "w3"),
+            // a one-letter title ("é" inside "éà"), or a title that falls over
+            // the end of two that stand one behind the other ("24." across "w2"
+            // and "4.", seed 411116). Baring drops the spaces, so those short
+            // paragraphs run together in the export; compare against them joined.
+            // Taking the title out would break a word and leave its rest looking
+            // like a word from nowhere. There it is part of the word, not a stray.
+            if !title.is_empty() && shorts.concat().contains(title.as_str()) {
                 continue;
             }
             gap = gap.replace(title.as_str(), " ");
