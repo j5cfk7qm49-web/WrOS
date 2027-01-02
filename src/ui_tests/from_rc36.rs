@@ -202,6 +202,11 @@ fn a_novel_can_have_a_third_milestone() {
 /// away". Once they are "restored" from there, they are somewhere to be seen.
 #[test]
 fn recovered_words_restored_from_the_trash_can_be_seen() {
+    fn seen(d: &Desk) -> bool {
+        let nodes = &d.app.project.nodes;
+        nodes.iter().any(|n| n.body.contains("Wren lit the lamp."))
+    }
+
     let root = book("recovered-and-back", true);
     let scene = first_scene(&root);
     let kept = recovery::dir(&root).join(scene.strip_prefix(&root).unwrap());
@@ -219,12 +224,11 @@ fn recovered_words_restored_from_the_trash_can_be_seen() {
     let lamp = |i: &usize| nodes[*i].body.contains("Wren lit the lamp.");
     d.app.sel = d.app.visible.iter().position(lamp).unwrap();
     d.app.focus = Focus::Tree;
+    assert!(!seen(&d), "the words are still in the Trash");
     d.key(KeyCode::Char('u'));
     assert!(d.app.msg.contains("restored"), "{}", d.app.msg);
-    let nodes = &d.app.project.nodes;
-    let seen = nodes.iter().any(|n| n.body.contains("Wren lit the lamp."));
     let asked = matches!(d.app.overlay, Overlay::Recover { .. });
-    assert!(seen || asked, "{}", d.screen());
+    assert!(seen(&d) || asked, "{}", d.screen());
 }
 
 /// A scene came from Drive in two versions, and the writer deleted the one
