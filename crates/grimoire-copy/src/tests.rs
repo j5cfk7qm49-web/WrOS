@@ -1023,6 +1023,32 @@ fn a_broken_double_is_told_from_the_list_without_checksums() {
     }
 }
 
+/// A picture is damaged, and the next copy sends it again. Then the copy before
+/// is whole too, and it stays.
+#[test]
+fn a_file_sent_again_makes_the_copy_before_whole() {
+    for sums in [true, false] {
+        let shelf = StandIn::default();
+        shelf.sums.set(sums);
+        let with = |words: &str| files(&[(BOOK, words), ("map.png", "a map")]);
+        copy(&shelf, &files(&[(BOOK, "One.")]), "red", 1);
+        copy(&shelf, &with("Two."), "red", 2);
+        let picture = format!(
+            "projects/the-lamp/files/{}",
+            Mark::of_bytes(b"a map").sha256
+        );
+        let mut damaged = b"a map".to_vec();
+        damaged[0] ^= 1;
+        shelf.files.borrow_mut().insert(picture, vec![damaged]);
+        // The first copy has no picture, so it's whole either way.
+        copy(&shelf, &with("Three."), "red", 3);
+        let found = look(&shelf).unwrap().found;
+        let mut numbers: Vec<_> = found.iter().map(|c| c.manifest.number).collect();
+        numbers.sort();
+        assert_eq!(numbers, [2, 3], "{sums}");
+    }
+}
+
 #[test]
 fn r2_docs_two_partial_copies_keep_the_last_complete_one() {
     let shelf = StandIn::default();

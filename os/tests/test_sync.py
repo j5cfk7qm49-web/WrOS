@@ -473,6 +473,15 @@ class Sync(unittest.TestCase):
             os.close(fd)
         self.sync()
 
+    def test_a_drive_without_locks_still_syncs(self):
+        self.service.enable(str(self.book))
+        (self.book / 'notes/New.md').write_text('Words.')
+        for error in (errno.ENOLCK, errno.EOPNOTSUPP, errno.EBADF):
+            with self.subTest(error=error), \
+                    mock.patch.object(module.fcntl, 'flock', side_effect=OSError(error, 'No locks here')):
+                self.sync()
+                self.assertEqual((self.remote / 'notes/New.md').read_text(), 'Words.')
+
     def test_a_name_like_letter_from_dad_is_no_parked_copy(self):
         own = {'notes/Letter (from Dad).md': 'Dear all.', 'notes/Trip (from Oslo, 2026) notes.md': 'Snow.'}
         parked = {f'notes/ideas (from {rest}.md': 'Parked.' for rest in (

@@ -201,6 +201,25 @@ fn no_key_leads_past_a_move_or_a_forget() {
     }
 }
 
+/// Sync is off, so that isn't what leaving waits for.
+#[test]
+fn leaving_says_what_it_waits_for() {
+    let mut d = Desk::open(book("format-leave", false), 120, 40);
+    let (says, said) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &_, _| {
+        let _ = said.recv();
+        Ok(())
+    };
+    d.app.forgetting = Some(crate::backup_service::spawn_work("forget", work).unwrap());
+    assert!(!d.app.sync_enabled());
+    assert!(!d.app.sync_before_leave());
+    assert!(d.app.msg.contains("history"), "{}", d.app.msg);
+    assert!(!d.app.msg.contains("Syncing"), "{}", d.app.msg);
+    drop(says);
+    d.app.forgetting = None;
+    assert!(d.app.sync_before_leave(), "{}", d.app.msg);
+}
+
 #[test]
 fn a_copy_changed_outside_is_asked_about() {
     let mut d = Desk::open(book("format-copy", true), 120, 40);

@@ -590,6 +590,44 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.path().join("small")).unwrap(), "ink");
     }
 
+    /// The disk fills up, or the drive gives out. That says nothing about the copy.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_disk_that_cant_be_written_isnt_a_damaged_copy() {
+        use std::io::Write as _;
+        const CHILD: &str = "WROS_UNPACK_TO_A_FULL_DISK";
+        if std::env::var_os(CHILD).is_none() {
+            // No file of this process can be longer than a few KB.
+            let name = "project::tests::a_disk_that_cant_be_written_isnt_a_damaged_copy";
+            let status = std::process::Command::new("sh")
+                .args(["-c", "trap '' XFSZ; ulimit -f 8; exec \"$@\"", "sh"])
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", name, "--nocapture"])
+                .env(CHILD, "1")
+                .status();
+            assert!(status.unwrap().success());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let pack = dir.path().join("notes.zip");
+        let mut zip = zip::ZipWriter::new(File::create(&pack).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        zip.start_file("records", options).unwrap();
+        zip.write_all(&[b'a'; 64 * 1024]).unwrap();
+        drop(zip.finish().unwrap());
+        let to = dir.path().join("records");
+        let unpacked = unpack(&pack, &mut Vec::new(), u64::MAX, |_| Some(to.clone()));
+        assert!(matches!(unpacked, Err(Trouble::Here(_))), "{unpacked:?}");
+        assert!(!to.exists());
+
+        // Words in it that changed do.
+        let mut bytes = fs::read(&pack).unwrap();
+        bytes[40] ^= 0x55;
+        fs::write(&pack, bytes).unwrap();
+        let unpacked = unpack(&pack, &mut Vec::new(), u64::MAX, |_| Some(to.clone()));
+        assert!(matches!(unpacked, Err(Trouble::Damaged(_))), "{unpacked:?}");
+    }
+
     #[test]
     fn r3_large_notes_are_unpacked_in_pieces() {
         // Measure just this extraction, in a process of its own.

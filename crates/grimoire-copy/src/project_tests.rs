@@ -387,6 +387,26 @@ fn fetched(red: &mut Laptop) -> tempfile::TempDir {
     dir
 }
 
+/// A note that wasn't text goes along as a file. Somebody saves it as text just
+/// before it's sent, so the book doesn't have it yet.
+#[test]
+fn a_note_mended_while_the_copy_is_sent_comes_back() {
+    let mut red = Laptop::new();
+    let dir = fetched(&mut red);
+    let got = dir.path().join("got");
+    fs::write(got.join("files/notes/old.md"), "A café.\n").unwrap();
+    let to = dir.path().join("back");
+    assert_eq!(unfold(&got, &to).unwrap(), Vec::<String>::new());
+    let note = || fs::read_to_string(to.join("notes/old.md")).unwrap();
+    assert_eq!(note(), "A café.\n");
+    let mut store = Store::open(&to).unwrap();
+    store.take_in(true).unwrap();
+    let working = store.book.working();
+    let prose = working.prose();
+    assert_eq!(prose["notes/old.md"].typst.trim(), "A café.");
+    assert_eq!(note(), "A café.\n");
+}
+
 #[test]
 fn without_the_book_there_is_no_project() {
     let mut red = Laptop::new();
