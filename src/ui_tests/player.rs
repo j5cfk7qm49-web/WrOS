@@ -2023,3 +2023,27 @@ fn play(thread: usize, steps: &[(Step, u64)], round: &mut Round) {
 fn a_project_keeps_every_word_whatever_a_writer_does() {
     hunt("the whole desk", 12, 4, script, play);
 }
+
+#[test]
+fn r13_each_replacement_checks_for_edits_since_its_own_step() {
+    if !shelf_home("player::r13_each_replacement_checks_for_edits_since_its_own_step") {
+        return;
+    }
+    let root = small_book("replace-again");
+    let mut book = first_look(&root);
+    let id = *book.leaves.keys().next().unwrap();
+    let put = |book: &mut Book, raw| push(&mut book.leaves.get_mut(&id).unwrap().scene, raw);
+
+    put(&mut book, "blue");
+    book.stands_here(id);
+    put(&mut book, "blue sky");
+    assert!(book.written_since(id));
+
+    put(&mut book, "grey sky");
+    book.stands_here(id);
+    assert!(!book.written_since(id), "Undo must take back grey");
+    put(&mut book, "grey sky today");
+    put(&mut book, "grey sky");
+    assert!(book.written_since(id), "the same words can be typed again");
+    fs::remove_dir_all(root).unwrap();
+}
