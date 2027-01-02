@@ -78,7 +78,18 @@ fn spaced(words: &str) -> String {
     let words: Vec<&str> = (words.iter().map(String::as_str))
         .filter(|word| !word.is_empty())
         .collect();
-    words.join(" ").replace(" -", "-").replace("- ", "-")
+    let joined = words.join(" ").replace(" -", "-").replace("- ", "-");
+    // Stripping the spaces around a spaced dash can leave two dashes (`- -` ->
+    // `--`) where the page and `bare` show one, so a clean round reads as words
+    // running together (seed 805482). Collapse a run of dashes to a single one.
+    let mut out = String::new();
+    for c in joined.chars() {
+        if c == '-' && out.ends_with('-') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// No two words of `want` became one, and none became one with what's before
