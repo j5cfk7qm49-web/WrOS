@@ -1050,11 +1050,11 @@ fn a_file_sent_again_makes_the_copy_before_whole() {
 }
 
 #[test]
-fn r2_docs_two_partial_copies_keep_the_last_complete_one() {
+fn r2_docs_partial_copies_keep_the_last_complete_one_and_the_one_before() {
     let shelf = StandIn::default();
     copy(&shelf, &lamp(), "red", 1);
     let dir = tempfile::tempdir().unwrap();
-    for time in 2..=3 {
+    for time in 2..=4 {
         let mut out = outgoing(dir.path(), &lamp_later(), "red", time);
         out.title = format!("Lamp {time}");
         let map = out.files.iter_mut().find(|f| f.name == "notes/map.png");
@@ -1064,13 +1064,15 @@ fn r2_docs_two_partial_copies_keep_the_last_complete_one() {
         assert_eq!(sent.number, time as u64);
     }
     let copies = look(&shelf).unwrap().found;
-    assert_eq!(copies.len(), 2);
+    let numbers: Vec<_> = copies.iter().map(|c| c.manifest.number).collect();
+    assert_eq!(numbers, [4, 3, 1]);
+    let book = |at: usize| bring(&shelf, &copies[at].manifest).0[BOOK].clone();
+    assert_eq!(book(1), lamp_later()[BOOK], "the words of an hour ago");
     let complete = copies
         .iter()
         .find(|c| c.manifest.waiting.is_empty())
         .unwrap();
     assert_eq!(bring(&shelf, &complete.manifest).0, lamp());
-    assert!(copies.iter().any(|c| c.manifest.number == 3));
 }
 
 #[test]
@@ -1145,8 +1147,9 @@ fn r5_complete_copy_keeps_a_complete_fallback() {
         if next_generation {
             assert_eq!(copies.len(), 1, "forgotten words must not stay");
         } else {
-            assert_eq!(copies[1].manifest.number, 1);
-            assert_eq!(bring(&shelf, &copies[1].manifest), (lamp(), Vec::new()));
+            assert_eq!(copies[1].manifest.number, 2);
+            assert_eq!(copies[2].manifest.number, 1);
+            assert_eq!(bring(&shelf, &copies[2].manifest), (lamp(), Vec::new()));
         }
     }
 }
