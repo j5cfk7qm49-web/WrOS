@@ -91,7 +91,7 @@ active scene (such as a different point of view or ending).
   `Esc` returns without restoring; F1 opens this help. Changed editor revisions,
   backing files or draft metadata refuse the operation and require fresh review.
 
-Milestones are capped at 1 MiB, and scene variants at 64 MiB. When a store is full, it refuses new snapshots;
+Milestones and scene variants are capped at 64 MiB each. When a store is full, it refuses new snapshots;
 old versions are preserved. Prototype schema-1 data needs explicit migration;
 it is never rebound from old tree indices to current scenes.
 Passage comparison additionally refuses bodies over 2 MiB, more than 16,384

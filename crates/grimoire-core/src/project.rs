@@ -2267,6 +2267,19 @@ pub fn scaffold(root: &Path) -> Result<()> {
     scaffold_with(root, None, &Shape::novel())
 }
 
+/// Without settings the title is the name of the folder. A copy of the project
+/// in a folder with another name has to be told.
+pub fn keep_title(of: &Project, copy: &Path) -> Result<()> {
+    let settings = project_files::path(copy, FileKind::Settings);
+    match settings.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+        Ok(_) => return Ok(()),
+    }
+    let title = std::collections::BTreeMap::from([("title", &of.meta.title)]);
+    write_new(&settings, &toml::to_string(&title)?)
+}
+
 fn scaffold_title(root: &Path, title: Option<&str>) -> String {
     title
         .map(str::to_owned)

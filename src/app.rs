@@ -2932,6 +2932,13 @@ impl App {
                     Some(note) => format!("restored {name} · {note}"),
                     None => format!("restored {name} · {m}Z puts it back in the Trash"),
                 };
+                // Recovered words aren't in the outline. They are asked about.
+                if to.starts_with(recovery::dir(&self.project.root)) {
+                    let items = recovery::pending(&self.project);
+                    if !items.is_empty() {
+                        self.overlay = Overlay::Recover { items, sel: 0 };
+                    }
+                }
             }
             Err(e) => self.msg = format!("couldn't restore it: {e:#}"),
         }

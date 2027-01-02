@@ -483,7 +483,8 @@ impl Play {
             }
             91..=92 => {
                 w.folders[f].place = format!("manuscript/{:02}-{new}", dice.below(9));
-                w.folders.sort_by(|a, b| a.place.cmp(&b.place));
+                w.folders
+                    .sort_by(|a, b| crate::working::in_order(&a.place, &b.place));
                 "renames a chapter"
             }
             93..=94 => {

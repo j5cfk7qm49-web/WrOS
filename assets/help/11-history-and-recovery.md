@@ -45,7 +45,7 @@ Type the folder name as it appears, including a question mark if it has one. F1 
 If WrOS can't copy the permissions on a scene, it stops the save so another writer's changes are safe. If a save fails or WrOS catches an application crash, it tries to keep unsaved words in `.grimoire/recovery/`. A power cut can lose changes that have not reached disk. Next time the project opens, WrOS offers any recovery copies back:
 
 - **Restore them**: the saved versions go into each scene's history first. If one scene has several recovered copies, the newest comes back and the older ones go into its history. If the history can't be written, the scene stays as it is and the words wait.
-- **Keep the saved versions**: the recovered words go to the Trash, not away.
+- **Keep the saved versions**: the recovered words go to the Trash, not away. Take them out of the Trash and WrOS asks again.
 - **Decide later**: WrOS sets the words aside and asks again next time. You can keep writing in that scene. Saving it leaves the recovered words alone. They follow the scene if you move, rename or delete it, and come back with it if you restore it from the Trash. If the scene's name has changed since, WrOS shows both names.
 
 If another WrOS window closed badly while you kept writing in the same scene, its words are set aside too. WrOS offers them the next time you open the project.

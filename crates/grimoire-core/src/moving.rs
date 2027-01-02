@@ -551,12 +551,23 @@ pub(crate) fn place_after(
     follow: impl FnOnce(&Path, &[(PathBuf, PathBuf)]) -> usize,
 ) -> Result<Moved> {
     let dir = other.parent().context("that has no folder")?;
-    let at = tree_entries(dir)
-        .iter()
-        .position(|p| p == other)
-        .context("it isn't in its folder any more")?;
+    let there = tree_entries(dir);
+    let at = there.iter().position(|p| p == other).map_or_else(
+        || {
+            // It was deleted. Where it would be now.
+            let name = |p: &Path| {
+                p.file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string()
+            };
+            let before = |p: &&PathBuf| order_names(&name(p), &name(other)).is_lt();
+            there.iter().filter(before).count()
+        },
+        |at| at + 1,
+    );
     // Any number will do in front: it gets its own from its place.
-    place_with(root, path, format!("0-{name}"), dir, at + 1, turn, follow)
+    place_with(root, path, format!("0-{name}"), dir, at, turn, follow)
 }
 
 /// A number in front of a name, and how many digits it is written with.

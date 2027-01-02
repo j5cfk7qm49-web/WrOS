@@ -272,6 +272,7 @@ impl Validate for ReviewNotes {
         if let Some(value) = dependency::<crate::continuity::ContinuityStore>(
             root,
             ".grimoire/writingdeck/continuity.json",
+            crate::statefile::MAX_BYTES,
         )? {
             referenced.extend(value.facts.iter().filter_map(|f| f.scene_id));
             referenced.extend(value.events.iter().filter_map(|e| e.scene_id));
@@ -279,6 +280,7 @@ impl Validate for ReviewNotes {
         if let Some(value) = dependency::<crate::milestones::MilestoneStore>(
             root,
             ".grimoire/writingdeck/milestones.json",
+            crate::milestones::MILESTONE_MAX_BYTES,
         )? {
             referenced.extend(
                 value
@@ -291,12 +293,15 @@ impl Validate for ReviewNotes {
         if let Some(value) = dependency::<crate::milestones::VariantStore>(
             root,
             ".grimoire/writingdeck/variants.json",
+            crate::milestones::VARIANT_MAX_BYTES,
         )? {
             referenced.extend(value.variants.iter().map(|v| v.scene_id));
         }
-        if let Some(value) =
-            dependency::<crate::knowledge::Knowledge>(root, crate::knowledge::PATH)?
-        {
+        if let Some(value) = dependency::<crate::knowledge::Knowledge>(
+            root,
+            crate::knowledge::PATH,
+            crate::statefile::MAX_BYTES,
+        )? {
             for entry in &value.entries {
                 for version in std::iter::once(&entry.current).chain(&entry.previous) {
                     referenced.insert(version.document_id);
@@ -369,8 +374,10 @@ impl Validate for ReviewNotes {
 fn dependency<T: serde::de::DeserializeOwned + Validate>(
     root: &Path,
     relative: &str,
+    most: usize,
 ) -> Result<Option<T>> {
-    let Some(bytes) = crate::statefile::read(root, Path::new(relative)).with_context(|| {
+    let bytes = crate::statefile::read_with_limit(root, Path::new(relative), most);
+    let Some(bytes) = bytes.with_context(|| {
         format!("reading story identity references in {relative}; originals preserved")
     })?
     else {

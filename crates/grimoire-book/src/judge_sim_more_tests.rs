@@ -36,7 +36,7 @@ pub(super) struct More {
 
 /// In the order of their names, as the folder has them.
 pub(super) fn by_name(scenes: &mut [Page]) {
-    scenes.sort_by(|a, b| a.details.file.cmp(&b.details.file));
+    scenes.sort_by(|a, b| crate::working::in_order(&a.details.file, &b.details.file));
 }
 
 /// The same word in another script. Four in a row are in the same one, so

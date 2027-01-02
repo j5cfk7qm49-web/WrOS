@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 
 pub const VARIANT_MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
+/// Each one holds the whole manuscript.
+pub const MILESTONE_MAX_BYTES: usize = crate::statefile::LARGE_MAX_BYTES;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +46,12 @@ impl MilestoneStore {
     }
 
     pub fn load(book_root: &Path) -> Result<Store<Self>> {
-        crate::story_state::load(book_root, "milestones", Self::default())
+        Store::load_with_limit(
+            book_root,
+            Path::new(".grimoire/writingdeck/milestones.json"),
+            Self::default(),
+            MILESTONE_MAX_BYTES,
+        )
     }
 
     pub fn create_milestone(
@@ -209,14 +216,7 @@ impl Validate for MilestoneStore {
                 m.scene_snapshots.keys().all(|id| *id > 0),
                 "invalid document identity"
             );
-            ensure!(
-                m.total_words
-                    == m.scene_snapshots
-                        .values()
-                        .map(|s| crate::notes::count_words(s))
-                        .sum::<usize>(),
-                "milestone word count disagrees with saved snapshots"
-            );
+            // Not its word count: what counts as a word can change.
             ensure!(
                 chrono::NaiveDateTime::parse_from_str(&m.timestamp, "%Y-%m-%d %H:%M").is_ok(),
                 "invalid milestone date"

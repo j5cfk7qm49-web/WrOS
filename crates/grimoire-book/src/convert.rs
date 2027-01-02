@@ -420,6 +420,7 @@ fn make(moved: &mut Moved, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     step(Step::Checking);
     files.check(old, at, stop)?;
     same_words(old, at)?;
+    grimoire_core::project::keep_title(&source, at)?;
     #[cfg(test)]
     tests::AFTER_COMPARE.with(|add| {
         if let Some(add) = add.take() {

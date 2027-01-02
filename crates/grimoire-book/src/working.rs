@@ -13,6 +13,7 @@ use grimoire_core::book_copy::project_folder;
 use grimoire_core::typst_text::{to_working, turn};
 use grimoire_core::{project, sources, sync, titles::FOLDER_TITLE_FILE};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{ErrorKind, Read as _};
@@ -72,6 +73,8 @@ const LINK: &str = "a link to somewhere else";
 
 /// The biggest file that goes along as it is.
 const SMALL: u64 = 1024 * 1024;
+/// And of those in `DESK`, where the app lets some be as big as this.
+const LARGE: u64 = grimoire_core::statefile::LARGE_MAX_BYTES as u64;
 /// The biggest list of sources: as big as the app lets it be.
 const SOURCES: u64 = 4 * 1024 * 1024;
 
@@ -277,8 +280,23 @@ fn names(root: &Path, place: &str, out: &mut Working) -> Result<Vec<(String, boo
         }
         all.push((name, kind.is_dir()));
     }
-    all.sort();
+    all.sort_by(|a, b| in_order(&a.0, &b.0));
     Ok(all)
+}
+
+/// Two places in the order that the outline has them.
+pub(crate) fn in_order(a: &str, b: &str) -> Ordering {
+    let (mut a, mut b) = (a.split('/'), b.split('/'));
+    loop {
+        let (x, y) = match (a.next(), b.next()) {
+            (Some(x), Some(y)) => (x, y),
+            (x, y) => return x.cmp(&y),
+        };
+        let order = project::order_names(x, y).then_with(|| x.cmp(y));
+        if order.is_ne() {
+            return order;
+        }
+    }
 }
 
 fn is_link(path: &Path) -> bool {
@@ -366,6 +384,8 @@ fn small_files(root: &Path, out: &mut Working) -> Result<()> {
 fn read_small_file(root: &Path, at: &str, out: &mut Working) -> Result<()> {
     let most = if at == sources::FILENAME {
         SOURCES
+    } else if Path::new(at).starts_with(DESK) {
+        LARGE
     } else {
         SMALL
     };
@@ -445,7 +465,7 @@ pub fn working(state: &State) -> Working {
                     }
                     scenes.push(found);
                 }
-                scenes.sort_by(|a, b| a.details.file.cmp(&b.details.file));
+                scenes.sort_by(|a, b| in_order(&a.details.file, &b.details.file));
                 out.folders.push(Folder {
                     place: t.place.clone(),
                     scenes,
@@ -453,7 +473,7 @@ pub fn working(state: &State) -> Working {
             }
         }
     }
-    out.folders.sort_by(|a, b| a.place.cmp(&b.place));
+    out.folders.sort_by(|a, b| in_order(&a.place, &b.place));
     out
 }
 
