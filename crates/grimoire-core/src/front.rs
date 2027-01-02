@@ -237,30 +237,59 @@ impl<'a> Entry<'a> {
     /// Comments interleaved with a value belong to the writer. A hash at
     /// the content indentation of a block scalar is instead part of its text.
     fn comments(&self) -> String {
-        let indent = |s: &str| s.len() - s.trim_start_matches(' ').len();
-        let block = self.block();
-        let mut above = block.map_or(0, |(_, text)| self.under.len() - text.len());
-        let block = block.map(|(sign, text)| {
-            sign.bytes()
-                .find(|b| matches!(b, b'1'..=b'9'))
-                .map(|b| usize::from(b - b'0'))
-                .or_else(|| {
-                    text.lines()
-                        .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
-                        .map(indent)
-                })
-                .unwrap_or(1)
-                .max(1)
+        let block = self.block().map(|(sign, text)| {
+            let from = self.under.len() - text.len();
+            let words = from..from + block_words(sign, text).len();
+            (words, block_indent(sign, text))
         });
+        let mut at = 0;
         self.under_with_quotes()
             .filter(|(l, quoted)| {
-                let inside = above == 0 && block.is_some_and(|b| indent(l) >= b);
-                above = above.saturating_sub(l.len());
+                let inside = (block.as_ref())
+                    .is_some_and(|(words, b)| words.contains(&at) && spaces(l) >= *b);
+                at += l.len();
                 !*quoted && l.trim_start().starts_with('#') && !inside
             })
             .map(|(line, _)| line)
             .collect()
     }
+}
+
+fn spaces(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
+}
+
+/// How far in the words of a text over several lines stand.
+fn block_indent(sign: &str, text: &str) -> usize {
+    sign.bytes()
+        .find(|b| matches!(b, b'1'..=b'9'))
+        .map(|b| usize::from(b - b'0'))
+        .or_else(|| {
+            text.lines()
+                .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
+                .map(spaces)
+        })
+        .unwrap_or(1)
+        .max(1)
+}
+
+/// The words of a text over several lines. A remark that stands further left
+/// ends them, and what comes after it is remarks too.
+fn block_words<'a>(sign: &str, text: &'a str) -> &'a str {
+    let indent = block_indent(sign, text);
+    let (mut at, mut end) = (0, None);
+    for line in text.split_inclusive('\n') {
+        let words = line.trim();
+        if words.starts_with('#') {
+            if spaces(line) < indent {
+                end = end.or(Some(at));
+            }
+        } else if !words.is_empty() {
+            end = None;
+        }
+        at += line.len();
+    }
+    &text[..end.unwrap_or(at)]
 }
 
 /// The first line that says something, and what is below it.
@@ -370,8 +399,8 @@ fn is_yes_or_no(word: &str) -> bool {
 pub fn get(front: &str, key: &str) -> Option<String> {
     let entry = entry(front, key)?;
     let value = entry.value;
-    let text = if let Some((_, text)) = entry.block() {
-        in_one(text)
+    let text = if let Some((sign, text)) = entry.block() {
+        in_one(block_words(sign, text))
     } else if value.starts_with('[') {
         list_items(&entry).join(", ")
     } else if let Some(items) = items_under(&entry) {
@@ -402,8 +431,8 @@ fn list_items(entry: &Entry<'_>) -> Vec<String> {
         return items;
     }
     let lines = || lines_of(entry);
-    let mut text = if let Some((_, text)) = entry.block() {
-        in_one(text)
+    let mut text = if let Some((sign, text)) = entry.block() {
+        in_one(block_words(sign, text))
     } else {
         joined(entry)
     };

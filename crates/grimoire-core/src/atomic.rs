@@ -1028,9 +1028,17 @@ fn rename_checked(from: &Path, to: &Path) -> io::Result<()> {
 /// An unconfirmed rename may have displaced the only copy. Retire only
 /// our empty reservation. Keep the receipt if we cannot account for it.
 pub(crate) fn rename_reserved(from: &Path, to: &Path, reservation: fs::File) -> io::Result<()> {
+    #[cfg(unix)]
+    let held =
+        |file: &fs::File| same_entry(file, to) && file.metadata().is_ok_and(|m| m.len() == 0);
+    // Another program can save under that name first.
+    #[cfg(unix)]
+    if !held(&reservation) {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
     rename_checked(from, to).map_err(|error| {
         #[cfg(unix)]
-        if same_entry(&reservation, to) && reservation.metadata().is_ok_and(|m| m.len() == 0) {
+        if held(&reservation) {
             let _ = fs::remove_file(to);
             return error;
         }
@@ -1545,7 +1553,8 @@ pub(crate) fn swap_by_hand(
         Ok(Replaced::Kept(keep.clone()))
     });
     if !matches!(result, Ok(Replaced::Kept(_))) {
-        publish_new(&keep, path).map_err(|e| {
+        let back = publish_new(&keep, path).or_else(|_| give_back(&keep, path));
+        back.map_err(|e| {
             io::Error::new(
                 e.kind(),
                 format!("The previous version is in {}. {e}", keep.display()),

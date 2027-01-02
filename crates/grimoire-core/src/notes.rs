@@ -387,6 +387,7 @@ pub(crate) struct Public {
     pub text: String,
     /// Where each piece starts, here and in the scene.
     pieces: Vec<(usize, usize)>,
+    notes: Vec<(usize, usize)>,
 }
 
 impl Public {
@@ -394,9 +395,10 @@ impl Public {
         let mut public = Self {
             text: String::with_capacity(scene.len()),
             pieces: Vec::new(),
+            notes: note_ranges(scene),
         };
         let mut from = 0;
-        for (a, b) in note_ranges(scene) {
+        for (a, b) in public.notes.clone() {
             public.add(scene, from..a);
             for (i, _) in scene[a..b].match_indices(['\n', '\r']) {
                 public.add(scene, a + i..a + i + 1);
@@ -414,6 +416,12 @@ impl Public {
             self.pieces.push((self.text.len(), piece.start));
             self.text.push_str(&scene[piece]);
         }
+    }
+
+    /// Whether this place in the scene is inside a private note.
+    pub fn in_a_note(&self, at: usize) -> bool {
+        let next = self.notes.partition_point(|&(_, end)| end <= at);
+        self.notes.get(next).is_some_and(|&(start, _)| start <= at)
     }
 
     /// Where the byte at `at` is in the scene: after a note that comes before it.

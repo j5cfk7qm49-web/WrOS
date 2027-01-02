@@ -506,7 +506,7 @@ impl Line {
         if at.source || plain(text, at) {
             return line;
         }
-        if prose::is_scene_break(text) {
+        if !at.noted.from && prose::is_scene_break(text) {
             line.hide_escapes();
             return line;
         }

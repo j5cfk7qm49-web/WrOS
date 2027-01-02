@@ -116,8 +116,11 @@ impl Editor {
         if !cell.kind.whole() {
             return None;
         }
-        let chars = self.letters_of(y);
-        clean::shown(cell, &chars, &|key| self.names.get(key).cloned())
+        self.said_in(&self.letters_of(y), cell)
+    }
+
+    fn said_in(&self, letters: &[char], cell: &clean::Cell) -> Option<String> {
+        clean::shown(cell, letters, &|key| self.names.get(key).cloned())
     }
 
     fn letters_of(&self, y: usize) -> Vec<char> {
@@ -129,8 +132,11 @@ impl Editor {
     /// The columns each cell of a line takes.
     fn cell_widths(&self, y: usize, line: &Line) -> Vec<usize> {
         let mut wide = letters::widths(&line.letters());
-        for (w, cell) in wide.iter_mut().zip(&line.cells) {
-            if let Some(said) = self.said(y, cell) {
+        let cells = wide.iter_mut().zip(&line.cells);
+        let mut letters = None;
+        for (w, cell) in cells.filter(|(_, cell)| cell.kind.whole()) {
+            let letters = letters.get_or_insert_with(|| self.letters_of(y));
+            if let Some(said) = self.said_in(letters, cell) {
                 *w = letters::widths(&said.chars().collect::<Vec<_>>())
                     .iter()
                     .sum();

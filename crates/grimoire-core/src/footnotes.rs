@@ -56,10 +56,21 @@ pub fn analyze_footnotes(markdown: &str) -> FootnoteAnalysis {
                 // To the end of its last line, with a private note there. One on
                 // the next line isn't part of it.
                 let last = range.start + parsed[range.clone()].trim_end().len();
-                let end = match parsed[last..range.end].find('\n') {
+                let mut end = match parsed[last..range.end].find('\n') {
                     Some(n) => public.start(last + n) + 1,
                     None => public.start(range.end),
                 };
+                // That note can go on over more lines. They belong to it too,
+                // unless other words stand behind its end.
+                if public.in_a_note(end - 1) {
+                    let ends = parsed[last..].match_indices('\n').map(|(n, _)| last + n);
+                    let mut ends = ends.filter(|&n| !public.in_a_note(public.start(n)));
+                    let (shut, after) = (ends.next())
+                        .map_or((parsed.len(), markdown.len()), |n| (n, public.start(n) + 1));
+                    if parsed[last..shut].trim().is_empty() {
+                        end = after;
+                    }
+                }
                 analysis
                     .definition_ranges
                     .push((key.clone(), public.start(range.start)..end));

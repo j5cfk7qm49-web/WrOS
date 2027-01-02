@@ -47,25 +47,26 @@ fn shared(a: &str, b: &str) -> usize {
             0
         };
     }
-    let percent = |from: &[char], to: &[char], every| {
-        let mut there = HashMap::<u64, usize>::new();
-        for place in places(to, every) {
-            *there.entry(place).or_default() += 1;
+    let count = |text: &[char], every| {
+        let mut all = HashMap::<u64, usize>::new();
+        for place in places(text, every) {
+            *all.entry(place).or_default() += 1;
         }
-        let (mut all, mut both) = (0usize, 0usize);
-        for place in places(from, every) {
-            all += 1;
-            if let Some(left) = there.get_mut(&place)
-                && *left > 0
-            {
-                *left -= 1;
-                both += 1;
-            }
-        }
-        (both * 100).checked_div(all)
+        all
     };
-    // A text that says one thing over and over can have none of the places
-    // that are picked. Then all of them are looked at.
+    let percent = |from: &[char], to: &[char], every| {
+        let (from, to) = (count(from, every), count(to, every));
+        if every > 1 && from.len().min(to.len()) < LOOKS / 10 {
+            return None;
+        }
+        let all: usize = from.values().sum();
+        let both = from
+            .iter()
+            .map(|(place, n)| to.get(place).map_or(0, |m| *n.min(m)));
+        (both.sum::<usize>() * 100).checked_div(all)
+    };
+    // A text that says one thing over and over can have hardly any of the
+    // places that are picked. Then all of them are looked at.
     let every = (short.len() / LOOKS).max(1) as u64;
     let read = |from: &[char], to: &[char]| {
         percent(from, to, every)
