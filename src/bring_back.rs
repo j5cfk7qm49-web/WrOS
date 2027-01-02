@@ -1552,6 +1552,37 @@ mod tests {
         assert!(settled.at.join("store").is_dir());
     }
 
+    #[test]
+    fn notes_come_back_even_if_no_reading_place_can_be_put_back() {
+        let mut red = laptop(Laptop::commonplace);
+        let library = red.library();
+        let reader = &library.places[0].1;
+        fs::remove_dir_all(reader).unwrap();
+        fs::write(reader, "a file has the folder's name").unwrap();
+        let notes = red.notes();
+        let put = red.back.settle(&notes, &library.path, false).unwrap();
+        assert_eq!(put.missing_places, 1);
+        assert!(put.at.join("store").is_dir());
+        assert!(reader.is_file());
+    }
+
+    #[test]
+    fn a_full_disk_is_named_while_files_still_have_to_come() {
+        let (red, _) = waiting_for_lamps();
+        let coming = red.back.coming.clone().unwrap();
+        let (script, env) = red.drive();
+        let shelf = DriveShelf::new(script, env, Arc::default());
+        let say = Shared::default();
+        TEST_FREE.set(Some(RESERVE));
+        let full = media(&shelf, &red.back.state, coming.clone(), &say);
+        TEST_FREE.set(None);
+        let why = full.unwrap_err();
+        assert!(why.contains("room"), "{why}");
+        // Nothing was given up: it comes once there is room.
+        let room = media(&shelf, &red.back.state, coming, &say);
+        assert!(matches!(room, Ok(Got::Media { left, gone: 0 }) if left.done()));
+    }
+
     fn waiting_for_lamps() -> (Laptop, PathBuf) {
         let mut red = laptop(Laptop::commonplace);
         let library = red.library().path;

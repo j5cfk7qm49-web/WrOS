@@ -5680,6 +5680,87 @@ fn a_second_edit_before_retrying_quit_gets_a_final_copy() {
     );
 }
 
+/// The words are kept on this computer then, so nothing has to wait for them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_whose_folder_is_away_holds_up_neither_quitting_nor_shutting_down() {
+    use std::sync::{Arc, Mutex};
+    use wros_sys::{Backend, PowerAction, Reply, Request, Simulated};
+    struct Recorded(Arc<Mutex<Vec<Request>>>, Simulated);
+    impl Backend for Recorded {
+        fn request(&mut self, request: Request) -> anyhow::Result<Reply> {
+            self.0.lock().unwrap().push(request.clone());
+            self.1.request(request)
+        }
+    }
+    if !shelf_home(
+        "shell_ui_tests::a_project_whose_folder_is_away_holds_up_neither_quitting_nor_shutting_down",
+    ) {
+        return;
+    }
+    for shut_down in [false, true] {
+        let root = book(&format!("copies-away-{shut_down}"), true);
+        let mut desk = Desk::open(root.clone(), 120, 60);
+        let _drive = copy_stub(&mut desk);
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        desk.app
+            .deck
+            .use_test_backend(Box::new(Recorded(calls.clone(), Simulated::laptop())));
+        desk.app.open_system_settings();
+        wait_system(&mut desk);
+        desk.app.overlay = Overlay::None;
+        // As on a laptop, the yes isn't in the project's folder.
+        let state = tempfile::tempdir().unwrap();
+        desk.app.deck.shell.backup.copies = crate::copies::Copier::new(state.path());
+        desk.app.agree_to_copies(true);
+        wait_copies(&mut desk);
+        let away = root.with_extension("away");
+        fs::rename(&root, &away).unwrap();
+        desk.app.focus = Focus::Editor;
+        desk.typed("A lamp. ");
+        if shut_down {
+            desk.app.overlay = Overlay::Deck(Page::Power {
+                action: PowerAction::Shutdown,
+                yes: true,
+            });
+            desk.key(KeyCode::Enter);
+            assert!(desk.app.deck.power_wait.is_some(), "{}", desk.app.msg);
+            // What is written while it waits still comes first.
+            desk.app.overlay = Overlay::None;
+            desk.app.focus = Focus::Editor;
+            desk.typed("A wick. ");
+            desk.app.tick_deck();
+            assert!(desk.app.msg.contains("you went back to writing"));
+            wait_copies(&mut desk);
+            desk.app.overlay = Overlay::Deck(Page::Power {
+                action: PowerAction::Shutdown,
+                yes: true,
+            });
+            desk.key(KeyCode::Enter);
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+            while desk.app.deck.power_wait.is_some() || desk.app.deck.busy {
+                assert!(std::time::Instant::now() < end, "{}", desk.app.msg);
+                desk.app.tick_deck();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            let calls = calls.lock().unwrap();
+            assert!(
+                calls.contains(&Request::Power(PowerAction::Shutdown)),
+                "{}",
+                desk.app.msg
+            );
+        } else {
+            assert!(!desk.app.try_quit(), "the last copy comes first");
+            wait_copies(&mut desk);
+            desk.app.tick_deck();
+            assert!(desk.app.try_quit(), "{}", desk.app.msg);
+        }
+        assert!(desk.app.project.dirty_count() > 0);
+        assert!(desk.app.parting_words().is_some());
+        fs::rename(&away, &root).unwrap();
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn copy_everything_now_takes_the_words_just_typed() {
