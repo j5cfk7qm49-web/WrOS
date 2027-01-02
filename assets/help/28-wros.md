@@ -17,7 +17,9 @@ the four tiles appear in one row of outlines with full bars beneath them,
 beside the clock. Once you sign in, the same tiles wait at the top left of the
 desk.
 
-At sign-in, use your local account password. Choose **Console session** for
+At sign-in, wait for the password prompt before you type your local account
+password. WrOS discards keys still waiting from the previous prompt.
+Choose **Console session** for
 one sign-in at the text desk. WrOS opens the console desk if the graphical
 desk cannot start. After two failed starts, open **Settings › System › Display**
 and turn **Graphical session** on to try again.

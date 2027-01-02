@@ -6,6 +6,7 @@
 - Chapter and part titles keep punctuation and emoji, just like scene titles.
 - With formatting shown, paste `# A heading`, `- an item` or `> a quotation` on an empty line to give it that form. It works for one line as well as several.
 - Replacing a name keeps a raised apostrophe like ʼ.
+- At sign-in, a key or accent still waiting from one question no longer slips into the next answer.
 - Signing in again right after you sign out no longer gets stuck while the sound shuts down.
 - A note taken out of the Trash goes back to its notebook section, even if the whole section was deleted. If a name there differs only in capitals or accents, the note gets a number.
 - A new chapter beside scenes that are in no chapter goes into your project. Before, it could land outside it, where the outline doesn't show it.
