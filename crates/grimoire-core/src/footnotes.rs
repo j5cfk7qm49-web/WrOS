@@ -259,13 +259,19 @@ mod tests {
     /// A private note can go on past the line that it began in.
     #[test]
     fn a_footnotes_place_has_all_of_a_private_note_in_it() {
-        let text = "Text.[^a]\n\n[^a]: Note. %%private\nstill private%%\n\nPublic.";
-        let found = analyze_footnotes(text);
-        let (_, at) = &found.definition_ranges[0];
-        assert_eq!(
-            &text[at.clone()],
-            "[^a]: Note. %%private\nstill private%%\n"
-        );
+        for (note, rest) in [
+            ("[^a]: Note. %%private\nstill private%%\n", "\nPublic."),
+            ("[^a]: Note. %%private\n\nstill%% %%b%%\n", "%%c%%\n"),
+            ("[^a]: Note. %%private\n\nstill%%", ""),
+            ("[^a]: Note. %%private%%\n", "%%b\nc%%\n"),
+            // These words aren't the footnote's.
+            ("[^a]: Note. %%private\n", "\nstill%% Public.\n"),
+        ] {
+            let text = format!("Text.[^a]\n\n{note}{rest}");
+            let found = analyze_footnotes(&text);
+            let (_, at) = &found.definition_ranges[0];
+            assert_eq!(&text[at.clone()], note, "{text}");
+        }
     }
 
     #[test]

@@ -2513,7 +2513,7 @@ mod tests {
     fn a_note_that_moves_never_mentions_a_strangers_note() {
         for stays in [
             "> [^1]: Second.",
-            "[^1]: Second %% with half\n\n%% a comment.",
+            "[^1]: Second %% with half\n\na comment. %% And this.",
         ] {
             let text = format!(
                 "# One\n\nBo[^out] and Wren[^1].\n\n[^1]: First.\n\n\
@@ -2729,12 +2729,24 @@ mod tests {
     }
 
     #[test]
+    fn a_note_goes_to_its_mark_with_a_whole_comment() {
+        let text = "# One\n\nThe tide[^1] went out.\n\n# Two\n\nIt rained.\n\n[^1]: A note %% with\n\na comment. %%\n";
+        let d = md_file("notes-comment", text);
+        let found = chapters_of(&d);
+        assert_eq!(found[1], ("Two", vec!["It rained."]));
+        let first = found[0].1[0];
+        assert!(first.starts_with("The tide[^1] went out.\n\n[^1]: A note %% with\n"));
+        let public = crate::notes::strip_notes(first);
+        assert_eq!(public.trim(), "The tide[^1] went out.\n\n[^1]: A note");
+    }
+
+    #[test]
     fn a_comment_or_source_that_looks_like_a_note_stays_where_it_is() {
         for rest in [
             "%% [^1]: Not yet. %%",
             "```\n[^1]: Not a note.\n```",
             "> [^1]: In a quotation.",
-            "[^1]: A note %% with half\n\n%% a comment.",
+            "[^1]: A note %% with half\n\na comment. %% And this.",
         ] {
             let text = format!("# One\n\nThe tide[^1] went out.\n\n# Two\n\n{rest}\n");
             let d = md_file("notes-not", &text);
