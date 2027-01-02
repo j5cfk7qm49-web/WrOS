@@ -341,11 +341,7 @@ fn unlocking_during_a_backup_does_not_claim_a_battery_sleep() {
     desk.app.about_to_lock(false, 0);
     let mut handled = false;
     for at in [now, now + crate::battery::GRACE] {
-        assert!(
-            !desk
-                .app
-                .sleep_while_locked(false, low, at, 0, &mut handled)
-        );
+        assert!(!desk.app.sleep_while_locked(false, low, at, 0, &mut handled));
     }
     assert!(desk.app.deck.sleep_when_free);
     desk.app.on_unlocked(0);
@@ -593,7 +589,8 @@ fn battery_warnings_and_the_countdown_show_in_the_status_bar_and_notices() {
     );
     assert_eq!(desk.app.power_event(false, on(8), now + GRACE), Some(true));
     // After unlocking, the status bar says why WrOS slept.
-    desk.app.on_unlocked(0);
+    desk.app.about_to_lock(true, 0);
+    desk.app.on_unlocked(crate::app::wros::SLEPT);
     desk.draw();
     assert!(desk.app.msg.contains("battery reached its reserve"));
 }

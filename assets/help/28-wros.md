@@ -259,7 +259,7 @@ keeps the keys you typed there.
 Sleep, Restart and Shut down ask first, as they do in Settings › System ›
 Battery and power. After a yes to Sleep, you wake and unlock straight back
 into your writing. If a backup or a system task is running, WrOS locks after a
-few seconds and sleeps when it's done. Unlock before that and it stays awake.
+few seconds and sleeps when it's done. Unlock before that and it stays awake. WrOS only reports a battery sleep if the laptop slept.
 The plain-text console waits unlocked instead, and gives up after ten minutes.
 If you lock it meanwhile, WrOS only looks again once you unlock, and the ten
 minutes go on counting. It can still go to sleep after that. `Esc` cancels it.

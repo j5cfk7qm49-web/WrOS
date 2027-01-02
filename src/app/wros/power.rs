@@ -545,10 +545,19 @@ impl App {
     /// The console lock handed the session back after the writer's password.
     pub(crate) fn on_unlocked(&mut self, slept: u64) {
         let failed = self.sleep_failed(slept);
+        let still_waiting = self.deck.sleep_when_free;
         // Whoever unlocked it is here, and wants it awake.
         self.forget_sleep();
-        self.deck.slept_at_lock = None;
-        let why = self.deck.battery.unlocked();
+        let slept_here = self
+            .deck
+            .slept_at_lock
+            .take()
+            .is_some_and(|before| slept >= before.saturating_add(SLEPT));
+        let why = self
+            .deck
+            .battery
+            .unlocked()
+            .filter(|_| slept_here && !still_waiting);
         self.deck.note = if failed {
             "The laptop didn't sleep. It stayed on, and locked."
         } else {
