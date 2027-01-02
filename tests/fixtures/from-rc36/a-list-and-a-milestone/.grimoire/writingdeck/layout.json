@@ -1,0 +1,191 @@
+{
+  "version": 3,
+  "selected": 0,
+  "workspaces": [
+    {
+      "name": "Drafting",
+      "pin_ids": null,
+      "outline": true,
+      "outline_width": 30,
+      "focus": false,
+      "primary": {
+        "document": "manuscript/01-The-list.md",
+        "line": 0,
+        "column": 15,
+        "scroll": 0,
+        "anchor": [
+          0,
+          0
+        ]
+      },
+      "secondary": null,
+      "secondary_visible": false,
+      "secondary_percent": 40,
+      "active_editor": "primary"
+    },
+    {
+      "name": "Planning",
+      "pin_ids": null,
+      "outline": true,
+      "outline_width": 30,
+      "focus": false,
+      "primary": {
+        "document": null,
+        "line": 0,
+        "column": 0,
+        "scroll": 0,
+        "anchor": null
+      },
+      "secondary": null,
+      "secondary_visible": false,
+      "secondary_percent": 40,
+      "active_editor": "primary"
+    },
+    {
+      "name": "Research",
+      "pin_ids": null,
+      "outline": true,
+      "outline_width": 30,
+      "focus": false,
+      "primary": {
+        "document": null,
+        "line": 0,
+        "column": 0,
+        "scroll": 0,
+        "anchor": null
+      },
+      "secondary": null,
+      "secondary_visible": false,
+      "secondary_percent": 40,
+      "active_editor": "primary"
+    },
+    {
+      "name": "Revision",
+      "pin_ids": null,
+      "outline": true,
+      "outline_width": 30,
+      "focus": false,
+      "primary": {
+        "document": null,
+        "line": 0,
+        "column": 0,
+        "scroll": 0,
+        "anchor": null
+      },
+      "secondary": null,
+      "secondary_visible": false,
+      "secondary_percent": 40,
+      "active_editor": "primary"
+    },
+    {
+      "name": "Focus",
+      "pin_ids": null,
+      "outline": false,
+      "outline_width": 30,
+      "focus": true,
+      "primary": {
+        "document": null,
+        "line": 0,
+        "column": 0,
+        "scroll": 0,
+        "anchor": null
+      },
+      "secondary": null,
+      "secondary_visible": false,
+      "secondary_percent": 40,
+      "active_editor": "primary"
+    }
+  ],
+  "dashboard": [
+    {
+      "widget": "resume",
+      "visible": true
+    },
+    {
+      "widget": "manuscript",
+      "visible": true
+    },
+    {
+      "widget": "daily-goal",
+      "visible": true
+    },
+    {
+      "widget": "novel-goal",
+      "visible": true
+    },
+    {
+      "widget": "weekly-progress",
+      "visible": true
+    },
+    {
+      "widget": "sprint",
+      "visible": true
+    },
+    {
+      "widget": "recent-scenes",
+      "visible": true
+    },
+    {
+      "widget": "pins",
+      "visible": true
+    },
+    {
+      "widget": "journal",
+      "visible": true
+    },
+    {
+      "widget": "scratchpad",
+      "visible": true
+    },
+    {
+      "widget": "handoff",
+      "visible": true
+    },
+    {
+      "widget": "battery",
+      "visible": true
+    },
+    {
+      "widget": "backup",
+      "visible": true
+    },
+    {
+      "widget": "system",
+      "visible": true
+    },
+    {
+      "widget": "accounting",
+      "visible": true
+    },
+    {
+      "widget": "advanced-goals",
+      "visible": true
+    },
+    {
+      "widget": "calendar",
+      "visible": true
+    },
+    {
+      "widget": "advanced-sprints",
+      "visible": true
+    },
+    {
+      "widget": "achievements",
+      "visible": true
+    },
+    {
+      "widget": "daily-challenges",
+      "visible": true
+    },
+    {
+      "widget": "story-spark",
+      "visible": true
+    },
+    {
+      "widget": "revision",
+      "visible": true
+    }
+  ],
+  "launch_dashboard": false,
+  "low_power": false
+}

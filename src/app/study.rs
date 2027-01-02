@@ -310,6 +310,16 @@ pub(super) struct StudyDesk {
 }
 
 impl StudyDesk {
+    /// Close a conflict once `keep` has the text written for it. Its versions are in the library.
+    pub(super) fn put_away(&mut self, keep: &mut impl FnMut(Option<String>) -> bool) -> bool {
+        let unsaved = |c: &ConflictReview| {
+            let text = c.editor.text();
+            let known = c.options.iter().any(|option| option.text == text);
+            (!known && !text.trim().is_empty()).then_some(text)
+        };
+        super::outline::put_away(&mut self.conflict, unsaved, keep)
+    }
+
     pub(super) fn has_input(&self) -> bool {
         self.input.is_some()
             || self.date_question.is_some()

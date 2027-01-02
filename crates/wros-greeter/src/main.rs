@@ -163,7 +163,7 @@ mod linux {
                 } => {
                     queued.clear();
                     presenter
-                        .drain_input()
+                        .drain_prompt_input()
                         .map_err(|_| "wayland input drain failed")
                 }
                 Self::Console(_) => drain_console_input(),

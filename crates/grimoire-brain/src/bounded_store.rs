@@ -104,61 +104,41 @@ pub struct PagedBrain {
 }
 
 #[cfg(target_os = "linux")]
-fn remove_repair_link(
+fn retire_repair_link(
     kept: &crate::library::epub::Directory<'_>,
     name: &str,
-) -> std::io::Result<()> {
-    match std::fs::remove_file(kept.fd_path().join(name)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
+    hash: &str,
+    expected: &publication::Inode,
+) -> Result<()> {
+    // Only unlink a checked private leaf with another surviving link.
+    if !filing::retire_detach(kept, name, expected, true)? {
+        filing::keep_in(kept, kept, name, hash)?;
     }
+    Ok(())
 }
 
-// After an interrupted exchange the staging name may hold the only copy
-// of an outside replacement. Preserve it before retrying cleanup.
+// A crash can leave either the pending name or a private cleanup leaf.
+// Without a live descriptor, keep both rather than guessing which was ours.
 #[cfg(target_os = "linux")]
 fn retry_repair_link(
     root: &crate::library::epub::Directory<'_>,
     kept: &crate::library::epub::Directory<'_>,
     hash: &str,
-) -> std::io::Result<()> {
-    use std::os::unix::fs::MetadataExt;
+) -> Result<()> {
     let name = format!(".{hash}.replace.pending");
-    let pending = match std::fs::symlink_metadata(kept.fd_path().join(&name)) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+    let preserve = |entry: &str, _| filing::keep_in(kept, kept, entry, hash);
+    filing::recover_cleanup(kept, &name, &name, &preserve)?;
+    match std::fs::symlink_metadata(kept.fd_path().join(&name)) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
         result => result?,
     };
-    // Even if the replacement now verifies, the exchange may not have
-    // reached disk. Keep the staging name until both sides are durable.
     match root.child(std::ffi::OsStr::new("files"), false) {
         Ok(files) => files.file.sync_all()?,
-        // A restore can omit the whole directory. Preserve the displaced
-        // entry and let normal backup verification report the missing copy.
         Err(e) if e.kind() == ErrorKind::NotFound => root.file.sync_all()?,
-        Err(e) => return Err(e),
+        Err(e) => return Err(e.into()),
     }
     kept.file.sync_all()?;
-    for entry in std::fs::read_dir(kept.fd_path())? {
-        let entry = entry?;
-        if entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(&format!("{hash}."))
-        {
-            let saved = std::fs::symlink_metadata(entry.path())?;
-            if saved.dev() == pending.dev() && saved.ino() == pending.ino() {
-                remove_repair_link(kept, &name)?;
-                return kept.file.sync_all();
-            }
-        }
-    }
-    for n in 0_u32.. {
-        match kept.rename(&name, kept, &format!("{hash}.{n}")) {
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            result => return result,
-        }
-    }
-    unreachable!()
+    preserve(&name, true)
 }
 
 impl PagedBrain {
@@ -211,9 +191,12 @@ impl PagedBrain {
                 if let Some(hash) = name
                     .to_str()
                     .and_then(|n| n.strip_prefix('.'))
-                    .and_then(|n| n.strip_suffix(".replace.pending"))
-                    && hash.len() == 64
-                    && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    .and_then(|n| {
+                        n.strip_suffix(".cleanup")
+                            .unwrap_or(n)
+                            .strip_suffix(".replace.pending")
+                    })
+                    && crate::pdf_reference::is_valid_sha256(hash)
                     && let Ok(_guard) = self.journal.lock_library_publication()
                 {
                     let _ = retry_repair_link(&root, &kept, hash);

@@ -10,6 +10,15 @@ pub(crate) fn load<T: Validate + Serialize + DeserializeOwned + Clone>(
     stem: &str,
     default: T,
 ) -> Result<Store<T>> {
+    load_with_limit(root, stem, default, crate::statefile::MAX_BYTES)
+}
+
+pub(crate) fn load_with_limit<T: Validate + Serialize + DeserializeOwned + Clone>(
+    root: &Path,
+    stem: &str,
+    default: T,
+    most: usize,
+) -> Result<Store<T>> {
     match std::fs::symlink_metadata(root.join(format!(".grimoire/{stem}.json"))) {
         Ok(_) => {
             anyhow::bail!("legacy story metadata exists; original preserved; migration required")
@@ -17,10 +26,11 @@ pub(crate) fn load<T: Validate + Serialize + DeserializeOwned + Clone>(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.into()),
     }
-    Store::load(
+    Store::load_with_limit(
         root,
         Path::new(&format!(".grimoire/writingdeck/{stem}.json")),
         default,
+        most,
     )
 }
 
@@ -60,7 +70,7 @@ mod tests {
         open: impl Fn(&Path) -> Result<Store<T>>,
     ) {
         let root = std::env::temp_dir().join(format!("wros-story-{stem}-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(root.join("manuscript")).unwrap();
         let mut store = open(&root).unwrap();
         assert!(!store.exists());
         store.update(|_| Ok(())).unwrap();

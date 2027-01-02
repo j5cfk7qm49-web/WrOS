@@ -132,8 +132,15 @@ connect Google Drive, open the project and choose **Sync this project with Googl
 (readable files)** in Settings › Backups and accounts › Backups. Anyone with access to the Google account can
 read those copies. While on, the Backups screen shows the last result ("Synced 14:02 ·
 1 up, 0 down, 0 deleted"), **Sync now**, and **Stop syncing this project**, which leaves
-the Drive copies in place. See [sync](SYNC_AND_BACKUP.md#readable-google-drive-sync) for
-history, conflicts and the delete guard.
+the Drive copies in place.
+
+Drive keeps earlier versions when WrOS updates a file. Look under **Manage versions** in Drive.
+If you change a scene here and on Drive, WrOS puts the Drive copy beside yours. If it has a
+shared version to compare and the edits are in different paragraphs, WrOS merges them
+automatically and moves the extra copy to the Trash. It waits if the open project has unsaved
+edits. If the changes clash or WrOS has no shared version, the copy stays beside yours for review.
+WrOS asks before deleting more than five files or deleting files when one side is empty.
+Choose **Sync and delete … files** only if you meant to delete them.
 
 ## Commonplace backup and recovery
 

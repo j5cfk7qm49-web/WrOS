@@ -39,9 +39,9 @@ pub enum Section {
 /// part, and any scenes beside them are loose scenes of that part. Depth alone lies as soon as someone skips the part level.
 ///
 /// An empty folder has nothing inside to judge by, and a chapter is always
-/// empty the moment it's made. So it goes by its name first ("Chapter Two",
-/// "Part Two"), then by where it sits: inside another folder it's a chapter,
-/// at the top it matches its neighbours.
+/// empty the moment it's made. So it goes by where it sits: inside another
+/// folder it's a chapter. At the top it goes by its name ("Chapter Two",
+/// "Part Two"), and then it matches its neighbours.
 pub fn section_of(p: &Project, idx: usize) -> Section {
     let n = &p.nodes[idx];
     if n.kind == Kind::Scene {
@@ -56,38 +56,63 @@ pub fn section_of(p: &Project, idx: usize) -> Section {
     if holds(idx, Kind::Scene) {
         return Section::Chapter;
     }
-    // A book that calls its parts Acts says "Act One" here, so the label from
-    // novel.toml counts alongside the default word.
-    match n.title.to_lowercase().split_whitespace().next() {
-        Some("chapter") => return Section::Chapter,
-        Some("page") | Some("part") => return Section::Part,
-        Some(w) if w == p.meta.part_noun() => return Section::Part,
-        _ => {}
-    }
     let parent = n.path.parent();
-    if p.nodes
+    let nested = p
+        .nodes
         .iter()
-        .any(|m| m.kind == Kind::Container && Some(m.path.as_path()) == parent)
-    {
-        return Section::Chapter;
-    }
-    let neighbours: Vec<usize> = (0..p.nodes.len())
+        .any(|m| m.kind == Kind::Container && Some(m.path.as_path()) == parent);
+    let neighbours = (0..p.nodes.len())
         .filter(|&i| {
             i != idx && p.nodes[i].kind == Kind::Container && p.nodes[i].path.parent() == parent
         })
-        .collect();
-    if neighbours.iter().any(|&i| holds(i, Kind::Container)) {
-        Section::Part
-    } else if neighbours.iter().any(|&i| holds(i, Kind::Scene)) {
-        Section::Chapter
-    } else {
-        Section::Part
+        .map(|i| {
+            if holds(i, Kind::Container) {
+                Section::Part
+            } else if holds(i, Kind::Scene) {
+                Section::Chapter
+            } else {
+                Section::Scene
+            }
+        });
+    empty_section(&n.title, &p.meta, nested, neighbours)
+}
+
+/// An empty folder in another one is a chapter. At the top its name says what
+/// it is, and then its neighbours.
+pub(crate) fn empty_section(
+    title: &str,
+    meta: &crate::project::ProjectMeta,
+    nested: bool,
+    neighbours: impl Iterator<Item = Section>,
+) -> Section {
+    // There are no parts in parts, whatever the chapter is called.
+    if nested {
+        return Section::Chapter;
     }
+    match title.to_lowercase().split_whitespace().next() {
+        Some("chapter") => return Section::Chapter,
+        Some("page") | Some("part") => return Section::Part,
+        Some(w) if w.eq_ignore_ascii_case(meta.chapter_word()) => return Section::Chapter,
+        Some(w) if w == meta.part_noun() => return Section::Part,
+        _ if crate::export::is_unnumbered(title) => return Section::Chapter,
+        _ => {}
+    }
+    let mut section = Section::Part;
+    for neighbour in neighbours {
+        match neighbour {
+            Section::Part => return Section::Part,
+            Section::Chapter => section = Section::Chapter,
+            Section::Scene => {}
+        }
+    }
+    section
 }
 
 /// "Chapter" and 2 make "Chapter Two" — how the book names its own divisions,
 /// both when one is created and when the template lays them out.
 pub fn numbered(what: &str, n: usize) -> String {
+    #[cfg(test)]
+    NUMBERED.set(NUMBERED.get() + 1);
     let word: Vec<String> = spell(n)
         .split('-')
         .map(|w| {
@@ -100,6 +125,9 @@ pub fn numbered(what: &str, n: usize) -> String {
         .collect();
     format!("{what} {}", word.join("-"))
 }
+
+#[cfg(test)]
+thread_local! { pub(crate) static NUMBERED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
 pub fn project_file(root: &Path) -> PathBuf {
     root.join("project.md")
@@ -190,6 +218,11 @@ pub fn spell(n: usize) -> String {
 /// Regenerate the managed block, leaving everything the author wrote alone.
 pub fn write_project_file(p: &Project) -> Result<PathBuf> {
     let path = project_file(&p.root);
+    if crate::project::icloud_stub(&path).exists() {
+        anyhow::bail!(
+            "project.md is still in iCloud, so the map wasn't updated (your notes in it are safe)"
+        );
+    }
     // Only a file that isn't there starts fresh. One that can't be read (not
     // UTF-8, or online-only and offline) is the author's, so nothing is written.
     let existing = match std::fs::read_to_string(&path) {
@@ -243,7 +276,7 @@ fn structure_block(p: &Project) -> String {
     let _ = writeln!(s, "{BEGIN}");
     let _ = writeln!(
         s,
-        "*Map of the project — regenerated by Grimoire. Edits inside this block are overwritten.*\n"
+        "*A map of the project, drawn by Grimoire. Anything you write inside this block is drawn over the next time.*\n"
     );
 
     let total = p.total_words();
@@ -269,7 +302,8 @@ fn structure_block(p: &Project) -> String {
     if excluded > 0 {
         let _ = writeln!(
             s,
-            "\n> {excluded} scene(s) marked `compile: false` — in the tree, out of the manuscript."
+            "\n> {excluded} scene{} left out of exports (`compile: false`).",
+            if excluded == 1 { "" } else { "s" }
         );
     }
 
@@ -323,7 +357,7 @@ fn emit(p: &Project, idx: usize, s: &mut String) {
         }
         Section::Chapter => {
             let w = p.subtree_words(idx);
-            let _ = writeln!(s, "#### {} — {} words\n", n.title, commas(w));
+            let _ = writeln!(s, "#### {} · {} words\n", n.title, commas(w));
             for &c in &n.children {
                 emit(p, c, s);
             }
@@ -371,6 +405,8 @@ pub struct Compiled {
     pub chapters: usize,
     pub scenes: usize,
     pub skipped: usize,
+    /// The last one, if somebody worked in it. See [`crate::made`].
+    pub kept: Option<PathBuf>,
 }
 
 /// Assemble the draft into one Markdown file in standard manuscript shape.
@@ -385,7 +421,7 @@ pub fn compile(p: &Project) -> Result<Compiled> {
     let path = p
         .root
         .join(format!("{}-manuscript.md", crate::export::slug(book.name)));
-    crate::atomic::write_text(&path, &crate::export::markdown(&book))?;
+    let kept = crate::made::put(&p.root, &path, crate::export::markdown(&book).as_bytes())?;
 
     Ok(Compiled {
         path,
@@ -393,6 +429,7 @@ pub fn compile(p: &Project) -> Result<Compiled> {
         chapters: book.chapters,
         scenes: book.scenes,
         skipped: book.skipped,
+        kept,
     })
 }
 
@@ -432,8 +469,14 @@ mod tests {
         let p = Project::load(&d).unwrap();
         assert!(write_project_file(&p).is_err());
         assert_eq!(fs::read(&map).unwrap(), bytes, "nothing written");
-        // Missing is fine: it starts fresh.
+        // Not downloaded: a hidden file stands in its place.
         fs::remove_file(&map).unwrap();
+        let stub = d.join(".project.md.icloud");
+        fs::write(&stub, "stub").unwrap();
+        assert!(write_project_file(&p).is_err());
+        assert!(!map.exists(), "nothing written beside it");
+        // Missing is fine: it starts fresh.
+        fs::remove_file(&stub).unwrap();
         write_project_file(&p).unwrap();
         assert!(fs::read_to_string(&map).unwrap().contains(BEGIN));
         fs::remove_dir_all(&d).unwrap();
@@ -539,6 +582,20 @@ mod tests {
         project::create(&d.join("manuscript/01-part-one"), "The Lamp", true).unwrap();
         let p = Project::load(&d).unwrap();
         assert_eq!(level(&p, "The Lamp"), Section::Chapter);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_chapter_in_a_part_may_be_called_part_of_something() {
+        let d = book("nested-part");
+        project::create(
+            &d.join("manuscript/01-part-one"),
+            "Part of the Family",
+            true,
+        )
+        .unwrap();
+        let p = Project::load(&d).unwrap();
+        assert_eq!(level(&p, "Part of the Family"), Section::Chapter);
         fs::remove_dir_all(&d).unwrap();
     }
 

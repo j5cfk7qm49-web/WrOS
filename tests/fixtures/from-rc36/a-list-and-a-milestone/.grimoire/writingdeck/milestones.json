@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "next_id": 1,
+  "milestones": [
+    {
+      "id": 1,
+      "name": "First draft",
+      "timestamp": "2027-01-02 02:43",
+      "description": "",
+      "scene_snapshots": {
+        "1": "Wren wrote down what the lamp needed:\n\n• Oil\n• A new wick\n"
+      },
+      "total_words": 13
+    }
+  ]
+}
