@@ -10138,6 +10138,7 @@ name = "wros-page"
 version = "0.10.1"
 dependencies = [
  "comemo",
+ "image",
  "libc",
  "rayon",
  "typst",

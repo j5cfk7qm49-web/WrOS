@@ -17,4 +17,6 @@ typst-layout = "=0.15.1"
 typst-render = "=0.15.1"
 typst-assets = { version = "=0.15.1", features = ["fonts"] }
 comemo = "0.5"
+# The one Typst reads pictures with.
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png"] }
 rayon = "1"

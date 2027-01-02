@@ -95,6 +95,40 @@ fn it_reads_no_files_and_outlives_a_mistake() {
     assert_eq!(helper.lay_out(PAGE).0, FINE);
 }
 
+/// Ten photos from a good camera need more room than the helper has, at their
+/// full size. The page shows them much smaller.
+#[test]
+fn a_chapter_full_of_large_photos_is_laid_out_and_drawn() {
+    let mut photo = std::io::Cursor::new(Vec::new());
+    let red = image::Rgb([200_u8, 30, 30]);
+    image::RgbImage::from_pixel(8000, 6000, red)
+        .write_to(&mut photo, image::ImageFormat::Png)
+        .unwrap();
+    let photo = photo.into_inner();
+    let mut helper = Helper::start();
+    let mut chapter = "#set page(width: 100pt, height: 100pt, margin: 10pt)\n".to_string();
+    for n in 0..10 {
+        let name = format!("{n}.png");
+        let mut both = name.clone().into_bytes();
+        both.extend(&photo);
+        // Each is a picture of its own.
+        both.push(n);
+        let words = [name.len() as u32, photo.len() as u32 + 1, 0, 0, 0];
+        assert_eq!(helper.ask(words, PICTURE, &both).0, FINE);
+        chapter.push_str(&format!("#image(\"{name}\", width: 80pt, height: 60pt)\n"));
+    }
+    let (went, bytes, kib) = helper.lay_out(&chapter);
+    assert_eq!(went, FINE, "{}", String::from_utf8_lossy(&bytes));
+    for page in 0..10 {
+        let sides = 200 << 16 | 200;
+        let (went, pixels, _) = helper.ask([page, 2f32.to_bits(), 0, 0, sides], DRAW, &[]);
+        assert_eq!(went, FINE);
+        let middle = &pixels[(80 * 200 + 100) * 4..][..3];
+        assert_eq!(middle, [200, 30, 30], "page {page}");
+    }
+    assert!(kib < 500 * 1024, "{kib} KiB");
+}
+
 /// Whatever is in a page, the process that lays it out can do next to nothing.
 #[test]
 fn it_is_shut_in_once_it_answers() {
