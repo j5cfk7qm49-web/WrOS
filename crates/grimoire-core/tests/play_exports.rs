@@ -163,7 +163,14 @@ fn in_order(there: &str, want: &[String], titles: &[String], at: &str) -> Result
     let stray = |gap: &str, i: usize| {
         let mut gap = gap.to_string();
         for title in titles {
-            gap = gap.replace(title.as_str(), " ");
+            // A title that is only digits or punctuation (a chapter named after
+            // its number, "3") can sit inside a body word ("w3"); striking it out
+            // would break the word and leave the rest looking like a word from
+            // nowhere. Such a title is no stray word anyway, since the check below
+            // only looks for letters, so leave it where it is.
+            if title.chars().any(char::is_alphabetic) {
+                gap = gap.replace(title.as_str(), " ");
+            }
         }
         let first = want[..i]
             .iter()
