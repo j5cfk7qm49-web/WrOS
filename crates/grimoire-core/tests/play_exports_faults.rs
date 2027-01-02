@@ -159,3 +159,18 @@ fn stars_that_are_words_stay_words_beside_a_footnote() {
         }
     }
 }
+
+/// A heading ends in a number sign, `Apartment #`. The page shows it, and in
+/// Word, the EPUB and Markdown it's gone.
+#[test]
+fn a_heading_keeps_its_last_number_sign() {
+    let mut e = Editor::from_scene("## ");
+    e.clean = true;
+    e.place(0, 3);
+    write(&mut e, "Apartment #");
+    let there: String = e.face(0).letters().into_iter().collect();
+    assert_eq!(there, "Apartment #");
+    let home = tempfile::tempdir().unwrap();
+    let words = paragraphs(&exported(home.path(), &e.text(), "docx"));
+    assert!(words.iter().any(|w| w == "Apartment #"), "{words:#?}");
+}
