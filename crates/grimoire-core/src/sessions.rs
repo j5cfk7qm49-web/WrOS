@@ -23,7 +23,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use chrono::{DateTime, Local, NaiveDateTime, Timelike};
 use std::cmp::Ordering;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
@@ -46,7 +46,7 @@ const FALLBACK_NAME: &str = "Grimoire";
 const FALLBACK_EMAIL: &str = "grimoire@localhost";
 
 /// The message on the commit that starts a book's history.
-const FIRST_LABEL: &str = "Session history begins";
+pub const FIRST_LABEL: &str = "Session history begins";
 
 /// `.grimoire/` is per-machine state and the trash. All of it stays out of the
 /// history except the note of where the writer left off.
@@ -137,9 +137,14 @@ fn read_validated_id(root: &Path) -> io::Result<Option<String>> {
     Ok(normalized_id(&raw).map(str::to_string))
 }
 
+/// The book's id, if it has one and it can be read.
+pub(crate) fn id_of(root: &Path) -> Option<String> {
+    read_validated_id(root).ok().flatten()
+}
+
 /// This machine's repository for `root`, if the book has an id yet.
 pub fn outside_dir(root: &Path) -> Option<PathBuf> {
-    let id = read_validated_id(root).ok()??;
+    let id = id_of(root)?;
     Some(
         crate::paths::data_dir()
             .join("sessions")
@@ -151,6 +156,11 @@ fn id_file(root: &Path) -> PathBuf {
     crate::project_files::path(root, crate::project_files::FileKind::Id)
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static AFTER_ID_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Give the book an id if it has none, or a new one if `fresh`. Kept in
 /// `.grimoire/book-id`; where that syncs, each machine still keeps its own
 /// repository under the same id in its own data folder.
@@ -158,6 +168,7 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     if !fresh && outside_dir(root).is_some() {
         return Ok(());
     }
+    let previous = id_of(root);
     let seed = format!(
         "{:?}{}{}",
         std::time::SystemTime::now(),
@@ -172,7 +183,15 @@ pub(crate) fn assign_id(root: &Path, fresh: bool) -> Result<()> {
     if let Some(d) = path.parent() {
         fs::create_dir_all(d).with_context(|| format!("creating {}", d.display()))?;
     }
-    fs::write(&path, format!("{h:016x}\n")).with_context(|| format!("writing {}", path.display()))
+    let id = format!("{h:016x}");
+    crate::recovery::away::publish_id(root, previous.as_deref(), &id, || {
+        crate::atomic::write(&path, format!("{id}\n").as_bytes())
+            .with_context(|| format!("writing {}", path.display()))
+    })?;
+    #[cfg(test)]
+    AFTER_ID_WRITE.with(|stop| assert!(!stop.replace(false), "interrupted after assigning ID"));
+    crate::recovery::away::note_assignment(root, previous.as_deref());
+    Ok(())
 }
 
 /// The repository records which folder it's the history of. A book copied
@@ -271,8 +290,15 @@ pub fn move_history_out(root: &Path) -> Result<PathBuf> {
         Err(f) => bail!(f.describe("fsck")),
     }
     let head_before = head_commit(root)?;
+    let mut aside = None;
     let mut dir = match outside_dir(root) {
         Some(d) if !d.exists() => d,
+        // The project has a timeline already. That one is put beside it, where
+        // Forget finds it.
+        Some(d) if try_claims(&d, root)? => {
+            aside = Some(crate::timeline::move_aside(&d)?);
+            d
+        }
         _ => {
             assign_id(root, true)?;
             outside_dir(root).context("giving the project an id")?
@@ -282,25 +308,41 @@ pub fn move_history_out(root: &Path) -> Result<PathBuf> {
         assign_id(root, true)?;
         dir = outside_dir(root).context("giving the project an id")?;
     }
-    copy_tree(&inside, &dir)?;
-    let copy = |args: &[&str]| {
-        git(root, args.iter().copied())
-            .env("GIT_DIR", &dir)
-            .env("GIT_WORK_TREE", root)
-            .lookup()
-    };
-    let sound = copy(&["fsck", "--no-progress", "--connectivity-only"]).is_ok_and(|r| r.is_some())
-        && copy(&["rev-parse", "--verify", "-q", "HEAD^{commit}"])
-            .ok()
-            .flatten()
-            == head_before;
-    if !sound {
+    let made = (|| {
+        // Whose it is comes first. Stopped halfway, it can still be forgotten.
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let here = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        let owner = || fs::write(dir.join("grimoire-book"), here.to_string_lossy().as_bytes());
+        owner()?;
+        copy_tree(&inside, &dir)?;
+        owner()?;
+        let copy = |args: &[&str]| {
+            git(root, args.iter().copied())
+                .env("GIT_DIR", &dir)
+                .env("GIT_WORK_TREE", root)
+                .lookup()
+        };
+        let sound = copy(&["fsck", "--no-progress", "--connectivity-only"])
+            .is_ok_and(|r| r.is_some())
+            && copy(&["rev-parse", "--verify", "-q", "HEAD^{commit}"])
+                .ok()
+                .flatten()
+                == head_before;
+        if !sound {
+            bail!("the copy of the writing history didn't check out; nothing was moved");
+        }
+        Ok(())
+    })();
+    if let Err(e) = made {
         // Only our own fresh copy is removed; the book's `.git` is as it was.
         let _ = fs::remove_dir_all(&dir);
-        bail!("the copy of the writing history didn't check out; nothing was moved");
+        if let Some(aside) = aside {
+            fs::rename(&aside, &dir).with_context(|| {
+                format!("after the move failed ({e:#}), moving the timeline back")
+            })?;
+        }
+        return Err(e);
     }
-    let here = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    fs::write(dir.join("grimoire-book"), here.to_string_lossy().as_bytes())?;
     let trash = root.join(".grimoire").join("trash");
     fs::create_dir_all(&trash).with_context(|| format!("creating {}", trash.display()))?;
     let stamp = Local::now().format("%Y-%m-%d_%H%M%S");
@@ -349,8 +391,17 @@ pub fn enable(root: &Path) -> Result<()> {
             git(root, args).stdout()?;
         } else {
             // A new history, outside the book (see the module comment). A
-            // copied book's id belongs to the original: take a fresh one.
-            let taken = outside_dir(root).is_some_and(|d| d.exists());
+            // copied book's id belongs to the original: take a fresh one. One
+            // of this project's own that can't be used any more is put beside
+            // it, where Forget finds it.
+            let old = outside_dir(root).filter(|d| d.exists());
+            let taken = match old {
+                Some(d) if try_claims(&d, root)? => {
+                    crate::timeline::move_aside(&d)?;
+                    false
+                }
+                old => old.is_some(),
+            };
             assign_id(root, taken)?;
             let dir = outside_dir(root).context("giving the project an id")?;
             if let Some(parent) = dir.parent() {
@@ -484,6 +535,8 @@ pub enum ChangeKind {
 /// an added file has no words before, a deleted one none after.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Change {
+    /// The title in the version opened from this row.
+    pub title: String,
     pub path: PathBuf,
     pub kind: ChangeKind,
     pub words_before: usize,
@@ -519,7 +572,23 @@ pub fn changes(root: &Path, hash: &str) -> Result<Vec<Change>> {
     .stdout()?;
     let entries: Vec<Entry> = parse_name_status(&raw)
         .into_iter()
-        .filter(|e| is_writing(&e.path) || e.from.as_deref().is_some_and(is_writing))
+        // A rename across the writing boundary only adds or removes a scene.
+        .filter_map(|mut e| {
+            if let Some(from) = e.from.as_ref() {
+                match (is_writing(from), is_writing(&e.path)) {
+                    (true, false) => {
+                        e.path = e.from.take()?;
+                        e.status = Status::Deleted;
+                    }
+                    (false, true) => {
+                        e.from = None;
+                        e.status = Status::Added;
+                    }
+                    _ => {}
+                }
+            }
+            is_writing(&e.path).then_some(e)
+        })
         .collect();
 
     let mut specs = Vec::new();
@@ -532,24 +601,29 @@ pub fn changes(root: &Path, hash: &str) -> Result<Vec<Change>> {
         }
     }
     let mut blobs = cat_blobs(root, &specs, None)?.into_iter();
-    let mut words = || {
-        blobs
-            .next()
-            .flatten()
-            .map_or(0, |b| body_words(&String::from_utf8_lossy(&b)))
-    };
-
     let mut out = Vec::with_capacity(entries.len());
     for e in entries {
+        let path = native_path(&e.path);
+        let mut title = None;
+        let mut words = |shown: bool| {
+            let Some(blob) = blobs.next().flatten() else {
+                return 0;
+            };
+            let text = String::from_utf8_lossy(&blob);
+            if shown {
+                title = Some(version_title(&path, &text));
+            }
+            body_words(&text)
+        };
         let words_before = if e.status == Status::Added {
             0
         } else {
-            words()
+            words(e.status == Status::Deleted)
         };
         let words_after = if e.status == Status::Deleted {
             0
         } else {
-            words()
+            words(true)
         };
         let kind = match e.status {
             Status::Added => ChangeKind::Added,
@@ -560,13 +634,19 @@ pub fn changes(root: &Path, hash: &str) -> Result<Vec<Change>> {
             },
         };
         out.push(Change {
-            path: native_path(&e.path),
+            title: title.unwrap_or_else(|| crate::titles::of_file(&path)),
+            path,
             kind,
             words_before,
             words_after,
         });
     }
     Ok(out)
+}
+
+/// Use the recorded title, or the name at that time.
+pub fn version_title(path: &Path, text: &str) -> String {
+    crate::project::display_title(path, crate::front::split(text).0)
 }
 
 /// A file as it stood in that session, or `None` if it didn't exist then.
@@ -578,6 +658,279 @@ pub fn file_at(root: &Path, hash: &str, rel: &Path) -> Result<Option<String>> {
     let spec = format!("{commit}:{}", git_path(rel)?);
     let blob = cat_blobs(root, &[spec], None)?.into_iter().next().flatten();
     Ok(blob.map(|b| String::from_utf8_lossy(&b).into_owned()))
+}
+
+/// Where a file of that session is in the project now, followed through every
+/// rename and move since. `None` when it isn't in the project any more. Both
+/// paths are relative to the project folder.
+pub fn where_now(root: &Path, hash: &str, rel: &Path) -> Result<Option<PathBuf>> {
+    require_repo(root)?;
+    let commit = resolve_commit(root, hash)?;
+    let was = git_path(rel.strip_prefix(root).unwrap_or(rel))?;
+    // The book as it stands, in an index of its own: looking something up
+    // never touches the one the next session is made from.
+    let index = ScratchIndex::copy_of(root)?;
+    if matches!(store(root), Store::Outside(_)) {
+        crate::timeline::stage_index(root, index.path())?;
+    } else {
+        stage_all(root, Some(index.path()))?;
+    }
+    let Some(at) = renamed_since(root, &commit, &was)? else {
+        return Ok(None);
+    };
+    let now = in_index(root, index.path(), "HEAD", &at)?;
+    // Once it was renamed, whatever has its old name now is another scene.
+    if now.is_some() || at != was {
+        return Ok(now);
+    }
+    let Some(now) = in_index(root, index.path(), &commit, &was)? else {
+        return Ok(None);
+    };
+    // One that the last session has already is a copy, and not this scene.
+    let known = [format!("HEAD:{}", git_path(&now)?)];
+    let known = cat_blobs(root, &known, None)?.into_iter().next().flatten();
+    Ok(known.is_none().then_some(now))
+}
+
+/// The name the last commit has for the file called `was` in `commit`, by the
+/// renames recorded in between. Words written after a rename don't hide it.
+fn renamed_since(root: &Path, commit: &str, was: &str) -> Result<Option<String>> {
+    let range = format!("{commit}..HEAD");
+    let since = git(
+        root,
+        [
+            "rev-list",
+            "--parents",
+            "--reverse",
+            "--topo-order",
+            "--ancestry-path",
+            &range,
+        ],
+    )
+    .text()
+    .context("Reading the session history")?;
+    // Walk each edge that leads back to the selected session. At a merge a
+    // deletion on one branch must not hide a surviving name on another.
+    let mut names = HashMap::from([(commit, BTreeSet::from([was]))]);
+    let mut edges = Vec::new();
+    let mut input = Vec::new();
+    let mut head = commit;
+    for line in since.lines() {
+        let mut ids = line.split_whitespace();
+        let child = ids.next().context("Missing session commit")?;
+        let start = edges.len();
+        for parent in ids.filter(|id| names.contains_key(id)) {
+            edges.push((child, parent));
+            writeln!(input, "{child} {parent}")?;
+        }
+        if edges.len() != start {
+            names.insert(child, BTreeSet::new());
+        }
+        head = child;
+    }
+    if edges.is_empty() {
+        return Ok(Some(was.to_owned()));
+    }
+    let raw = git(
+        root,
+        [
+            "diff-tree",
+            "--stdin",
+            "--always",
+            "-r",
+            "-M",
+            "-B",
+            "-z",
+            "--raw",
+            "--no-abbrev",
+            "--",
+            "*.md",
+        ],
+    )
+    .input(input)
+    .stdout()
+    .context("Reading the changes between sessions")?;
+    let mut edges = edges.into_iter();
+    change_batches(&raw, |header, batch| {
+        let (child, parent) = edges
+            .next()
+            .context("Unexpected change in session history")?;
+        anyhow::ensure!(
+            Some(child) == header,
+            "Unexpected commit in session history"
+        );
+        let landed: Vec<_> = names[parent]
+            .iter()
+            .filter_map(|at| path_after(batch, at))
+            .collect();
+        names
+            .get_mut(child)
+            .context("Missing child in session history")?
+            .extend(landed);
+        Ok(())
+    })?;
+    anyhow::ensure!(edges.next().is_none(), "Missing change in session history");
+    let mut at = names.get(head).into_iter().flatten();
+    Ok(match (at.next(), at.next()) {
+        (Some(&one), None) => Some(one.to_owned()),
+        _ => None,
+    })
+}
+
+struct PathChange<'a> {
+    from: &'a str,
+    to: &'a str,
+    old: &'a str,
+    new: &'a str,
+    status: u8,
+}
+
+// Each commit changes the names simultaneously. Small files that change names
+// can be modifications even with -B: a swap, or a row where each takes the
+// name the one before it gave up, from a deleted name to a new one. Follow the
+// old blobs there too, without mistaking a new copy for a move.
+fn passed_on<'a>(batch: &[PathChange<'a>], first: &PathChange<'a>) -> Option<&'a str> {
+    type Only<'b, 'a> = HashMap<&'a str, Option<&'b PathChange<'a>>>;
+    fn only<'b, 'a>(map: &Only<'b, 'a>, blob: &str) -> Option<&'b PathChange<'a>> {
+        map.get(blob).copied().flatten()
+    }
+    let (mut olds, mut news) = (Only::new(), Only::new());
+    for change in batch {
+        for (map, blob) in [(&mut olds, change.old), (&mut news, change.new)] {
+            map.entry(blob)
+                .and_modify(|c| *c = None)
+                .or_insert(Some(change));
+        }
+    }
+    // Where the words of `at` went.
+    let next = |at: &PathChange<'a>| {
+        only(&olds, at.old)?;
+        only(&news, at.old).filter(|to| matches!(to.status, b'M' | b'A') && to.old != to.new)
+    };
+    let dest = next(first)?;
+    let mut at = dest;
+    for _ in batch {
+        if at.from == first.from {
+            return Some(dest.to);
+        }
+        if at.status == b'A' {
+            break;
+        }
+        at = next(at)?;
+    }
+    if at.status != b'A' {
+        return None;
+    }
+    // The row ends at a new name. It has to begin at a deleted one. Git knows
+    // itself when one file went from the one to the other.
+    if first.status == b'D' {
+        return (dest.status == b'M').then_some(dest.to);
+    }
+    let mut at = first;
+    for _ in batch {
+        only(&news, at.new)?;
+        at = only(&olds, at.new)?;
+        match at.status {
+            b'D' => return Some(dest.to),
+            b'M' => {}
+            _ => return None,
+        }
+    }
+    None
+}
+
+fn follow_changes(raw: &[u8], was: &str) -> Result<Option<String>> {
+    let mut at = Some(was);
+    change_batches(raw, |_, batch| {
+        at = at.and_then(|path| path_after(batch, path));
+        Ok(())
+    })?;
+    Ok(at.map(str::to_owned))
+}
+
+fn path_after<'a>(batch: &[PathChange<'a>], at: &'a str) -> Option<&'a str> {
+    match batch.iter().find(|e| e.from == at) {
+        Some(e) if e.status == b'D' => passed_on(batch, e),
+        Some(e) if e.status == b'R' => Some(e.to),
+        Some(e) if e.status == b'M' && e.old != e.new => Some(passed_on(batch, e).unwrap_or(at)),
+        _ => Some(at),
+    }
+}
+
+fn change_batches<'a>(
+    raw: &'a [u8],
+    mut visit: impl FnMut(Option<&'a str>, &[PathChange<'a>]) -> Result<()>,
+) -> Result<()> {
+    let mut batch: Vec<PathChange<'_>> = Vec::new();
+    let mut header = None;
+    let mut fields = std::str::from_utf8(raw)
+        .context("A filename in session history is not UTF-8")?
+        .split_terminator('\0');
+    let missing = || anyhow!("A change in session history was incomplete");
+    while let Some(field) = fields.next() {
+        if field.starts_with(':') {
+            let mut words = field.split_whitespace();
+            let old = words.nth(2).ok_or_else(missing)?;
+            let new = words.next().ok_or_else(missing)?;
+            let status = words.next().ok_or_else(missing)?.as_bytes()[0];
+            let mut path = || {
+                fields
+                    .next()
+                    .filter(|name| !name.is_empty())
+                    .ok_or_else(missing)
+            };
+            let from = path()?;
+            let to = if matches!(status, b'R' | b'C') {
+                path()?
+            } else {
+                from
+            };
+            batch.push(PathChange {
+                from,
+                to,
+                old,
+                new,
+                status,
+            });
+            continue;
+        }
+        if header.is_some() || !batch.is_empty() {
+            visit(header, &batch)?;
+        }
+        batch.clear();
+        header = Some(field);
+    }
+    if header.is_some() || !batch.is_empty() {
+        visit(header, &batch)?;
+    }
+    Ok(())
+}
+
+/// Where the file called `was` in `commit` is in `index`, if it's a scene or
+/// note of the project there. The Trash isn't.
+fn in_index(root: &Path, index: &Path, commit: &str, was: &str) -> Result<Option<PathBuf>> {
+    let raw = git(
+        root,
+        [
+            "diff-index",
+            "--cached",
+            "-M",
+            "-B",
+            "-z",
+            "--raw",
+            "--no-abbrev",
+            commit,
+            // Never one of the plain copies kept beside the scenes.
+            "--",
+            "*.md",
+        ],
+    )
+    .index(Some(index))
+    .stdout()?;
+    Ok(follow_changes(&raw, was)?
+        .filter(|name| is_writing(name))
+        .map(|name| native_path(&name))
+        .filter(|p| root.join(p).is_file()))
 }
 
 // ---------------------------------------------------------------------------
@@ -704,10 +1057,13 @@ fn resolve_commit(root: &Path, hash: &str) -> Result<String> {
 }
 
 fn stage_all(root: &Path, index: Option<&Path>) -> Result<()> {
-    git(root, ["add", "-A", "--", "."])
-        .index(index)
-        .stdout()
-        .map(drop)
+    let mut args = vec!["add", "-A", "--", "."];
+    // Beside a book file, `typst/` holds the scenes' words again, new at every save.
+    // In an older project a folder of that name is the writer's own.
+    if root.join(".grimoire/book").is_dir() {
+        args.push(":(exclude,glob)typst/**");
+    }
+    git(root, args).index(index).stdout().map(drop)
 }
 
 /// Commit what's staged. A name and email are supplied only for whichever of
@@ -1634,17 +1990,46 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
-        // Histories kept outside books land in a test folder, never the
-        // machine's own data folder.
+    /// Histories kept outside books land in a test folder, never the
+    /// machine's own data folder.
+    pub(crate) fn own_data() {
         crate::paths::set_data_dir(
             std::env::temp_dir().join(format!("grimoire-sessions-data-{}", std::process::id())),
         );
-        let d =
-            std::env::temp_dir().join(format!("grimoire-sessions-{tag}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&d);
-        fs::create_dir_all(&d).unwrap();
-        d
+    }
+
+    pub(crate) fn temp_dir(tag: &str) -> PathBuf {
+        own_data();
+        tempfile::Builder::new()
+            .prefix(&format!("grimoire-sessions-{tag}-"))
+            .tempdir()
+            .unwrap()
+            .keep()
+    }
+
+    pub(crate) fn clean_book(root: &Path) {
+        let repo = outside_dir(root).unwrap();
+        if repo.is_symlink() {
+            fs::remove_file(&repo).unwrap();
+        } else {
+            fs::remove_dir_all(&repo).unwrap();
+        }
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!(
+            repo.symlink_metadata().unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        assert!(!root.exists());
+    }
+
+    #[test]
+    fn r14_two_projects_with_the_same_tag_are_independent() {
+        let first = temp_dir("same-tag");
+        write(&first, "scene", "Ice");
+        let second = temp_dir("same-tag");
+        let words = fs::read_to_string(first.join("scene"));
+        cleanup(&[&first, &second]);
+        assert_eq!(words.unwrap(), "Ice");
     }
 
     pub(crate) fn cleanup(dirs: &[&Path]) {
@@ -1679,8 +2064,236 @@ pub(crate) mod tests {
     const A3: &str = "manuscript/03-Act-Three/07-Chapter-Seven/01-Scene-One.md";
     const WREN: &str = "notes/01-Characters/wren.md";
 
-    /// A folder shaped like `grimoire new` leaves it, or `None` (with a note)
-    /// when there's no git to test against.
+    #[test]
+    fn r3_path_swap() {
+        let Some(d) = book("swap-paths") else {
+            return;
+        };
+        write(&d, A1, "Red.");
+        write(&d, A2, "Blue.");
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        write(&d, A2, "Red.");
+        write(&d, A1, "Blue.");
+        let now = || where_now(&d, &then, &native_path(A1)).unwrap();
+        assert_eq!(now(), Some(native_path(A2)));
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        assert_eq!(now(), Some(native_path(A2)));
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn r4_follow_a_closed_exchange_of_three_scenes() {
+        let Some(d) = book("three-paths") else {
+            return;
+        };
+        for (at, text) in [(A1, "Red."), (A2, "Blue."), (A3, "Green.")] {
+            write(&d, at, text);
+        }
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        for (at, text) in [(A1, "Green."), (A2, "Red."), (A3, "Blue.")] {
+            write(&d, at, text);
+        }
+        for committed in [false, true] {
+            if committed {
+                commit_session(&d, Local::now()).unwrap().unwrap();
+            }
+            for (from, to) in [(A1, A2), (A2, A3), (A3, A1)] {
+                assert_eq!(
+                    where_now(&d, &then, &native_path(from)).unwrap(),
+                    Some(native_path(to))
+                );
+            }
+        }
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    /// Each scene takes the name that the one before it just gave up.
+    #[test]
+    fn scenes_that_each_moved_up_one_name_are_found() {
+        let Some(d) = book("names-in-a-row") else {
+            return;
+        };
+        let at = |name: &str| format!("manuscript/{name}.md");
+        for (name, text) in [("a", "Red."), ("b", "Blue."), ("c", "Green.")] {
+            write(&d, &at(name), text);
+        }
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        for (from, to) in [("c", "d"), ("b", "c"), ("a", "b")] {
+            let path = |name| d.join(native_path(&at(name)));
+            fs::rename(path(from), path(to)).unwrap();
+        }
+        for committed in [false, true] {
+            if committed {
+                commit_session(&d, Local::now()).unwrap().unwrap();
+            }
+            for (from, to) in [("a", "b"), ("b", "c"), ("c", "d")] {
+                assert_eq!(
+                    where_now(&d, &then, &native_path(&at(from))).unwrap(),
+                    Some(native_path(&at(to))),
+                    "{from}, {committed}"
+                );
+            }
+        }
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    /// One was copied and then written anew, and another was deleted. Neither moved.
+    #[test]
+    fn a_scene_that_was_copied_and_written_anew_is_where_it_was() {
+        let Some(d) = book("copied-in-a-row") else {
+            return;
+        };
+        let at = |name: &str| format!("manuscript/{name}.md");
+        write(&d, &at("a"), "Red.");
+        write(&d, &at("b"), "Blue.");
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        write(&d, &at("c"), "Blue.");
+        write(&d, &at("b"), "Yellow.");
+        fs::remove_file(d.join(native_path(&at("a")))).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let now = |name| where_now(&d, &then, &native_path(&at(name))).unwrap();
+        assert_eq!(now("a"), None);
+        assert_eq!(now("b"), Some(native_path(&at("b"))));
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn r4_follow_the_selected_parent_through_a_merge() {
+        let Some(d) = book("merge-path") else { return };
+        write(&d, A1, &scene(60));
+        fs::remove_file(d.join(A2)).unwrap();
+        fs::remove_file(d.join(A3)).unwrap();
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        fs::create_dir_all(d.join(A2).parent().unwrap()).unwrap();
+        fs::rename(d.join(A1), d.join(A2)).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let first = git(&d, ["rev-parse", "HEAD"]).text().unwrap();
+        let side = {
+            let tree = git(&d, ["rev-parse", &format!("{then}^{{tree}}")])
+                .text()
+                .unwrap();
+            git(
+                &d,
+                [
+                    "-c",
+                    "user.name=Test Writer",
+                    "-c",
+                    "user.email=writer@example.invalid",
+                    "commit-tree",
+                    &tree,
+                    "-p",
+                    &then,
+                    "-m",
+                    "Other branch",
+                ],
+            )
+            .text()
+            .unwrap()
+        };
+        fs::create_dir_all(d.join(A3).parent().unwrap()).unwrap();
+        fs::rename(d.join(A2), d.join(A3)).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let tree = git(&d, ["rev-parse", "HEAD^{tree}"]).text().unwrap();
+        let merge = git(
+            &d,
+            [
+                "-c",
+                "user.name=Test Writer",
+                "-c",
+                "user.email=writer@example.invalid",
+                "commit-tree",
+                &tree,
+                "-p",
+                &first,
+                "-p",
+                &side,
+                "-m",
+                "Merge",
+            ],
+        )
+        .text()
+        .unwrap();
+        git(&d, ["update-ref", "HEAD", &merge]).stdout().unwrap();
+        assert_eq!(
+            where_now(&d, &then, &native_path(A1)).unwrap(),
+            Some(native_path(A3))
+        );
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn r5_a_merge_follows_the_parent_that_kept_the_scene() {
+        let Some(d) = book("merge-survivor") else {
+            return;
+        };
+        write(&d, A1, &scene(60));
+        fs::remove_file(d.join(A2)).unwrap();
+        fs::remove_file(d.join(A3)).unwrap();
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        fs::remove_file(d.join(A1)).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let deleted = git(&d, ["rev-parse", "HEAD"]).text().unwrap();
+        write(&d, A2, &scene(60));
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let tree = git(&d, ["rev-parse", "HEAD^{tree}"]).text().unwrap();
+        let commit = |parents: &[&str]| {
+            let mut args = vec![
+                "-c",
+                "user.name=Test Writer",
+                "-c",
+                "user.email=writer@example.invalid",
+                "commit-tree",
+                &tree,
+                "-m",
+                "Scene kept",
+            ];
+            for parent in parents {
+                args.extend(["-p", parent]);
+            }
+            git(&d, args).text().unwrap()
+        };
+        let renamed = commit(&[&then]);
+        let merged = commit(&[&deleted, &renamed]);
+        git(&d, ["update-ref", "HEAD", &merged]).stdout().unwrap();
+        assert_eq!(
+            where_now(&d, &then, &native_path(A1)).unwrap(),
+            Some(native_path(A2))
+        );
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn r4_a_broken_history_walk_reports_the_error() {
+        let Some(d) = book("missing-parent") else {
+            return;
+        };
+        write(&d, A1, "First.");
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        write(&d, A1, "Second.");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let parent = git(&d, ["rev-parse", "HEAD"]).text().unwrap();
+        write(&d, A1, "Third.");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let repo = outside_dir(&d).unwrap();
+        fs::remove_file(repo.join("objects").join(&parent[..2]).join(&parent[2..])).unwrap();
+        let result = where_now(&d, &then, &native_path(A1));
+        assert!(format!("{:#}", result.unwrap_err()).contains("rev-list"));
+        cleanup(&[&d, &repo]);
+    }
+
     #[test]
     fn moving_the_cursor_alone_is_not_a_session() {
         let Some(d) = book("cursor-only") else { return };
@@ -1691,13 +2304,157 @@ pub(crate) mod tests {
         write(&d, A1, &scene(12));
         assert!(has_writing(&d), "words changed");
         assert!(!has_remote(&d));
-        let _ = fs::remove_dir_all(&d);
+        clean_book(&d);
+    }
+
+    /// A session remembers where a scene was then. Coming back to it, it's
+    /// found wherever it has gone since, or known to be gone.
+    #[test]
+    fn a_scene_is_found_again_wherever_it_went() {
+        let Some(d) = book("where-now") else { return };
+        enable(&d).unwrap();
+        write(&d, A1, &scene(60));
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let now = || where_now(&d, &then, Path::new(&native_path(A1))).unwrap();
+        assert_eq!(now(), Some(native_path(A1)), "still where it was");
+
+        // Renamed, carried into another chapter and worked on since, all of
+        // it after the last session.
+        let moved = "manuscript/02-Act-Two/04-Chapter-Four/02-The-Crossing.md";
+        fs::rename(d.join(native_path(A1)), d.join(native_path(moved))).unwrap();
+        write(&d, moved, &format!("{}\nOne more line.\n", scene(60)));
+        let before = writing(&d);
+        assert_eq!(now(), Some(native_path(moved)));
+        assert_eq!(writing(&d), before, "looking changes nothing");
+        assert!(
+            commit_session(&d, Local::now()).unwrap().is_some(),
+            "nor does it take the next session's changes"
+        );
+
+        // In the Trash is gone, for the book.
+        let trash = d.join(".grimoire/trash/02-The-Crossing.md");
+        fs::rename(d.join(native_path(moved)), trash).unwrap();
+        assert_eq!(now(), None);
+        clean_book(&d);
+    }
+
+    /// A timeline records what is in the Trash as well.
+    #[test]
+    fn r7c_history_stops_outside_writing() {
+        let Some(d) = book("outside-writing") else {
+            return;
+        };
+        run(&d, &["init", "-q", "."]);
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        fs::create_dir_all(d.join("scratch")).unwrap();
+        fs::rename(d.join(native_path(A1)), d.join("scratch/leaf.md")).unwrap();
+        let found = where_now(&d, &then, &native_path(A1)).unwrap();
+        cleanup(&[&d]);
+        assert_eq!(found, None);
+    }
+
+    #[test]
+    fn r2_an_ignored_move_in_the_timeline() {
+        let Some(d) = book("r2-hidden") else { return };
+        write(&d, A1, &scene(60));
+        write(&d, ".gitignore", "*\n");
+        crate::timeline::enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let new = native_path("manuscript/New.md");
+        fs::rename(d.join(native_path(A1)), d.join(&new)).unwrap();
+        let found = where_now(&d, &then, &native_path(A1)).unwrap();
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+        assert_eq!(found, Some(new));
+    }
+
+    #[test]
+    fn r2_a_deleted_scene_is_not_its_replacement() {
+        let Some(d) = book("r2-deleted") else { return };
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        fs::remove_file(d.join(native_path(A1))).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        write(&d, A1, "Light on the sea.\n");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let found = where_now(&d, &then, &native_path(A1)).unwrap();
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+        assert_eq!(found, None);
+    }
+
+    /// The copy was there before the scene went, so it isn't the scene.
+    #[test]
+    fn a_deleted_scene_is_not_its_copy() {
+        let Some(d) = book("deleted-copy") else {
+            return;
+        };
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        write(&d, "manuscript/Copy.md", &scene(60));
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        fs::remove_file(d.join(native_path(A1))).unwrap();
+        let now = || where_now(&d, &then, &native_path(A1)).unwrap();
+        let before = now();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let after = now();
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+        assert_eq!((before, after), (None, None));
+    }
+
+    #[test]
+    fn a_scene_in_the_trash_of_a_timeline_is_gone() {
+        let Some(d) = book("where-trash") else { return };
+        write(&d, A1, &scene(60));
+        crate::timeline::enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let trash = d.join(".grimoire/trash/01-Scene-One.md");
+        fs::rename(d.join(native_path(A1)), trash).unwrap();
+        crate::timeline::record(&d, &crate::timeline::Entry::Save)
+            .unwrap()
+            .unwrap();
+        assert_eq!(where_now(&d, &then, &native_path(A1)).unwrap(), None);
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
+    }
+
+    #[test]
+    fn a_scene_renamed_and_then_rewritten_is_found_again() {
+        let Some(d) = book("where-rewritten") else {
+            return;
+        };
+        write(&d, A1, &scene(60));
+        enable(&d).unwrap();
+        let then = sessions(&d, 1).unwrap().remove(0).hash;
+        let moved = "manuscript/01-Act-One/01-Chapter-One/01-The-Crossing.md";
+        fs::rename(d.join(native_path(A1)), d.join(native_path(moved))).unwrap();
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        write(&d, moved, "Nothing here is what it said before.\n");
+        commit_session(&d, Local::now()).unwrap().unwrap();
+        let now = || where_now(&d, &then, &native_path(A1)).unwrap();
+        assert_eq!(now(), Some(native_path(moved)));
+
+        // Another scene takes the old name. It isn't the one that was there.
+        write(&d, A1, "Somebody else's page.\n");
+        assert_eq!(now(), Some(native_path(moved)));
+        fs::remove_file(d.join(native_path(moved))).unwrap();
+        assert_eq!(now(), None);
+        let repo = outside_dir(&d).unwrap();
+        cleanup(&[&d, &repo]);
     }
 
     #[expect(
         clippy::print_stderr,
         reason = "this test fixture explains a skip when git is unavailable"
     )]
+    /// A folder shaped like `grimoire new` leaves it, or `None` (with a note)
+    /// when there's no git to test against.
     fn book(tag: &str) -> Option<PathBuf> {
         if !git_available() {
             eprintln!("skipping {tag}: git isn't installed");
@@ -2272,7 +3029,7 @@ pub(crate) mod tests {
                 .as_deref(),
             Some("Act Two, Scene One\n")
         );
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -2317,7 +3074,7 @@ pub(crate) mod tests {
             file_at(&d, "HEAD", Path::new(A1)).unwrap().unwrap(),
             revised
         );
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -2333,7 +3090,26 @@ pub(crate) mod tests {
         assert_eq!(pending_label(&d, tuesday_evening()).unwrap(), None);
         assert_eq!(commit_session(&d, tuesday_evening()).unwrap(), None);
         assert_eq!(sessions(&d, 10).unwrap().len(), 1);
-        cleanup(&[&d]);
+        clean_book(&d);
+    }
+
+    #[test]
+    fn plain_copies_are_left_out_only_beside_a_book_file() {
+        let Some(d) = book("plain-copies") else {
+            return;
+        };
+        write(&d, "typst/mine.typ", "a writer's own");
+        enable(&d).unwrap();
+        assert!(committed_files(&d).contains(&"typst/mine.typ".to_string()));
+        write(&d, ".grimoire/book/book.wros", "the book");
+        write(&d, "typst/wros.typ", "the same words again");
+        assert_eq!(pending_label(&d, tuesday_evening()).unwrap(), None);
+        write(&d, A1, &scene(12));
+        commit_session(&d, tuesday_evening()).unwrap().unwrap();
+        let files = committed_files(&d);
+        assert!(!files.contains(&"typst/wros.typ".to_string()), "{files:?}");
+        assert!(files.contains(&"typst/mine.typ".to_string()), "{files:?}");
+        clean_book(&d);
     }
 
     #[test]
@@ -2445,7 +3221,7 @@ pub(crate) mod tests {
         assert_eq!(labels[0], "Tuesday evening · Act Three · 12 words");
         assert_eq!(labels[9], "Session history begins");
         assert_eq!(sessions(&d, 3).unwrap().len(), 3);
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     /// Check the pending label matches what gets committed, then return it.
@@ -2456,6 +3232,29 @@ pub(crate) mod tests {
         assert_eq!(latest.hash, hash);
         assert_eq!(latest.label, pending);
         pending
+    }
+
+    #[test]
+    fn r3_box_sources_are_never_a_scene() {
+        let Some(d) = book("sources_move") else {
+            return;
+        };
+        write(&d, A1, "[]");
+        enable(&d).unwrap();
+        let scene = d.join(native_path(A1));
+        let sources = d.join(crate::sources::FILENAME);
+        for (a, b, kind) in [
+            (&scene, &sources, ChangeKind::Deleted),
+            (&sources, &scene, ChangeKind::Added),
+        ] {
+            fs::rename(a, b).unwrap();
+            let hash = commit_session(&d, tuesday_evening()).unwrap().unwrap();
+            let got = changes(&d, &hash).unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].path, native_path(A1));
+            assert_eq!(got[0].kind, kind);
+        }
+        clean_book(&d);
     }
 
     #[test]
@@ -2508,24 +3307,28 @@ pub(crate) mod tests {
         let got = changes(&d, &hash).unwrap();
         let want = vec![
             Change {
+                title: "A Scene".into(),
                 path: native_path(A1),
                 kind: ChangeKind::Modified,
                 words_before: 10,
                 words_after: 25,
             },
             Change {
+                title: "Scene Three".into(),
                 path: native_path(gone),
                 kind: ChangeKind::Deleted,
                 words_before: 5,
                 words_after: 0,
             },
             Change {
+                title: "A Scene".into(),
                 path: native_path(added),
                 kind: ChangeKind::Added,
                 words_before: 0,
                 words_after: 7,
             },
             Change {
+                title: "Two".into(),
                 path: native_path(d_new),
                 kind: ChangeKind::Renamed {
                     from: native_path(d_old),
@@ -2541,7 +3344,7 @@ pub(crate) mod tests {
         assert_eq!(got_sorted, want_sorted);
         assert!(changes(&d, "no-such-session").is_err());
         assert!(changes(&d, "--output=oops").is_err());
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -2574,7 +3377,7 @@ pub(crate) mod tests {
         assert_eq!(file_at(&d, &first, Path::new("manuscript")).unwrap(), None);
         assert!(file_at(&d, &first, Path::new("../outside.md")).is_err());
         assert!(file_at(&d, "0000000", &a1).is_err());
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -2609,7 +3412,8 @@ pub(crate) mod tests {
         );
         // Nothing new still counts as pushed.
         assert_eq!(push(&d), PushOutcome::Pushed);
-        cleanup(&[&d, &remote]);
+        clean_book(&d);
+        cleanup(&[&remote]);
     }
 
     #[test]
@@ -2636,7 +3440,7 @@ pub(crate) mod tests {
             other => panic!("expected a failure, got {other:?}"),
         }
         assert_eq!(unpushed(&d), None);
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -2690,7 +3494,7 @@ pub(crate) mod tests {
                 Err(e) => panic!("git is still holding the connection open ({e})"),
             }
         }
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -2705,7 +3509,7 @@ pub(crate) mod tests {
             run(&d, &["log", "-1", "--format=%an <%ae>"]),
             "Wren Marsh <wren@example.com>"
         );
-        cleanup(&[&d]);
+        clean_book(&d);
     }
 
     #[test]
@@ -2751,6 +3555,7 @@ pub(crate) mod tests {
                 .is_none()
         );
         assert_eq!(run(&outer, &["ls-files"]), "");
+        clean_book(&d);
         cleanup(&[&outer]);
     }
 

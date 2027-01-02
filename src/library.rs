@@ -11,7 +11,9 @@
 
 use anyhow::{Context, Result, anyhow};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 const AGENT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -80,7 +82,7 @@ impl Default for DownloadLimits {
 }
 
 #[cfg(unix)]
-fn available_bytes(dir: &Path) -> Result<u64> {
+pub(crate) fn available_bytes(dir: &Path) -> Result<u64> {
     use std::os::unix::ffi::OsStrExt;
     let c_path = std::ffi::CString::new(dir.as_os_str().as_bytes())
         .map_err(|_| anyhow!("temp directory path contains a NUL byte"))?;
@@ -99,7 +101,7 @@ fn available_bytes(dir: &Path) -> Result<u64> {
 }
 
 #[cfg(not(unix))]
-fn available_bytes(_dir: &Path) -> Result<u64> {
+pub(crate) fn available_bytes(_dir: &Path) -> Result<u64> {
     Ok(MAX_TRACK_BYTES.saturating_add(FREE_SPACE_RESERVE))
 }
 
@@ -306,7 +308,7 @@ impl Catalog for Plex {
 
 // ── the player ───────────────────────────────────────────────────────
 
-trait TrackLoader: Send {
+trait TrackLoader: Send + Sync {
     fn fetch(
         &self,
         track: &TrackRef,
@@ -315,7 +317,7 @@ trait TrackLoader: Send {
 }
 
 trait SinkBackend: Send {
-    fn load_and_play(&mut self, path: &Path) -> Result<()>;
+    fn load(&mut self, path: &Path, paused: bool) -> Result<()>;
     fn is_paused(&self) -> bool;
     fn play(&mut self);
     fn pause(&mut self);
@@ -379,12 +381,15 @@ impl RodioSink {
 
 #[cfg(feature = "audio")]
 impl SinkBackend for RodioSink {
-    fn load_and_play(&mut self, path: &Path) -> Result<()> {
+    fn load(&mut self, path: &Path, paused: bool) -> Result<()> {
         let file = std::io::BufReader::new(std::fs::File::open(path)?);
         let decoded = rodio::Decoder::new(file).context("decoding the track")?;
         self.sink.clear();
+        self.sink.pause();
         self.sink.append(decoded);
-        self.sink.play();
+        if !paused {
+            self.sink.play();
+        }
         Ok(())
     }
 
@@ -409,11 +414,165 @@ impl SinkBackend for RodioSink {
     }
 }
 
+/// How long a key waits for its track. One that's quick starts, or says what's
+/// wrong, there and then. The rest arrive while the keys go on working.
+const QUICK: Duration = Duration::from_millis(250);
+
+/// A downloaded track in a file of its own, deleted with this unless it's kept.
+struct Staged(Option<PathBuf>);
+
+impl Staged {
+    fn path(&self) -> &Path {
+        self.0.as_deref().unwrap_or(Path::new(""))
+    }
+    fn keep(mut self) -> Option<PathBuf> {
+        self.0.take()
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if let Some(path) = self.0.take() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// A track on its way here. Dropped, it stops at the next piece that arrives,
+/// and nothing of it is left.
+struct Download {
+    index: usize,
+    /// Paused while it was on its way: it waits for a key to start.
+    paused: bool,
+    result: std::sync::mpsc::Receiver<Result<Staged>>,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Drop for Download {
+    fn drop(&mut self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+}
+
+type Fetch = Box<dyn FnOnce() + Send>;
+
+/// Two workers so that a skip need not wait for a slow server. While
+/// both wait, only the last choice still matters.
+struct Downloads {
+    next: Arc<std::sync::Mutex<Option<Fetch>>>,
+    wake: std::sync::mpsc::SyncSender<()>,
+    #[cfg(test)]
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+impl Downloads {
+    fn new() -> Result<Self> {
+        let next = Arc::new(std::sync::Mutex::new(None::<Fetch>));
+        let (wake, wait) = std::sync::mpsc::sync_channel(1);
+        let wait = Arc::new(std::sync::Mutex::new(wait));
+        #[cfg(test)]
+        let mut threads = Vec::new();
+        for _ in 0..2 {
+            let next = next.clone();
+            let wait = wait.clone();
+            let thread = std::thread::Builder::new()
+                .name("track".into())
+                .spawn(move || {
+                    loop {
+                        let received = wait.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                        if received.is_err() {
+                            break;
+                        }
+                        let task = next.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(fetch) = task {
+                            fetch();
+                        }
+                    }
+                })?;
+            #[cfg(test)]
+            threads.push(thread);
+            #[cfg(not(test))]
+            drop(thread);
+        }
+        Ok(Self {
+            next,
+            wake,
+            #[cfg(test)]
+            threads,
+        })
+    }
+    fn submit(&self, task: Fetch) -> Result<()> {
+        *self.next.lock().unwrap_or_else(|e| e.into_inner()) = Some(task);
+        if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = self.wake.try_send(()) {
+            return Err(anyhow!("The download workers stopped."));
+        }
+        Ok(())
+    }
+    #[cfg(test)]
+    fn finish(self) {
+        drop(self.wake);
+        for thread in self.threads {
+            thread.join().unwrap();
+        }
+    }
+}
+impl Download {
+    fn start(
+        workers: &Downloads,
+        loader: Arc<dyn TrackLoader>,
+        track: TrackRef,
+        index: usize,
+        budget: u64,
+        paused: bool,
+    ) -> Result<Download> {
+        let (tx, result) = std::sync::mpsc::channel();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancelled);
+        workers.submit(Box::new(move || {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut staged = Staged(None);
+            let fetched = loader.fetch(&track, &mut |reader| {
+                let tmp = staged_track_file();
+                let mut out = std::fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&tmp)?;
+                staged = Staged(Some(tmp));
+                copy_with_budget(&mut Until(reader, &stop), &mut out, budget)?;
+                Ok(())
+            });
+            // Nobody waiting for it any more: the file goes with it.
+            let _ = tx.send(fetched.map(|()| staged));
+        }))?;
+        Ok(Download {
+            index,
+            paused,
+            result,
+            cancelled,
+        })
+    }
+}
+
+/// Reads until it's told to stop.
+struct Until<'a>(&'a mut dyn std::io::Read, &'a AtomicBool);
+
+impl std::io::Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.1.load(Ordering::Relaxed) {
+            return Err(std::io::Error::other("the track isn't wanted any more"));
+        }
+        self.0.read(buf)
+    }
+}
+
 /// Owns the queue and, when built with the `audio` feature, the output device.
 /// Named to avoid colliding with `rodio::Player`, which is rodio's sink.
 pub struct Jukebox {
     catalog: Box<dyn Catalog>,
-    loader: Box<dyn TrackLoader>,
+    loader: Arc<dyn TrackLoader>,
+    workers: Option<Downloads>,
+    download: Option<Download>,
     queue: Vec<TrackRef>,
     /// Navigation cursor: moves immediately on `step`/`play_at` so a failed
     /// track does not strand manual skipping.
@@ -440,12 +599,14 @@ impl Drop for Jukebox {
 impl Jukebox {
     pub fn new(catalog: Box<dyn Catalog>) -> Jukebox {
         #[cfg(feature = "audio")]
-        let loader: Box<dyn TrackLoader> = Box::new(HttpLoader);
+        let loader: Arc<dyn TrackLoader> = Arc::new(HttpLoader);
         #[cfg(not(feature = "audio"))]
-        let loader: Box<dyn TrackLoader> = Box::new(NoAudioLoader);
+        let loader: Arc<dyn TrackLoader> = Arc::new(NoAudioLoader);
         Jukebox {
             catalog,
             loader,
+            workers: None,
+            download: None,
             queue: Vec::new(),
             idx: 0,
             playing: None,
@@ -465,7 +626,9 @@ impl Jukebox {
     ) -> Jukebox {
         Jukebox {
             catalog,
-            loader,
+            loader: loader.into(),
+            workers: None,
+            download: None,
             queue: Vec::new(),
             idx: 0,
             playing: None,
@@ -475,6 +638,21 @@ impl Jukebox {
             limits: DownloadLimits::default(),
             sink: Some(sink),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn failed_next_track(&mut self) {
+        let (tx, result) = std::sync::mpsc::channel();
+        tx.send(Err(anyhow!("track missing"))).unwrap();
+        self.started = true;
+        self.playing = Some(0);
+        self.idx = 1;
+        self.download = Some(Download {
+            index: 1,
+            paused: false,
+            result,
+            cancelled: Arc::default(),
+        });
     }
 
     pub fn queue_len(&self) -> usize {
@@ -539,53 +717,70 @@ impl Jukebox {
     /// Fetch to a fresh temp file, then decode and swap into the sink.
     /// Leaving the old file untouched until decode succeeds keeps the active
     /// track playing cleanly if the next track fails to download or decode.
+    ///
+    /// A slow server isn't waited for: its track starts when it has come, and
+    /// until then what's playing can be paused, or another one chosen.
     fn load(&mut self, i: usize) -> Result<()> {
+        let paused = self.download.take().map_or_else(
+            || {
+                self.started
+                    && self
+                        .sink
+                        .as_ref()
+                        .is_some_and(|sink| !sink.empty() && sink.is_paused())
+            },
+            |next| next.paused,
+        );
         let Some(track) = self.queue.get(i).cloned() else {
             return Ok(());
         };
-        let tmp = staged_track_file();
-        let available = {
-            #[cfg(test)]
-            {
-                match self.limits.available_override {
-                    Some(bytes) => bytes,
-                    None => available_bytes(tmp.parent().unwrap_or_else(|| Path::new(".")))?,
-                }
-            }
-            #[cfg(not(test))]
-            {
-                available_bytes(tmp.parent().unwrap_or_else(|| Path::new(".")))?
-            }
+        let folder = std::env::temp_dir();
+        #[cfg(test)]
+        let known = self.limits.available_override;
+        #[cfg(not(test))]
+        let known = None;
+        let available = match known {
+            Some(bytes) => bytes,
+            None => available_bytes(&folder)?,
         };
         let budget = download_budget(available, self.limits)?;
-        let mut created = false;
-        let copy_res = self.loader.fetch(&track, &mut |reader| {
-            let mut out = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp)?;
-            created = true;
-            copy_with_budget(reader, &mut out, budget)?;
-            Ok(())
-        });
-        if let Err(err) = copy_res {
-            if created {
-                let _ = std::fs::remove_file(&tmp);
-            }
-            return Err(err);
+        if self.workers.is_none() {
+            self.workers = Some(Downloads::new()?);
         }
+        let workers = self.workers.as_ref().context("No download workers")?;
+        let download =
+            Download::start(workers, Arc::clone(&self.loader), track, i, budget, paused)?;
+        let quick = download.result.recv_timeout(QUICK);
+        self.download = Some(download);
+        self.arrived(quick)
+    }
 
-        let play_res = self.ensure_sink().and_then(|sink| sink.load_and_play(&tmp));
-        if let Err(err) = play_res {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(err);
+    /// Start the track that was on its way, if it has come.
+    fn finish_download(&mut self) -> Result<()> {
+        let Some(download) = &self.download else {
+            return Ok(());
+        };
+        let came = download.result.recv_timeout(Duration::ZERO);
+        self.arrived(came)
+    }
+
+    fn arrived(&mut self, came: Result<Result<Staged>, RecvTimeoutError>) -> Result<()> {
+        if matches!(came, Err(RecvTimeoutError::Timeout)) {
+            return Ok(());
         }
-
-        if let Some(old) = self.playing_file.replace(tmp) {
+        let Some(download) = self.download.take() else {
+            return Ok(());
+        };
+        let staged = came.map_err(|_| anyhow!("fetching the track stopped"))??;
+        let sink = self.ensure_sink()?;
+        sink.load(staged.path(), download.paused)?;
+        if let Some(new) = staged.keep()
+            && let Some(old) = self.playing_file.replace(new)
+        {
             let _ = std::fs::remove_file(old);
         }
-        self.playing = Some(i);
-        self.idx = i;
+        self.playing = Some(download.index);
+        self.idx = download.index;
         self.started = true;
         self.auto_retry_at = None;
         Ok(())
@@ -594,14 +789,23 @@ impl Jukebox {
     pub fn toggle(&mut self) -> Result<()> {
         self.ensure_queue()?;
         if !self.started || self.ensure_sink()?.empty() {
+            // Nothing to hear yet but one on its way: the key takes that back.
+            if self.download.take().is_some() {
+                self.started = false;
+                return Ok(());
+            }
             let i = self.idx;
             return self.load(i);
         }
         let sink = self.ensure_sink()?;
-        if sink.is_paused() {
-            sink.play();
-        } else {
+        let pause = !sink.is_paused();
+        if pause {
             sink.pause();
+        } else {
+            sink.play();
+        }
+        if let Some(next) = &mut self.download {
+            next.paused = pause;
         }
         Ok(())
     }
@@ -633,13 +837,23 @@ impl Jukebox {
 
     /// Roll onto the next track when the current one runs out, backing off
     /// after failures so an unreachable queue is not polled repeatedly.
-    pub fn advance_if_finished(&mut self) {
+    ///
+    /// An error is about a track that was asked for and came too late to say
+    /// so at the key.
+    pub fn advance_if_finished(&mut self) -> Result<()> {
+        if self.download.is_some() {
+            let came = self.finish_download();
+            if came.is_err() {
+                self.auto_retry_at = Some(Instant::now() + AUTO_ADVANCE_RETRY_AFTER);
+            }
+            return came;
+        }
         let (_, _, ended) = self.progress();
         if !self.started || !ended {
-            return;
+            return Ok(());
         }
         if self.auto_retry_at.is_some_and(|at| Instant::now() < at) {
-            return;
+            return Ok(());
         }
         match self.step(1) {
             Ok(()) => self.auto_retry_at = None,
@@ -647,6 +861,7 @@ impl Jukebox {
                 self.auto_retry_at = Some(Instant::now() + AUTO_ADVANCE_RETRY_AFTER);
             }
         }
+        Ok(())
     }
 }
 
@@ -658,6 +873,17 @@ mod tests {
     /// so they take this lock to keep one test's files out of another's count.
     static STAGED_FILES: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    fn wait_for_track(p: &mut Jukebox) -> Result<()> {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while p.download.is_some() {
+            assert!(Instant::now() < deadline, "download did not finish");
+            p.advance_if_finished()?;
+            if p.download.is_some() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
     struct Fake(Vec<TrackRef>);
     impl Catalog for Fake {
         fn fetch(&self, _l: usize) -> Result<Vec<TrackRef>> {
@@ -744,7 +970,7 @@ mod tests {
         }
         struct FakeSink(Arc<Mutex<SinkState>>);
         impl SinkBackend for FakeSink {
-            fn load_and_play(&mut self, path: &Path) -> Result<()> {
+            fn load(&mut self, path: &Path, _paused: bool) -> Result<()> {
                 let bytes = std::fs::read(path)?;
                 let mut s = self.0.lock().unwrap();
                 if !s.fail_decode_prefix.is_empty() && bytes.starts_with(&s.fail_decode_prefix) {
@@ -811,14 +1037,14 @@ mod tests {
             Box::new(FakeSink(Arc::clone(&sink_state))),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
-        p.play_at(0).unwrap();
+        p.play_at(0).and_then(|()| wait_for_track(&mut p)).unwrap();
         let a_file = sink_state.lock().unwrap().active_path.clone().unwrap();
         assert_eq!(p.current().unwrap().title, "A");
         assert_eq!(p.index(), 0);
         assert_eq!(p.progress().0, 42.0);
         assert_eq!(std::fs::read(&a_file).unwrap(), b"TRACK_A_BYTES");
 
-        assert!(p.step(1).is_err());
+        assert!(p.step(1).and_then(|()| wait_for_track(&mut p)).is_err());
         assert_eq!(
             p.current().unwrap().title,
             "A",
@@ -830,6 +1056,7 @@ mod tests {
 
         // Manual Next from the moved cursor reaches C.
         p.step(1).unwrap();
+        wait_for_track(&mut p).unwrap();
         assert_eq!(p.current().unwrap().title, "C");
         assert_eq!(sink_state.lock().unwrap().active_bytes, b"TRACK_C_BYTES");
 
@@ -852,13 +1079,19 @@ mod tests {
             Box::new(FakeSink(Arc::clone(&sink_state2))),
         );
         p2.limits.available_override = Some(1024 * 1024 * 1024);
-        p2.play_at(0).unwrap();
+        p2.play_at(0)
+            .and_then(|()| wait_for_track(&mut p2))
+            .unwrap();
         let a_file2 = sink_state2.lock().unwrap().active_path.clone().unwrap();
-        assert!(p2.play_at(1).is_err());
+        assert!(
+            p2.play_at(1)
+                .and_then(|()| wait_for_track(&mut p2))
+                .is_err()
+        );
         assert_eq!(p2.current().unwrap().title, "A");
         assert_eq!(std::fs::read(&a_file2).unwrap(), b"TRACK_A_BYTES");
         assert_eq!(p2.progress().0, 42.0);
-        p2.step(1).unwrap();
+        p2.step(1).and_then(|()| wait_for_track(&mut p2)).unwrap();
         assert_eq!(p2.current().unwrap().title, "C");
 
         // 3. Empty sink with all downloads failing must back off after one attempt.
@@ -877,13 +1110,18 @@ mod tests {
             Box::new(FakeSink(Arc::clone(&sink_state3))),
         );
         p3.limits.available_override = Some(1024 * 1024 * 1024);
-        p3.play_at(0).unwrap();
+        p3.play_at(0)
+            .and_then(|()| wait_for_track(&mut p3))
+            .unwrap();
         sink_state3.lock().unwrap().empty = true;
         calls3.lock().unwrap().clear();
 
-        p3.advance_if_finished();
-        p3.advance_if_finished();
-        p3.advance_if_finished();
+        p3.advance_if_finished().unwrap();
+        if p3.download.is_some() {
+            assert!(wait_for_track(&mut p3).is_err());
+        }
+        p3.advance_if_finished().unwrap();
+        p3.advance_if_finished().unwrap();
         assert_eq!(
             calls3.lock().unwrap().len(),
             1,
@@ -927,7 +1165,7 @@ mod tests {
 
         struct NoopSink;
         impl SinkBackend for NoopSink {
-            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+            fn load(&mut self, _path: &Path, _paused: bool) -> Result<()> {
                 Ok(())
             }
             fn is_paused(&self) -> bool {
@@ -970,7 +1208,10 @@ mod tests {
             Box::new(NoopSink),
         );
         p.limits = limits;
-        let err = p.play_at(0).unwrap_err();
+        let err = p
+            .play_at(0)
+            .and_then(|()| wait_for_track(&mut p))
+            .unwrap_err();
         assert!(
             err.to_string().contains("budget"),
             "unexpected error: {err}"
@@ -1000,7 +1241,9 @@ mod tests {
             Box::new(NoopSink),
         );
         p_ok.limits = limits;
-        p_ok.play_at(0).unwrap();
+        p_ok.play_at(0)
+            .and_then(|()| wait_for_track(&mut p_ok))
+            .unwrap();
         let staged = p_ok.playing_file.as_ref().unwrap();
         assert_eq!(std::fs::metadata(staged).unwrap().len(), 256);
     }
@@ -1020,7 +1263,7 @@ mod tests {
         }
         struct NoopSink;
         impl SinkBackend for NoopSink {
-            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+            fn load(&mut self, _path: &Path, _paused: bool) -> Result<()> {
                 Ok(())
             }
             fn is_paused(&self) -> bool {
@@ -1054,7 +1297,7 @@ mod tests {
             Box::new(NoopSink),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
-        let err = p.play_at(0);
+        let err = p.play_at(0).and_then(|()| wait_for_track(&mut p));
         assert!(err.is_err());
         let preserved = std::fs::read(&existing).ok();
         let _ = std::fs::remove_file(&existing);
@@ -1063,6 +1306,13 @@ mod tests {
 
     #[test]
     fn cr264_empty_sink_reports_stopped_and_toggle_reloads() {
+        empty_sink(false)
+    }
+    #[test]
+    fn desk_fix_cancel_pending() {
+        empty_sink(true)
+    }
+    fn empty_sink(cancel: bool) {
         use std::sync::{Arc, Mutex};
         let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
         struct CountingLoader(Arc<Mutex<usize>>);
@@ -1079,9 +1329,9 @@ mod tests {
         }
         struct ToggleSink(Arc<Mutex<(bool, bool)>>);
         impl SinkBackend for ToggleSink {
-            fn load_and_play(&mut self, _path: &Path) -> Result<()> {
+            fn load(&mut self, _path: &Path, paused: bool) -> Result<()> {
                 let mut s = self.0.lock().unwrap();
-                s.0 = false;
+                s.0 = paused;
                 s.1 = false;
                 Ok(())
             }
@@ -1115,7 +1365,7 @@ mod tests {
             Box::new(ToggleSink(Arc::clone(&sink_state))),
         );
         p.limits.available_override = Some(1024 * 1024 * 1024);
-        p.play_at(0).unwrap();
+        p.play_at(0).and_then(|()| wait_for_track(&mut p)).unwrap();
         assert!(
             p.progress().1,
             "loaded non-empty sink should report playing"
@@ -1128,13 +1378,153 @@ mod tests {
         );
         assert!(p.progress().2);
 
+        if cancel {
+            let (_send, result) = std::sync::mpsc::channel();
+            p.download = Some(Download {
+                index: 0,
+                paused: false,
+                result,
+                cancelled: Arc::new(AtomicBool::new(false)),
+            });
+            p.toggle().unwrap();
+            p.advance_if_finished().unwrap();
+            assert!(p.download.is_none() && !p.progress().1);
+            return;
+        }
         *fetches.lock().unwrap() = 0;
         p.toggle().unwrap();
+        wait_for_track(&mut p).unwrap();
         assert_eq!(
             *fetches.lock().unwrap(),
             1,
             "toggle on an empty sink must reload the current track"
         );
         assert!(p.progress().1);
+    }
+
+    /// A server that takes its time: the keys work meanwhile, and what was
+    /// paused doesn't start by itself when its track comes.
+    #[test]
+    fn r2_app_stalled_tracks_have_bounded_work() {
+        struct Blocked(std::sync::Mutex<std::sync::mpsc::Receiver<()>>);
+        impl TrackLoader for Blocked {
+            fn fetch(
+                &self,
+                _: &TrackRef,
+                _: &mut dyn FnMut(&mut dyn std::io::Read) -> Result<()>,
+            ) -> Result<()> {
+                self.0.lock().unwrap().recv()?;
+                Ok(())
+            }
+        }
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut p = Jukebox::new(Box::new(Fake(vec![t("one"), t("two")])));
+        p.loader = Arc::new(Blocked(std::sync::Mutex::new(wait)));
+        p.limits.available_override = Some(1024 * 1024 * 1024);
+        for _ in 0..10 {
+            p.step(1).unwrap();
+        }
+        let retained = Arc::strong_count(&p.loader);
+        drop(release);
+        p.workers.take().unwrap().finish();
+        assert!(retained <= 4, "{retained} copies of the loader");
+    }
+    #[test]
+    fn a_slow_track_holds_up_neither_pause_nor_next() {
+        changing_slow_tracks(true);
+    }
+
+    #[test]
+    fn a_replacement_track_keeps_playback_paused() {
+        changing_slow_tracks(false);
+    }
+
+    fn changing_slow_tracks(resume_and_pause: bool) {
+        use std::sync::Mutex;
+        use std::sync::mpsc::{Receiver, channel};
+        let _staged = STAGED_FILES.lock().unwrap_or_else(|e| e.into_inner());
+
+        /// Every track but the first waits for a word.
+        struct Slow(Mutex<Receiver<()>>);
+        impl TrackLoader for Slow {
+            fn fetch(
+                &self,
+                track: &TrackRef,
+                read: &mut dyn FnMut(&mut dyn std::io::Read) -> Result<()>,
+            ) -> Result<()> {
+                if track.title != "one" {
+                    self.0.lock().unwrap().recv()?;
+                }
+                read(&mut track.title.as_bytes())
+            }
+        }
+        #[derive(Default)]
+        struct Heard {
+            track: String,
+            paused: bool,
+            started: Vec<String>,
+        }
+        struct Speaker(Arc<Mutex<Heard>>);
+        impl SinkBackend for Speaker {
+            fn load(&mut self, path: &Path, paused: bool) -> Result<()> {
+                let track = std::fs::read_to_string(path)?;
+                let mut heard = self.0.lock().unwrap();
+                if !paused {
+                    heard.started.push(track.clone());
+                }
+                heard.track = track;
+                heard.paused = paused;
+                Ok(())
+            }
+            fn is_paused(&self) -> bool {
+                self.0.lock().unwrap().paused
+            }
+            fn play(&mut self) {
+                self.0.lock().unwrap().paused = false;
+            }
+            fn pause(&mut self) {
+                self.0.lock().unwrap().paused = true;
+            }
+            fn position(&self) -> f64 {
+                0.0
+            }
+            fn empty(&self) -> bool {
+                false
+            }
+        }
+        let heard = Arc::new(Mutex::new(Heard::default()));
+        let now = || {
+            let h = heard.lock().unwrap();
+            (h.track.clone(), h.paused)
+        };
+        let (go, wait) = channel();
+        let mut p = Jukebox::with_test_io(
+            Box::new(Fake(vec![t("one"), t("two"), t("three")])),
+            Box::new(Slow(Mutex::new(wait))),
+            Box::new(Speaker(Arc::clone(&heard))),
+        );
+        p.limits.available_override = Some(1024 * 1024 * 1024);
+        p.play_at(0).and_then(|()| wait_for_track(&mut p)).unwrap();
+        assert_eq!(now(), ("one".into(), false));
+
+        p.step(1).unwrap();
+        p.toggle().unwrap();
+        assert_eq!(now(), ("one".into(), true), "paused at once");
+        assert_eq!(p.current().unwrap().title, "one");
+
+        // Another one instead: the second never starts, even when it comes.
+        p.step(1).unwrap();
+        if resume_and_pause {
+            p.toggle().unwrap();
+            assert_eq!(now(), ("one".into(), false));
+            p.toggle().unwrap();
+        }
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        wait_for_track(&mut p).unwrap();
+        p.workers.take().unwrap().finish();
+        assert_eq!(now(), ("three".into(), true), "it was paused");
+        assert_eq!(p.index(), 2);
+        assert_eq!(heard.lock().unwrap().started, ["one"]);
     }
 }

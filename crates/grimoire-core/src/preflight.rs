@@ -5,6 +5,7 @@
 use crate::annotations::AnnotationStore;
 use crate::continuity::ContinuityStore;
 use crate::footnotes::analyze_footnotes;
+use crate::pictures;
 use crate::review_notes::ReviewNotes;
 use anyhow::{Result, ensure};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -143,6 +144,7 @@ pub fn run_unified_preflight(
         total_scenes: scenes.len(),
         ..PreflightReport::default()
     };
+    let mut checked = std::collections::BTreeMap::new();
     for (scene_id, title, content) in scenes {
         let words = crate::notes::count_words(content);
         report.total_words += words;
@@ -232,9 +234,12 @@ pub fn run_unified_preflight(
                 )?;
             }
         }
-        for (severity, category, line, message) in
-            inspect_markdown_links_and_assets(content, ctx.known_targets, ctx.project_root)?
-        {
+        for (severity, category, line, message) in inspect_markdown_links_and_assets(
+            content,
+            ctx.known_targets,
+            ctx.project_root,
+            &mut checked,
+        )? {
             add(severity, category, Some(line), message)?;
         }
         if let Some(store) = ctx.annotations {
@@ -313,9 +318,12 @@ pub fn run_unified_preflight(
 /// it export. Markers are paired exactly as export pairs them; one inside code
 /// is not reported.
 fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
+    let notes = crate::notes::note_ranges(content);
+    let is_open = |&(open, end): &(usize, usize)| !content[open + 2..end].ends_with("%%");
+    let public = crate::notes::covered(content);
     let mut code = Vec::new();
     let mut block = None;
-    for (event, range) in Parser::new_ext(content, Options::ENABLE_FOOTNOTES).into_offset_iter() {
+    for (event, range) in Parser::new_ext(&public, Options::ENABLE_FOOTNOTES).into_offset_iter() {
         match event {
             Event::Start(Tag::CodeBlock(_)) => block = Some(range.start),
             Event::End(TagEnd::CodeBlock) => {
@@ -327,15 +335,69 @@ fn unclosed_comment_delimiter_line(content: &str) -> Option<usize> {
             _ => {}
         }
     }
-    let mut from = 0;
-    while let Some(open) = content[from..].find("%%").map(|i| from + i) {
-        match content[open + 2..].find("%%") {
-            Some(close) => from = open + 2 + close + 2,
-            None if code.iter().any(|r| r.contains(&open)) => from = open + 2,
-            None => return Some(content[..open].bytes().filter(|&b| b == b'\n').count() + 1),
-        }
+    let (open, _) = notes
+        .into_iter()
+        .find(|note| is_open(note) && !code.iter().any(|r| r.contains(&note.0)))?;
+    Some(content[..open].bytes().filter(|&b| b == b'\n').count() + 1)
+}
+
+#[cfg(test)]
+#[test]
+fn a_line_that_starts_with_a_private_note_is_checked_too() {
+    for start in ["", "%%check%%", "%%check%% ", "- %%check%%"] {
+        let scene = format!(
+            "%%A note that is longer than the lines below it.%%One.\n\n{start}See [the map]() and [[Nobody]], TK."
+        );
+        let links = inspect_markdown_links_and_assets(&scene, None, None, &mut Default::default());
+        let links = links.unwrap();
+        assert_eq!(links.len(), 1, "{scene}");
+        assert_eq!(links[0].2, 3);
+        let wiki = unresolved_wiki_links(&scene, &BTreeSet::new()).unwrap();
+        assert_eq!(wiki, [(3, "Nobody".to_string())], "{scene}");
+        assert_eq!(editorial_lines(&scene), BTreeSet::from([3]), "{scene}");
     }
-    None
+    let code = "One.\n\n    See [the map]() and [[Nobody]], TK.";
+    assert!(
+        unresolved_wiki_links(code, &BTreeSet::new())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(editorial_lines(code).is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn a_picture_beside_a_private_note_is_one_that_prints() {
+    let root = crate::atomic::drive::scratch("note-picture");
+    std::fs::write(root.join("map.png"), "no picture").unwrap();
+    for line in [
+        "![](map.png)",
+        "%%mine%%![](map.png)",
+        "![](map.png) %%mine%%",
+    ] {
+        let found =
+            inspect_markdown_links_and_assets(line, None, Some(&root), &mut Default::default());
+        let found = found.unwrap();
+        assert_eq!(found.len(), 1, "{line}");
+        assert!(found[0].3.contains("can't be printed"), "{}", found[0].3);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn r5_inline_code_does_not_consume_a_private_note_opener() {
+    let line = "Rate: `100%%`.\n\nProse %% intended private note\nprivate paragraph";
+    assert_eq!(unclosed_comment_delimiter_line(line), Some(3));
+    assert_eq!(
+        crate::notes::strip_notes(line),
+        "Rate: `100%%`.\n\nProse\nprivate paragraph"
+    );
+    let closed = "Rate: `100%%`.\n\nProse %% private thought %% after";
+    assert_eq!(unclosed_comment_delimiter_line(closed), None);
+    assert_eq!(
+        crate::notes::strip_notes(closed),
+        "Rate: `100%%`.\n\nProse after"
+    );
 }
 
 fn safe_project_asset(root: &Path, relative: &str) -> bool {
@@ -371,22 +433,15 @@ fn inspect_markdown_links_and_assets(
     content: &str,
     known_targets: Option<&BTreeSet<String>>,
     project_root: Option<&Path>,
+    checked: &mut std::collections::BTreeMap<String, Option<String>>,
 ) -> Result<Vec<(PreflightSeverity, &'static str, usize, String)>> {
-    let mut masked = content.as_bytes().to_vec();
-    for (a, b) in crate::notes::note_ranges(content) {
-        for byte in &mut masked[a..b] {
-            if *byte != b'\n' && *byte != b'\r' {
-                *byte = b' ';
-            }
-        }
-    }
-    let parsed = String::from_utf8(masked)?;
+    let parsed = crate::notes::Public::of(content).text;
     let mut out = Vec::new();
     for (event, range) in Parser::new_ext(&parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
         match event {
             Event::Start(Tag::Link { dest_url, .. }) => {
                 let dest = dest_url.trim();
-                let line = content[..range.start]
+                let line = parsed[..range.start]
                     .bytes()
                     .filter(|&b| b == b'\n')
                     .count()
@@ -436,7 +491,7 @@ fn inspect_markdown_links_and_assets(
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let dest = dest_url.trim();
-                let line = content[..range.start]
+                let line = parsed[..range.start]
                     .bytes()
                     .filter(|&b| b == b'\n')
                     .count()
@@ -461,15 +516,31 @@ fn inspect_markdown_links_and_assets(
                             "Remote image URL '{dest}' on line {line} cannot be bundled offline."
                         ),
                     ));
-                } else if let Some(root) = project_root
-                    && !safe_project_asset(root, dest)
-                {
-                    out.push((
-                        PreflightSeverity::Error,
-                        "Assets",
-                        line,
-                        format!("Missing or outside-project image asset '{dest}' on line {line}."),
-                    ));
+                } else if let Some(root) = project_root {
+                    let why = if let Some(shown) =
+                        parsed.lines().nth(line - 1).and_then(pictures::alone)
+                    {
+                        checked
+                            .entry(shown.file.to_owned())
+                            .or_insert_with(|| {
+                                pictures::open(root, shown.file)
+                                    .err()
+                                    .map(|e| format!("{e:#}"))
+                            })
+                            .as_ref()
+                            .map(|why| {
+                                format!("The picture on line {line} can't be printed: {why}.")
+                            })
+                    } else if !safe_project_asset(root, dest) {
+                        Some(format!(
+                            "Missing or outside-project image asset '{dest}' on line {line}."
+                        ))
+                    } else {
+                        None
+                    };
+                    if let Some(why) = why {
+                        out.push((PreflightSeverity::Error, "Assets", line, why));
+                    }
                 }
             }
             _ => {}
@@ -482,15 +553,7 @@ fn unresolved_wiki_links(
     content: &str,
     known_targets: &BTreeSet<String>,
 ) -> Result<Vec<(usize, String)>> {
-    let mut masked = content.as_bytes().to_vec();
-    for (a, b) in crate::notes::note_ranges(content) {
-        for byte in &mut masked[a..b] {
-            if *byte != b'\n' && *byte != b'\r' {
-                *byte = b' ';
-            }
-        }
-    }
-    let parsed = String::from_utf8(masked)?;
+    let parsed = crate::notes::Public::of(content).text;
     let mut excluded = Vec::new();
     let mut code = false;
     for (event, range) in Parser::new_ext(&parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
@@ -531,7 +594,7 @@ fn unresolved_wiki_links(
                 out.len() < 512 && target.len() <= 4096,
                 "wiki-link review limit exceeded; no partial report"
             );
-            let line = content[..start].bytes().filter(|&b| b == b'\n').count() + 1;
+            let line = parsed[..start].bytes().filter(|&b| b == b'\n').count() + 1;
             out.push((line, target.to_string()));
         }
     }
@@ -539,17 +602,7 @@ fn unresolved_wiki_links(
 }
 
 fn editorial_lines(content: &str) -> BTreeSet<usize> {
-    let mut masked = content.as_bytes().to_vec();
-    for (a, b) in crate::notes::note_ranges(content) {
-        for byte in &mut masked[a..b] {
-            if *byte != b'\n' && *byte != b'\r' {
-                *byte = b' ';
-            }
-        }
-    }
-    let Ok(parsed) = String::from_utf8(masked) else {
-        return BTreeSet::new();
-    };
+    let parsed = crate::notes::Public::of(content).text;
     let mut code = false;
     let mut visible = Vec::new();
     for (event, range) in Parser::new_ext(&parsed, Options::ENABLE_FOOTNOTES).into_offset_iter() {
@@ -563,7 +616,7 @@ fn editorial_lines(content: &str) -> BTreeSet<usize> {
     let mut lines = BTreeSet::new();
     for (a, b) in crate::notes::tk_ranges(&parsed) {
         if visible.iter().any(|r| r.start <= a && r.end >= b) {
-            lines.insert(content[..a].bytes().filter(|b| *b == b'\n').count() + 1);
+            lines.insert(parsed[..a].bytes().filter(|b| *b == b'\n').count() + 1);
         }
     }
     for range in visible {
@@ -571,7 +624,7 @@ fn editorial_lines(content: &str) -> BTreeSet<usize> {
         for token in parsed[range].split_inclusive(|c: char| !c.is_alphanumeric()) {
             let word = token.trim_end_matches(|c: char| !c.is_alphanumeric());
             if matches!(word, "TODO" | "FIXME") {
-                lines.insert(content[..offset].bytes().filter(|b| *b == b'\n').count() + 1);
+                lines.insert(parsed[..offset].bytes().filter(|b| *b == b'\n').count() + 1);
             }
             offset += token.len();
         }
@@ -582,6 +635,49 @@ fn editorial_lines(content: &str) -> BTreeSet<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn r4_picture_asset_names_can_contain_url_separators() {
+        let d = tempfile::tempdir().unwrap();
+        let ctx = PreflightContext {
+            project_root: Some(d.path()),
+            ..Default::default()
+        };
+        for name in [
+            "cover#1.png",
+            #[cfg(unix)]
+            "cover?1.png",
+        ] {
+            let path = d.path().join(name);
+            std::fs::write(&path, pictures::samples::png(2, 2)).unwrap();
+            let relative = pictures::bring(d.path(), &path).unwrap();
+            let scenes = [(1, "Lake".into(), pictures::line("Lake", &relative))];
+            assert_eq!(
+                run_unified_preflight(&scenes, &ctx).unwrap().errors_count(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn r3_one_picture_read() {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir(d.path().join("pictures")).unwrap();
+        let at = d.path().join("pictures/lake.png");
+        std::fs::write(at, pictures::samples::png(2, 2)).unwrap();
+        let scenes = vec![(
+            1,
+            "Lake".into(),
+            "![lake](pictures/lake.png)\n\n".repeat(10),
+        )];
+        let ctx = PreflightContext {
+            project_root: Some(d.path()),
+            ..Default::default()
+        };
+        pictures::READS.set(0);
+        run_unified_preflight(&scenes, &ctx).unwrap();
+        assert_eq!(pictures::READS.get(), 1);
+    }
 
     #[test]
     fn editorial_markers_follow_existing_private_note_and_token_rules() {
@@ -729,6 +825,36 @@ fenced %% code
         }
     }
 
+    /// What's in a private note can't start code in the book.
+    #[test]
+    fn a_sign_of_code_in_a_private_note_hides_no_open_one() {
+        for (text, line) in [
+            ("%% ` %% Prose %% unfinished\nThis line prints. `", 1),
+            (
+                "%% a\n```\nb %% Prose.\n\nMore %% unfinished\nThis prints.",
+                5,
+            ),
+            ("%% ~~~ %%\n\nProse %% unfinished\nThis prints.", 3),
+        ] {
+            assert_eq!(unclosed_comment_delimiter_line(text), Some(line), "{text}");
+        }
+        for quiet in [
+            "%% ` %% Prose `a %% b` here.",
+            "%% a\n```\nb %% Prose.\n\n```\nc %% d\n```\n",
+            "%% a %% Prose.\n\n    c %% d\n",
+        ] {
+            assert_eq!(unclosed_comment_delimiter_line(quiet), None, "{quiet}");
+        }
+    }
+
+    #[test]
+    fn a_marker_in_source_is_no_partner_for_one_that_is_never_closed() {
+        let text = "```\na %% b\n```\n\nProse %% never closed.\n";
+        assert_eq!(unclosed_comment_delimiter_line(text), Some(5));
+        let text = "```\na %% b\n```\n\nProse %% closed %% here.\n";
+        assert_eq!(unclosed_comment_delimiter_line(text), None);
+    }
+
     #[test]
     fn unified_preflight_validates_markdown_links_assets_unclosed_delimiters_and_review_notes() {
         let root =
@@ -796,6 +922,26 @@ fenced %% code
                 .iter()
                 .any(|i| i.category == "Revisions" && i.message.contains("1 unresolved"))
         );
+        // One that is there but is no picture stops an export too.
+        let line = "![The coast](assets/map.png)";
+        let scenes = vec![(1, "manuscript/01-Scene.md".into(), line.into())];
+        let context = PreflightContext {
+            continuity: None,
+            annotations: None,
+            review_notes: None,
+            known_targets: Some(&targets),
+            project_root: Some(&root),
+        };
+        let wrong = |report: &PreflightReport| {
+            let said = report.issues.iter().filter(|i| i.category == "Assets");
+            said.map(|i| i.message.clone()).collect::<Vec<_>>()
+        };
+        let report = run_unified_preflight(&scenes, &context).unwrap();
+        assert!(wrong(&report)[0].contains("isn't a JPEG or a PNG"));
+        let good = crate::pictures::samples::png(3, 2);
+        std::fs::write(root.join("assets/map.png"), good).unwrap();
+        let report = run_unified_preflight(&scenes, &context).unwrap();
+        assert!(wrong(&report).is_empty(), "{:?}", wrong(&report));
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -18,6 +18,10 @@ const ASTRAL_ALLOWED: &[(char, &str)] = &[
         '🦊',
         "example of an emoji a writer might type, in a doc comment",
     ),
+    (
+        '😐',
+        "what Word's \"J\" for a smiley stands for, when a draft comes in",
+    ),
 ];
 
 fn root() -> PathBuf {
@@ -35,6 +39,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
                 .unwrap()
                 .to_string_lossy()
                 .ends_with("tests.rs")
+            // Random text for grimoire-core's tests. The app never shows it.
+            && !path.ends_with("grimoire-core/src/dice.rs")
         {
             out.push(path);
         }

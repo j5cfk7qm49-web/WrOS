@@ -294,6 +294,8 @@ impl<I: LockInput + 'static> LockPresenter<I> {
     }
 
     pub fn block_input_until_sync(&mut self, serial: u64) {
+        self.state.held_edit = None;
+        self.state.xkb.reset_compose();
         self.state.input_sync = Some(serial);
     }
 
@@ -323,8 +325,8 @@ impl<I: LockInput + 'static> LockPresenter<I> {
             &mut self.queue,
             &mut self.state,
             Duration::ZERO,
-            true,
         )
+        .map(|_| ())
     }
 
     pub fn flush(&self) -> io::Result<()> {
@@ -419,6 +421,7 @@ impl<I: LockInput + 'static> LockPresenter<I> {
                     WindowId(u64::from(name)),
                     self.state.next_pool,
                     physical,
+                    wl_shm::Format::Xrgb8888,
                     &qh,
                 )?;
                 if let Some(old) = surface.pool.replace(replacement) {
@@ -692,13 +695,14 @@ impl<I: LockInput + 'static> Dispatch<role::ExtSessionLockSurfaceV1, u32> for St
                 .get_mut(name)
                 .and_then(|output| output.surface.as_mut())
         {
-            surface.pending = Some(Configure {
-                serial,
-                logical: PixelSize { width, height },
-            });
-            surface.committed = false;
+            let logical = PixelSize { width, height };
+            // A screen that comes back on says its size again. The form it had is still
+            // there, and so is what the writer has typed since waking (#315).
+            let same = surface.committed && surface.logical == Some(logical);
+            surface.pending = Some(Configure { serial, logical });
+            surface.committed = same;
             surface.dirty = true;
-            if state.focus == Some(*name) {
+            if !same && state.focus == Some(*name) {
                 state.clear_entry();
             }
         }

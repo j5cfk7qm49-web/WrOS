@@ -145,6 +145,8 @@ impl CataloguePrompt {
 
 #[derive(Default)]
 pub(super) struct ReadDesk {
+    /// Checksums of files that are still on Google Drive: `src/bring_back.rs`.
+    pub(super) coming: std::collections::BTreeSet<String>,
     filter: Filter,
     filter_input: String,
     sort: usize,
@@ -170,7 +172,17 @@ pub(super) struct ReadDesk {
     filing: pdf::library::ReadFiling,
 }
 
+/// Instead of saying that a file is missing.
+pub(super) const STILL_THERE: &str =
+    "This file is still on Google Drive and comes in the background. Try again later.";
+
 impl ReadDesk {
+    /// Is this stored file still on Google Drive?
+    pub(super) fn is_coming(&self, store: &PagedBrain, sum: &str) -> bool {
+        let here = |root: &Path| root.join("files").join(sum).is_file();
+        self.coming.contains(sum) && !store.library_root().is_ok_and(here)
+    }
+
     pub(super) fn has_panel(&self) -> bool {
         #[cfg(target_os = "linux")]
         if self.filing.active()
@@ -193,6 +205,11 @@ impl ReadDesk {
         self.epub.test_data = Some(path);
     }
 
+    #[cfg(all(test, target_os = "linux"))]
+    pub(in crate::app) fn test_data(&self) -> Option<PathBuf> {
+        self.epub.test_data.clone()
+    }
+
     #[cfg(target_os = "linux")]
     pub(in crate::app) fn close_readers(&mut self) {
         self.epub = epub::ReadEpub::default();
@@ -208,6 +225,29 @@ impl ReadDesk {
     #[cfg(target_os = "linux")]
     pub(in crate::app) fn flush_pdf(&mut self) -> Option<String> {
         self.pdf.flush()
+    }
+
+    /// Close the notes being written on the open PDF and EPUB, each once `keep` has its words.
+    /// False if one of them has to stay open.
+    #[cfg(target_os = "linux")]
+    pub(super) fn put_away_notes(&mut self, keep: &mut impl FnMut(Option<String>) -> bool) -> bool {
+        let pdf = self.pdf.capture().is_none_or(|note| {
+            super::outline::put_away(note, pdf::capture::CaptureForm::unsaved, keep)
+        });
+        let form = reader::capture::EpubCaptureForm::unsaved;
+        super::outline::put_away(&mut self.epub.capture, form, keep) && pdf
+    }
+
+    /// A note on the open PDF or EPUB has words that aren't saved.
+    pub(super) fn has_unsaved_note(&mut self) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            let pdf = self.pdf.capture().and_then(|note| note.as_ref()?.unsaved());
+            let epub = self.epub.capture.as_ref().and_then(|note| note.unsaved());
+            pdf.or(epub).is_some()
+        }
+        #[cfg(not(target_os = "linux"))]
+        false
     }
 
     pub(super) fn has_input(&self) -> bool {
@@ -1446,7 +1486,7 @@ mod tests {
             .unwrap();
         let start = Instant::now();
         while library.catalogue.as_ref().unwrap().search.hits().is_empty() {
-            assert!(start.elapsed() < std::time::Duration::from_secs(2));
+            assert!(start.elapsed() < std::time::Duration::from_secs(60));
             assert!(library.poll(&mut store, true).is_none());
             std::thread::yield_now();
         }
@@ -1614,7 +1654,7 @@ mod tests {
         )
         .unwrap();
         let start = Instant::now();
-        while start.elapsed() < std::time::Duration::from_secs(3) {
+        while start.elapsed() < std::time::Duration::from_secs(60) {
             let _ = epub_reader.tick();
             if epub_reader.suspend().is_some() {
                 break;

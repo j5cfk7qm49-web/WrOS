@@ -143,6 +143,11 @@ impl App {
                     Choice::SyncSwitch(on) => self.request_sync_switch(on),
                     Choice::SyncNow => self.request_sync_run(false),
                     Choice::SyncConfirmDeletes => self.request_sync_run(true),
+                    Choice::CopiesAgree(yes) => self.agree_to_copies(yes),
+                    Choice::CopiesNow => self.copy_now(),
+                    Choice::BringBackLook => self.look_for_copies(),
+                    Choice::BringBack(n) => self.bring_back(n),
+                    Choice::BringBackStop => self.deck.shell.backup.back.cancel(),
                     Choice::BackupQueueNow => self.request_project_backup_queue(),
                     Choice::LinkPhone => {
                         self.deck.shell.nav.open(Route::LinkPhone);

@@ -48,9 +48,23 @@ pub fn settings_path() -> PathBuf {
 
 /// The saved choice; a missing or unreadable file means the default.
 pub fn load(settings: &Path) -> LidClose {
-    let value = fs::read(settings)
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let value = options
+        .open(settings)
         .ok()
-        .filter(|bytes| bytes.len() <= 65536)
+        .filter(|file| file.metadata().is_ok_and(|m| m.is_file()))
+        .and_then(|file| {
+            let mut bytes = Vec::new();
+            file.take(65537).read_to_end(&mut bytes).ok()?;
+            (bytes.len() <= 65536).then_some(bytes)
+        })
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     let key = value.as_ref().and_then(|v| v["lid"].as_str());
     LidClose::ALL
@@ -69,6 +83,18 @@ pub fn save(settings: &Path, choice: LidClose) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_cannot_supply_a_lid_setting() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(br#"{"lid":"nothing"}"#).unwrap();
+        drop(writer);
+        let path = PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
+        assert_eq!(load(&path), LidClose::LockAndSleep);
+    }
 
     #[test]
     fn the_choice_survives_a_save_and_odd_files_mean_the_default() {
