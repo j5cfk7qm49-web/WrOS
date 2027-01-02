@@ -1686,6 +1686,19 @@ mod tests {
     }
 
     #[test]
+    fn changing_prompt_forgets_a_pending_accent() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, _wire) = WaylandPresenter::layer_presenter(&[], false)?;
+        let xkb = &mut p.state.xkb;
+        assert!(xkb.load_named_layout("us", "intl"));
+        assert!(xkb.load_compose_buffer(b"<dead_acute> <e> : \"\xc3\xa9\" eacute\n".to_vec()));
+        assert!(xkb.translate_key(40, true).is_none());
+        p.drain_input()?;
+        let (_, text, _) = p.state.xkb.translate_key(18, true).unwrap();
+        assert_eq!(text.as_deref(), Some("e"));
+        Ok(())
+    }
+
+    #[test]
     fn ordinary_poll_accepts_a_delete_only_read() -> Result<(), Box<dyn std::error::Error>> {
         let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[], false)?;
         let qh = p.queue.handle();
