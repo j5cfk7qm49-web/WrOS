@@ -114,6 +114,7 @@ pub(crate) enum Got {
     Media {
         left: Coming,
         gone: usize,
+        changed: bool,
     },
 }
 
@@ -335,15 +336,22 @@ impl BringBack {
                 self.there = Some(there.clone());
                 Some(Ok(Got::There(there)))
             }
-            Ok(Got::Media { left, gone }) => {
+            Ok(Got::Media { changed: true, .. }) => {
+                self.rotate(None);
+                Some(Err("The folder for these downloads has changed.".into()))
+            }
+            Ok(Got::Media { left, gone, .. }) => {
                 let all_here = left.done();
                 if left.copy.files.len() < before {
                     self.next = None;
                 }
                 self.rotate((!all_here).then(|| left.clone()));
                 let wanted = left.library.join("store").is_dir();
-                (wanted && (self.coming.is_none() || gone > 0))
-                    .then_some(Ok(Got::Media { left, gone }))
+                (wanted && (self.coming.is_none() || gone > 0)).then_some(Ok(Got::Media {
+                    left,
+                    gone,
+                    changed: false,
+                }))
             }
             Err(why) if !self.asked => {
                 let pending = self.coming.take();
@@ -505,9 +513,9 @@ fn alone(state: &Path) -> Result<Alone, String> {
     }
 }
 
-/// A new hidden folder in `parent`. One that a power cut left is cleared away:
+/// Clear away a download left by a power cut before measuring free space.
 /// [`alone`] says that nobody uses it.
-fn hidden(parent: &Path) -> Result<TempDir, String> {
+fn clear_interrupted(parent: &Path) -> Result<(), String> {
     let shown = |e: std::io::Error| format!("{}: {e}", parent.display());
     fs::create_dir_all(parent).map_err(shown)?;
     #[cfg(unix)]
@@ -533,6 +541,11 @@ fn hidden(parent: &Path) -> Result<TempDir, String> {
             }
         }
     }
+    Ok(())
+}
+
+fn hidden(parent: &Path) -> Result<TempDir, String> {
+    let shown = |e: std::io::Error| format!("{}: {e}", parent.display());
     let dir = tempfile::Builder::new()
         .prefix(HIDDEN)
         .tempdir_in(parent)
@@ -557,7 +570,7 @@ fn restore_mark(path: &Path) -> Option<PathBuf> {
 
 /// Is there room for this much?
 fn room(parent: &Path, bytes: u64) -> Result<(), String> {
-    match lacks_room(parent, bytes)? {
+    match prepare_download(parent, bytes)? {
         None => Ok(()),
         Some((need, free)) => Err(format!(
             "There isn't enough room on this laptop: it needs {}, and {} is free.",
@@ -568,8 +581,8 @@ fn room(parent: &Path, bytes: u64) -> Result<(), String> {
 }
 
 /// What it needs and what is free, if that's too little.
-fn lacks_room(parent: &Path, bytes: u64) -> Result<Option<(u64, u64)>, String> {
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+fn prepare_download(parent: &Path, bytes: u64) -> Result<Option<(u64, u64)>, String> {
+    clear_interrupted(parent)?;
     #[cfg(test)]
     let free = TEST_FREE
         .get()
@@ -931,10 +944,8 @@ fn retire_media(state: &Path, mut coming: Coming, changed: bool) -> Result<Got, 
     coming.copy.files.clear();
     coming.places.clear();
     keep(state, &mut coming)?;
-    if changed {
-        return Err("The folder for these downloads has changed.".into());
-    }
     Ok(Got::Media {
+        changed,
         left: coming,
         gone: 0,
     })
@@ -972,6 +983,7 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
         }
         if coming.done() {
             return Ok(Got::Media {
+                changed: false,
                 left: coming,
                 gone: 0,
             });
@@ -1078,7 +1090,7 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     let mut gone = coming.damaged;
     if let Some(file) = missing.first().cloned() {
         // The smallest comes first, so nothing else would fit either.
-        if let Ok(Some((need, _))) = lacks_room(parent, file.size.saturating_mul(2)) {
+        if let Some((need, _)) = prepare_download(parent, file.size.saturating_mul(2))? {
             return Err(format!(
                 "Commonplace's files wait on Google Drive until this laptop has more room. The \
                  next one needs {} free.",
@@ -1115,7 +1127,11 @@ fn media(shelf: &dyn Shelf, state: &Path, mut coming: Coming, say: &Shared) -> R
     }
     coming.copy.files.extend(missing);
     keep(state, &mut coming)?;
-    Ok(Got::Media { left: coming, gone })
+    Ok(Got::Media {
+        left: coming,
+        gone,
+        changed: false,
+    })
 }
 
 #[cfg(test)]
@@ -1461,6 +1477,7 @@ mod tests {
         fs::rename(&mark, old.join(before)).unwrap();
         let other = dir.path().join(format!("{HIDDEN}other"));
         fs::create_dir_all(other.join(name)).unwrap();
+        room(dir.path(), 1).unwrap();
         let _new = hidden(dir.path()).unwrap();
         assert!(!old.exists());
         assert!(other.exists(), "the mark is another folder's");
@@ -1608,7 +1625,7 @@ mod tests {
         assert!(why.contains("room"), "{why}");
         // Nothing was given up: it comes once there is room.
         let room = media(&shelf, &red.back.state, coming, &say);
-        assert!(matches!(room, Ok(Got::Media { left, gone: 0 }) if left.done()));
+        assert!(matches!(room, Ok(Got::Media { left, gone: 0, .. }) if left.done()));
     }
 
     fn waiting_for_lamps() -> (Laptop, PathBuf) {

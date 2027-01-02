@@ -182,10 +182,10 @@ impl App {
                 Some(format!("The project is back, in {at}.{}", lacking(&lacks)))
             }
             Some(Ok(Got::Notes(notes))) => Some(self.settle_notes(&notes)),
-            Some(Ok(Got::Media { left: _, gone: 0 })) => {
+            Some(Ok(Got::Media { gone: 0, .. })) => {
                 Some("Commonplace has finished downloading files from Google Drive.".into())
             }
-            Some(Ok(Got::Media { left: _, gone })) => Some(format!(
+            Some(Ok(Got::Media { gone, .. })) => Some(format!(
                 "{gone} of Commonplace's files are damaged on Google Drive, so they can't come back."
             )),
         };

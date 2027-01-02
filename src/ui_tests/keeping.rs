@@ -1199,7 +1199,11 @@ fn r15_returning_folder_keeps_save_warnings() {
         return;
     }
     for conflict in [true, false] {
-        let tag = if conflict { "back-conflict" } else { "back-history" };
+        let tag = if conflict {
+            "back-conflict"
+        } else {
+            "back-history"
+        };
         let root = book(tag, true);
         let scene = first_scene(&root);
         let mut d = Desk::open(root.clone(), 120, 35);

@@ -66,6 +66,8 @@ If the power goes in the middle of a save, WrOS looks for what was left behind w
 
 A USB stick pulled out, a network drive that drops, a folder moved while its project is open: the project stays on your screen, and you can keep writing. The bottom row says the folder isn't there. WrOS tries to keep a copy on this laptop and tells you to copy your words somewhere safe if it can't. It checks which project has come back before saving.
 
+If a later try works, WrOS tells you your words are safe on this computer. When the folder comes back, check the bottom row. If someone changed the scene, WrOS tells you where it put your version.
+
 Once WrOS has kept a copy, you can close the project or shut down before it's back. WrOS offers the words when you open the project again, even if the stick has another name by then. If the project has no ID, a short opening shared by two projects isn't enough to tell them apart. If WrOS knows the project but can't tell which scene the words came from, it offers them separately. If the project IDs differ, the words stay on this computer even when a scene matches. Writing totals and sprints from while it was away aren't counted if you close first.
 
 If another project opens at the same place while words are still being kept, those words stay with the project they came from.

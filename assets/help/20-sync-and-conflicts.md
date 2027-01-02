@@ -177,10 +177,13 @@ WrOS reports the problem and keeps the previous copy.
 - WrOS won't download a file through a symbolic link. It can save downloads on
   drives that support saving to a new name without replacing a file, including
   USB sticks without hard links.
+- When you try again after an interruption, WrOS clears its unfinished download
+  before checking how much room is free.
 - WrOS saves the download list before putting your notes in place. If that fails,
   check the folder and try again. Downloads go on after a restart. If WrOS cannot
   read a list, it tells you. Reopen WrOS once the folder is available. If your Documents are
-  on a drive that is out, the downloads wait for it.
+  on a drive that is out, the downloads wait for it. If another library takes the
+  place of yours in the same folder, WrOS tells you and stops those downloads.
 - A file damaged on Drive can still be missing when the other downloads finish.
 - WrOS checks a file that's here before it counts it as back. If the files differ,
   move the one here aside so the download can finish.

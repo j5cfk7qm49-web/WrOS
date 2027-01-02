@@ -2061,6 +2061,11 @@ impl App {
             .filter(|&i| self.project.nodes[i].dirty && self.project.nodes[i].kind == Kind::Scene)
             .collect();
         let told = std::mem::replace(&mut self.away, true);
+        if !told {
+            // A save can see the returning folder before the next disk check.
+            self.put_beside = false;
+        }
+        let retry = matches!(self.save_state, SaveState::Failed(_));
         if let Err(why) = self.keep_safe(&unsaved) {
             self.save_state = SaveState::Failed(why.clone());
             self.msg = format!(
@@ -2070,7 +2075,7 @@ impl App {
         }
         self.save_state = SaveState::Waiting(PROJECT_AWAY.into());
         self.unsaved_since = None;
-        if !told {
+        if !told || retry {
             self.msg = PROJECT_AWAY.into();
         }
         true
@@ -2092,7 +2097,12 @@ impl App {
     fn welcome_back(&mut self) {
         self.away = false;
         self.set_baseline(self.baseline);
-        if self.commit_saves() && self.project.dirty_count() == 0 {
+        if !self.commit_saves() || self.project.dirty_count() != 0 || self.put_beside {
+            return;
+        }
+        if self.no_history.is_some() {
+            self.say_no_history();
+        } else {
             self.msg = "the project's folder is back · all saved".into();
         }
     }
