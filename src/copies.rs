@@ -43,6 +43,8 @@ const TURN: Duration = Duration::from_secs(20 * 60);
 const PATIENCE: Duration = Duration::from_secs(3 * 60);
 /// A file that was deleted on Drive is noticed after this long.
 const LOOK_AGAIN: chrono::Duration = chrono::Duration::hours(24);
+/// One that couldn't be read here, or is too big, is tried again after this long.
+const TRY_AGAIN: chrono::Duration = chrono::Duration::hours(1);
 /// How many files that can't be sent are named.
 const NAMED: usize = 5;
 /// The writer hears of a copy that has been behind for this long.
@@ -273,6 +275,8 @@ pub(crate) struct Copier {
     stop: Arc<AtomicBool>,
     marks: Arc<Mutex<HashMap<PathBuf, Marks>>>,
     next: Option<Instant>,
+    /// The writer asked for a copy: what couldn't go is tried again too.
+    asked: bool,
     leaving: Leaving,
     told: bool,
     /// How much there would be to send, for the writer to know before a yes.
@@ -445,6 +449,7 @@ impl Copier {
     /// Look for something new right away.
     pub(crate) fn now(&mut self) {
         self.next = Some(Instant::now());
+        self.asked = true;
     }
 
     /// Is it time for a run?
@@ -456,7 +461,7 @@ impl Copier {
     /// What the open project's thread needs to know whether there is something
     /// new.
     pub(crate) fn stamp(&self, root: &Path) -> String {
-        self.kept.stamp(root)
+        self.kept.stamp(root, self.asked)
     }
 
     pub(crate) fn start(
@@ -479,6 +484,7 @@ impl Copier {
             state: self.state.clone(),
             marks: self.marks.clone(),
             deleted: self.deleted.clone(),
+            asked: std::mem::take(&mut self.asked),
             // Before WrOS closes only the words go, and the rest at the next start.
             until: Instant::now() + others.as_ref().map_or(Duration::ZERO, |_| TURN),
         };
@@ -633,12 +639,14 @@ fn files(n: usize) -> String {
 
 impl Kept {
     /// Empty when it's time to look at everything again.
-    fn stamp(&self, root: &Path) -> String {
+    fn stamp(&self, root: &Path, asked: bool) -> String {
         let thing = self.things.get(root).filter(|t| {
-            t.left == 0
-                && t.waiting == 0
-                && t.made
-                    .is_some_and(|made| (Utc::now() - made).abs() < LOOK_AGAIN)
+            let wait = match t.left {
+                0 => LOOK_AGAIN,
+                _ if asked => return false,
+                _ => TRY_AGAIN,
+            };
+            (t.made).is_some_and(|made| (Utc::now() - made).abs() < wait)
         });
         thing.map(|t| t.stamp.clone()).unwrap_or_default()
     }
@@ -685,6 +693,7 @@ struct Run {
     state: PathBuf,
     marks: Arc<Mutex<HashMap<PathBuf, Marks>>>,
     deleted: Vec<PathBuf>,
+    asked: bool,
     until: Instant,
 }
 
@@ -826,7 +835,7 @@ impl Run {
         };
         thing.old = false;
         let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let last = kept.stamp(root);
+        let last = kept.stamp(root, self.asked);
         let is_project = !matches!(ask, Some(Ask::Brain(..)));
         let began = Utc::now();
         let done = self.ready(root, ask, &last, dir.path());
@@ -1036,7 +1045,7 @@ impl Run {
             thing.behind = None;
         }
         // It's looked at again next time if something is left to do.
-        let whole = sent.waiting.is_empty() && sent.untidy.is_none();
+        let whole = thing.waiting == 0 && sent.untidy.is_none();
         thing.stamp = if whole { ready.stamp } else { String::new() };
         Ok(())
     }
@@ -1715,6 +1724,7 @@ mod tests {
             state: red.dir.path().join("state"),
             marks: Default::default(),
             deleted: Vec::new(),
+            asked: false,
             until: Instant::now(),
         };
         let (send, packed) = std::sync::mpsc::channel();
@@ -1742,6 +1752,7 @@ mod tests {
             state: state.clone(),
             marks: Default::default(),
             deleted: Vec::new(),
+            asked: false,
             until: Instant::now(),
         };
         let (send, packed) = std::sync::mpsc::channel();

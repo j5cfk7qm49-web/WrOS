@@ -32,6 +32,8 @@ pub(crate) struct BigLetters {
     failed: bool,
     drawn: Vec<(u64, Arc<Bitmap>)>,
     used: Vec<u64>,
+    /// And before the last beginning: two pages can be on the screen.
+    used_before: Vec<u64>,
     /// Where each heading on the screen is: its area, its line and its edges.
     places: Vec<(Rect, usize, Edges)>,
 }
@@ -71,11 +73,12 @@ impl BigLetters {
         self.press.is_some()
     }
 
-    /// A new frame begins.
+    /// A page is drawn from the beginning.
     pub(crate) fn begin(&mut self, how: Headings) {
         self.places.clear();
         let used = std::mem::take(&mut self.used);
-        self.drawn.retain(|(looks, _)| used.contains(looks));
+        (self.drawn).retain(|(looks, _)| used.contains(looks) || self.used_before.contains(looks));
+        self.used_before = used;
         if how != Headings::Book {
             (self.letters, self.press) = (None, None);
             return;
