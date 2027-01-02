@@ -2065,9 +2065,10 @@ mod tests {
         let staging: Vec<String> = fs::read_dir(library.join(DAMAGED))
             .unwrap()
             .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-            .filter(|name| name.contains(".replace."))
             .collect();
-        assert!(staging.is_empty(), "stale staging links: {staging:?}");
+        // Only the damaged one: no whole copy beside it, under any name.
+        let hash = &media.sha256;
+        assert_eq!(staging, [format!("{hash}.0")]);
     }
 
     #[test]

@@ -2370,6 +2370,19 @@ mod r2_tests {
     use super::tests::read;
     use super::*;
 
+    /// What a private note says is in no export, so the list around it goes on.
+    #[test]
+    fn a_heading_in_a_private_note_leaves_the_list_open() {
+        let kind = |lines: &[&str], y: usize| paragraphs(lines)[y].kind(lines[y]).0;
+        for inside in ["# private", "* * *"] {
+            let lines = ["1. first", "%%", inside, "%%", "2. second"];
+            assert_eq!(kind(&lines, 4), Block::Number(2), "{inside}");
+            // In the story it ends the list.
+            let lines = ["1. first", inside, "2. second"];
+            assert_eq!(kind(&lines, 2), Block::Text, "{inside}");
+        }
+    }
+
     #[test]
     fn r2_link_and_note_look() {
         for s in ["*[[lamp]]*", "*%%lamp%%*"] {

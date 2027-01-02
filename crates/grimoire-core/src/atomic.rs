@@ -2759,6 +2759,99 @@ mod r2_tests {
         crate::recovery::FAIL_DIRECTORY_SYNC.set(false);
         assert!(result.is_err());
         assert_eq!(fs::read(path).unwrap(), b"old");
+        // Each try would leave one more.
+        assert!(!tmp.exists());
+    }
+
+    /// Wherever the power goes, the scene has its name, or a receipt says which
+    /// file it's in.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_scene_that_gets_its_name_back_is_never_out_of_reach() {
+        use std::{cell::Cell, rc::Rc};
+        let within_reach = |path: &Path| {
+            let there = |p: &Path| fs::read(p).is_ok_and(|t| t == b"old");
+            let all = fs::read_dir(path.parent().unwrap()).unwrap().flatten();
+            there(path)
+                || all
+                    .filter_map(|e| {
+                        let saved: Displacement = read_receipt(&e.path(), DISP)?;
+                        receipt_sibling(&e.path(), &saved.kept)
+                    })
+                    .any(|kept| there(&kept))
+        };
+        for link in [false, true] {
+            for restart in [false, true] {
+                let d = tempfile::tempdir().unwrap();
+                let path = d.path().join("Tide.md");
+                fs::write(&path, "old").unwrap();
+                let tmp = stage(&path, b"new").unwrap();
+                let _drive = drive::that_cant(drive::Cant {
+                    swap: true,
+                    claim: true,
+                    link,
+                    ..Default::default()
+                });
+                let looks = Rc::new(Cell::new(0));
+                let look = |looks: &Rc<Cell<usize>>| {
+                    let (looks, path) = (looks.clone(), path.clone());
+                    move |_: &Path| {
+                        assert!(within_reach(&path), "link {link}, restart {restart}");
+                        looks.set(looks.get() + 1);
+                    }
+                };
+                if restart {
+                    let keep = temp_path(&path);
+                    let log = record_displacement(&path, &keep).unwrap().unwrap();
+                    displace_to(&path, &keep).unwrap();
+                    // The program that wrote this is gone.
+                    let dead = d.path().join(format!("{DISP}{}-1", u32::MAX));
+                    fs::rename(log, &dead).unwrap();
+                    drive::AT_FLUSH.set(Some(Box::new(look(&looks))));
+                    assert_eq!(
+                        restore_displacement(&dead, Some(d.path())),
+                        Some(path.clone())
+                    );
+                } else {
+                    drive::AT_FLUSH.set(Some(Box::new(look(&looks))));
+                    let seen = Cell::new(0);
+                    let changed = swap_by_hand(&tmp, &path, &|_| seen.replace(1) == 0);
+                    assert!(matches!(changed, Ok(Replaced::Changed)));
+                }
+                drive::AT_FLUSH.set(None);
+                assert!(looks.get() > 0);
+                assert_eq!(fs::read(&path).unwrap(), b"old");
+                assert!(
+                    !fs::read_dir(d.path())
+                        .unwrap()
+                        .flatten()
+                        .any(|e| { e.path() != path && e.path() != tmp })
+                );
+            }
+        }
+    }
+
+    /// Another program still writes into the scene while its words are copied
+    /// to the new name.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_move_that_the_original_outruns_leaves_one_scene() {
+        let d = tempfile::tempdir().unwrap();
+        let (from, to) = (d.path().join("Tide.md"), d.path().join("Wind.md"));
+        fs::write(&from, "old").unwrap();
+        let _drive = copies_only();
+        drive::when_claimed(|to| {
+            for e in fs::read_dir(to.parent().unwrap()).unwrap().flatten() {
+                if fs::read(e.path()).is_ok_and(|t| t == b"old") {
+                    fs::write(e.path(), "old and more").unwrap();
+                }
+            }
+        });
+        assert!(publish_new(&from, &to).is_err());
+        assert_eq!(fs::read(&from).unwrap(), b"old and more");
+        assert!(!to.exists());
+        publish_new(&from, &to).unwrap();
+        assert_eq!(fs::read(&to).unwrap(), b"old and more");
     }
 
     #[cfg(target_os = "linux")]

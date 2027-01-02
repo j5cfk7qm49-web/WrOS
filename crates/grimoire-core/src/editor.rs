@@ -1725,6 +1725,25 @@ mod tests {
             .join("\n"))
     }
 
+    /// A heading in a private note leaves the list around it open, from the key
+    /// that makes it private to the one that doesn't.
+    #[test]
+    fn a_note_around_a_heading_is_known_at_once() {
+        let mut e = ed("1. first\n%\n# private\n%%\n2. second\nand more");
+        let known = |e: &Editor, what: &str| {
+            let fresh = crate::clean::paragraphs(&e.lines);
+            for (y, fresh) in fresh.into_iter().enumerate() {
+                assert_eq!(e.at(y), fresh, "{what} {y}: {:?}", e.lines);
+            }
+        };
+        known(&e, "before");
+        (e.cy, e.cx) = (1, 1);
+        e.insert('%');
+        known(&e, "a note");
+        e.backspace();
+        known(&e, "a heading");
+    }
+
     #[test]
     fn room_is_kept_below_the_cursor() {
         let mut e = numbered(40);

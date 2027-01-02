@@ -1131,10 +1131,22 @@ mod tests {
             set_front(Some("title : Gravel\n"), "title", "A"),
             "title: A\n"
         );
+        // Another app can have a long name for a thing.
+        let raw = "---\ntitle: Old\ndate of the last edit: Today\n---\nThe lot was empty.\n";
+        assert_eq!(
+            split_frontmatter(raw).1,
+            "The lot was empty.\n",
+            "the title says what it is"
+        );
+        assert_eq!(
+            super::get(split(raw).0.unwrap(), "title"),
+            Some("Old".into())
+        );
         // Prose between two rules is the story.
         for prose in [
             "Ada Quill: Where were you?\nWren: Here.\n",
             "the thing she kept asking herself was this: why now?\n",
+            "home: that was the word.\nand it came back to her at night: home.\n",
             "- a list\n",
             "He left: \"Run.\"\n",
         ] {
@@ -1195,6 +1207,11 @@ mod tests {
         assert_eq!(
             crate::codex::aliases("aliases: [\"Kae, the Ferryman\", 'It''s K', Wren]\n"),
             ["Kae, the Ferryman", "It's K", "Wren"]
+        );
+        // Some tools put one before every slash.
+        assert_eq!(
+            front_scalar("title: \"AC\\/DC\"\n", "title").as_deref(),
+            Some("AC/DC")
         );
         assert_eq!(
             front_scalar("title: \"Caf\\xE9 \\u2019 C:\\new\\ux\"\n", "title").as_deref(),
