@@ -577,6 +577,7 @@ fn r3_box_pov() {
     assert!(d.shows("Blue"), "{}", d.screen());
     for h in 10..17 {
         d.resize(120, h);
+        assert!(d.shows("Blue"), "height {h}:\n{}", d.screen());
         assert!(
             !d.rows()
                 .iter()

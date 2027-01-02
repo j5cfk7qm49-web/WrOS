@@ -17,7 +17,7 @@ use grimoire_core::clean::{Block, Side};
 use grimoire_core::editor::Editor;
 use grimoire_core::project::{Area, Kind};
 use grimoire_core::search;
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use writer::hunt::{Dice, Round, hunt};
 use writer::model::{Fault, Text, fault, say, seen};
 use writer::page::{Act, Hands, Page, Press, Scene, Words, any, detour};
@@ -44,12 +44,20 @@ struct Leaf {
     ever: HashSet<String>,
 }
 
+#[derive(Clone)]
+struct Replacement {
+    id: usize,
+    before: String,
+    after: String,
+    written_since: bool,
+}
+
 /// One thing the outline can undo.
 #[derive(Clone)]
 enum Change {
     Shape(Shape, Shape),
     /// A word replaced everywhere: each scene's text before and after.
-    Words(Vec<(usize, String, String)>),
+    Words(Vec<Replacement>),
     /// A folder was made again for what came back, and undo leaves it there.
     Made,
 }
@@ -70,18 +78,25 @@ struct Book {
     /// Where each scene stood in its own history when a word was replaced in it,
     /// or that was undone. Anywhere else, and it was written in since.
     stood: BTreeMap<usize, (usize, usize)>,
-    /// The ones that were written in between two of those.
-    written: BTreeSet<usize>,
 }
 
 impl Book {
     fn written_since(&mut self, id: usize) -> bool {
         let scene = &self.leaves[&id].scene;
         let now = (scene.past.len(), scene.at);
-        if self.stood.get(&id).is_some_and(|was| *was != now) {
-            self.written.insert(id);
+        if self.stood.get(&id).is_none_or(|was| *was == now) {
+            return false;
         }
-        self.written.contains(&id)
+        // This edit counts for every outstanding step on either stack,
+        // but never for a replacement about to be made.
+        for change in self.undo.iter_mut().chain(&mut self.redo) {
+            if let Change::Words(scenes) = change {
+                for scene in scenes.iter_mut().filter(|s| s.id == id) {
+                    scene.written_since = true;
+                }
+            }
+        }
+        true
     }
 
     fn stands_here(&mut self, id: usize) {
@@ -1291,7 +1306,7 @@ impl Player<'_> {
         } else {
             &mut self.book.redo
         };
-        let Some(change) = steps.pop() else {
+        let Some(mut change) = steps.pop() else {
             return Ok(());
         };
         if matches!(change, Change::Made) {
@@ -1309,7 +1324,7 @@ impl Player<'_> {
         }
         self.desk.ctrl(if back { 'z' } else { 'y' });
         self.replaced = None;
-        match &change {
+        match &mut change {
             Change::Shape(before, after) => {
                 let mut to = if back { before.clone() } else { after.clone() };
                 // What was made since goes to the Trash, or stays there.
@@ -1334,7 +1349,13 @@ impl Player<'_> {
             }
             Change::Made => {}
             Change::Words(scenes) => {
-                for (id, before, after) in scenes {
+                for Replacement {
+                    id,
+                    before,
+                    after,
+                    written_since,
+                } in scenes
+                {
                     let (from, to) = if back {
                         (after, before)
                     } else {
@@ -1342,8 +1363,8 @@ impl Player<'_> {
                     };
                     // One that was written in since stays as it is, also when
                     // it says the same again. The desk only says how many.
-                    let written = self.book.written_since(*id);
-                    let left = written && self.desk.app.msg.contains("changed since") && {
+                    *written_since |= self.book.written_since(*id);
+                    let left = *written_since && self.desk.app.msg.contains("changed since") && {
                         let mut nodes = self.desk.app.project.nodes.iter();
                         let path = self.book.paths.get(id);
                         let now = nodes.find(|n| Some(&n.path) == path);
@@ -1735,7 +1756,12 @@ impl Player<'_> {
             }
             push(scene, &raw);
             self.book.stands_here(id);
-            scenes.push((id, before, raw));
+            scenes.push(Replacement {
+                id,
+                before,
+                after: raw,
+                written_since: false,
+            });
         }
         self.book.undo.push(Change::Words(scenes));
         self.book.redo.clear();
@@ -1895,7 +1921,6 @@ impl Book {
         self.undo.clear();
         self.redo.clear();
         self.stood.clear();
-        self.written.clear();
         for leaf in self.leaves.values_mut() {
             let raw = leaf.scene.raw().to_string();
             leaf.scene = Scene::new(&raw);
@@ -1920,7 +1945,6 @@ fn first_look(root: &Path) -> Book {
         homes: BTreeMap::new(),
         ids: 0,
         stood: BTreeMap::new(),
-        written: BTreeSet::new(),
     };
     for there in real(&p, Area::Manuscript) {
         book.ids += 1;
@@ -2031,19 +2055,26 @@ fn r13_each_replacement_checks_for_edits_since_its_own_step() {
     }
     let root = small_book("replace-again");
     let mut book = first_look(&root);
+    fs::remove_dir_all(root).unwrap();
     let id = *book.leaves.keys().next().unwrap();
     let put = |book: &mut Book, raw| push(&mut book.leaves.get_mut(&id).unwrap().scene, raw);
 
     put(&mut book, "blue");
     book.stands_here(id);
+    book.undo.push(Change::Words(vec![Replacement {
+        id,
+        before: "green".into(),
+        after: "blue".into(),
+        written_since: false,
+    }]));
     put(&mut book, "blue sky");
     assert!(book.written_since(id));
 
     put(&mut book, "grey sky");
     book.stands_here(id);
     assert!(!book.written_since(id), "Undo must take back grey");
+    assert!(matches!(&book.undo[0], Change::Words(s) if s[0].written_since));
     put(&mut book, "grey sky today");
     put(&mut book, "grey sky");
     assert!(book.written_since(id), "the same words can be typed again");
-    fs::remove_dir_all(root).unwrap();
 }
