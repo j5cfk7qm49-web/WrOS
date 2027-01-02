@@ -10,6 +10,7 @@ for page navigation in a PDF attachment.
 On the graphical desk, each screen setup remembers its own open EPUB,
 even when read is the only view left in the arrangement. Opening another
 book keeps that view in place.
+If a desk's EPUB is missing when you go there, WrOS says so.
 If saving the open EPUB fails, WrOS retries after checking the screens.
 You can keep reading while it retries.
 If read is part of the saved arrangement on screen, close the book with Esc
@@ -24,6 +25,20 @@ and restores their arrangement. If you unplugged the extra screen before
 closing the box, WrOS saves any divider
 changes it applied to the original arrangement. If WrOS still can't check
 the screens after retrying, open or close a view from View to try again.
+
+## The Library
+
+The list you see when no book is open is your Library. It belongs to Commonplace, so it's the same in
+every project. A **work** is the book, article or recording itself. Under it are its **editions**, with
+the files you've added, and those are what you cite and open.
+
+- **n** adds a work by its title. **i** takes in a whole bibliography from a `.bib` or CSL-JSON file.
+- Turn on online catalogue search in *Settings › Writing › Manuscript*. Then **@** looks a work up in Open Library and Crossref, by title, author, ISBN or DOI. **d** starts with a
+  DOI and **l** with an ISBN. Nothing is added until you pick it.
+- **f** (or **/**) filters by title, author, status, DOI, ISBN or a `#tag`. **s** changes the order, and
+  **t** shows one kind at a time, such as books or articles.
+- **Enter** opens a work. There, **b** adds an edition, **e** changes one detail of it, such as
+  `year = 1912`, and **m** adds a file by its path. **Esc** goes back.
 
 ## Read a book
 
@@ -54,8 +69,9 @@ Other fixed pages show the text in reading order with the notice **This
 page's original layout is not kept.** If a page has no readable text,
 the reader tells you. If a section cannot be read, try the next section
 or choose another in Contents.
-Long list numbers can wrap onto their own lines. Text above and below a
-picture in a preformatted passage keeps its spacing.
+Long list numbers can wrap onto their own lines. Later paragraphs line up
+with the first word when there is room. A note in a list has its own paragraphs.
+Text above and below a picture in a preformatted passage keeps its spacing.
 
 Ctrl-Z and Ctrl-Y undo and redo typing in the search and bookmark boxes.
 
@@ -126,7 +142,10 @@ Each save makes one Brain note under today with a normal link to the work.
 These notes never make study cards, even if the quote or your note looks
 like card syntax. If a save fails, the box stays open, and saving again
 doesn't make a second note. While the box is open, WrOS doesn't open
-another note or source until you save it or press Esc.
+another note or source until you save it or press Esc. It also asks you to
+finish or cancel the note before it quits, shuts down or opens another
+project. If the window closes anyway, your words wait for you in the project.
+See *History & recovery*.
 
 The note remembers the passage itself, not the screen, so it still finds
 the words after you resize read or change your type. In Outline, the note
