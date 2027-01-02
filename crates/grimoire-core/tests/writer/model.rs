@@ -879,11 +879,34 @@ impl Edit {
         self.caret = (y0, k);
     }
 
+    /// A private note that was never closed shows its signs and ends with the
+    /// line. With more lines pasted into it, it's closed in each of them, and
+    /// its signs are out of sight.
+    fn close_note(&mut self) {
+        let (y, k) = self.caret;
+        let letters = &mut self.text[y].letters;
+        let words = letters.iter().rposition(|l| l.kind != Kind::Note);
+        let from = words.map_or(0, |at| at + 1);
+        let open = letters[from..]
+            .iter()
+            .take(2)
+            .filter(|l| l.c == '%')
+            .count()
+            == 2;
+        if open && k >= from + 2 && letters.len() > from + 2 {
+            letters.drain(from..from + 2);
+            self.caret.1 -= 2;
+        }
+    }
+
     /// Lines from somewhere else, or from a cut.
     pub fn paste(&mut self, lines: &[(Para, Touch)]) {
         let end = lines.len() - 1;
         if end > 0 && lines[end].0 == Para::default() {
             self.draw_out();
+        }
+        if end > 0 {
+            self.close_note();
         }
         let (y, k) = self.caret;
         let mut old = self.text[y].clone();
