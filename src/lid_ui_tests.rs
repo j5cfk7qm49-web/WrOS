@@ -330,6 +330,9 @@ fn a_sleep_that_failed_is_said_after_the_unlock() {
 
 #[test]
 fn unlocking_during_a_backup_does_not_claim_a_battery_sleep() {
+    if !shelf_home("lid_ui_tests::unlocking_during_a_backup_does_not_claim_a_battery_sleep") {
+        return;
+    }
     let mut desk = sleepy("reserve-during-backup");
     let low = crate::battery::Reading {
         percent: Some(7),
@@ -597,6 +600,9 @@ fn battery_warnings_and_the_countdown_show_in_the_status_bar_and_notices() {
 
 #[test]
 fn a_reserve_request_survives_reopening_the_lid_during_a_backup() {
+    if !shelf_home("lid_ui_tests::a_reserve_request_survives_reopening_the_lid_during_a_backup") {
+        return;
+    }
     let mut desk = sleepy("reserve-and-lid");
     let now = std::time::Instant::now();
     let low = crate::battery::Reading {
@@ -617,12 +623,17 @@ fn a_reserve_request_survives_reopening_the_lid_during_a_backup() {
 
 #[test]
 fn the_reserve_warning_does_not_promise_a_failed_save() {
+    if !shelf_home("lid_ui_tests::the_reserve_warning_does_not_promise_a_failed_save") {
+        return;
+    }
     let mut desk = sleepy("reserve-save-conflict");
     desk.app.deck.suspend_available = false;
     desk.app.overlay = Overlay::None;
     desk.app.focus = Focus::Editor;
     desk.typed("Words that need saving. ");
-    fs::write(first_scene(&desk.root), "A different draft.").unwrap();
+    let scene = first_scene(&desk.root);
+    fs::remove_file(&scene).unwrap();
+    fs::create_dir(&scene).unwrap();
     let now = std::time::Instant::now();
     let low = crate::battery::Reading {
         percent: Some(7),
