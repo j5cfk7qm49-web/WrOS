@@ -40,7 +40,7 @@ mod linux {
             atomic::{AtomicBool, Ordering},
             mpsc,
         },
-        time::Duration,
+        time::{Duration, Instant},
     };
     use wros_greeter::form::{Action, Form};
     use zeroize::Zeroizing;
@@ -320,21 +320,47 @@ mod linux {
         drop(terminal);
     }
 
+    /// What PAM said, if it has answered.
+    fn verdict(
+        answer: &mpsc::Receiver<bool>,
+        _waited: Duration,
+    ) -> Result<Option<bool>, &'static CStr> {
+        match answer.try_recv() {
+            Ok(accepted) => Ok(Some(accepted)),
+            Err(mpsc::TryRecvError::Disconnected) => Ok(Some(false)),
+            Err(mpsc::TryRecvError::Empty) => Ok(None),
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_check_that_never_ends_fails_the_lock_and_never_unlocks() {
+        let (say, answer) = mpsc::channel();
+        assert_eq!(verdict(&answer, Duration::from_secs(20)), Ok(None));
+        assert!(verdict(&answer, Duration::from_secs(61)).is_err());
+        say.send(false).unwrap();
+        assert_eq!(verdict(&answer, Duration::from_secs(61)), Ok(Some(false)));
+        say.send(true).unwrap();
+        assert_eq!(verdict(&answer, Duration::ZERO), Ok(Some(true)));
+        drop(say);
+        assert_eq!(verdict(&answer, Duration::ZERO), Ok(Some(false)));
+    }
+
     /// Reads keys until PAM accepts the password. Only this thread and the short-lived check
     /// ever hold it, in memory that is wiped when dropped.
     fn keys(account: &Account, views: mpsc::Sender<View>) -> Result<(), &'static CStr> {
         let mut form = Form::locked(&account.name.to_string_lossy());
-        let mut checking: Option<mpsc::Receiver<bool>> = None;
+        let mut checking: Option<(mpsc::Receiver<bool>, Instant)> = None;
         let mut notice = "";
         let _ = views.send(View {
             typed: false,
             notice,
         });
         loop {
-            if let Some(answer) = &checking {
-                match answer.try_recv() {
-                    Ok(true) => return Ok(()),
-                    Ok(false) | Err(mpsc::TryRecvError::Disconnected) => {
+            if let Some((answer, since)) = &checking {
+                match verdict(answer, since.elapsed())? {
+                    Some(true) => return Ok(()),
+                    Some(false) => {
                         checking = None;
                         notice = WRONG;
                         let _ = views.send(View {
@@ -342,7 +368,7 @@ mod linux {
                             notice,
                         });
                     }
-                    Err(mpsc::TryRecvError::Empty) => {}
+                    None => {}
                 }
             }
             if !event::poll(Duration::from_millis(100)).map_err(|_| c"keyboard read failed")? {
@@ -365,7 +391,7 @@ mod linux {
                 std::thread::spawn(move || {
                     let _ = answer.send(pam::authenticate(&user, &password, TTY));
                 });
-                checking = Some(answered);
+                checking = Some((answered, Instant::now()));
                 notice = CHECKING;
             }
             let _ = views.send(View {
