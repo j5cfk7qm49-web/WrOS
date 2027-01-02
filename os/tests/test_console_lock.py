@@ -54,12 +54,35 @@ class ConsoleLockBoundary(unittest.TestCase):
                  mock.patch.object(module, 'tty8', return_value=8), \
                  mock.patch.object(module, 'can_sleep', return_value=True), \
                  mock.patch.object(module, 'query', side_effect=query), \
-                 mock.patch.object(module.time, 'monotonic', side_effect=(0, 21)), \
+                 mock.patch.object(module.time, 'monotonic', side_effect=(0, 21, 200)), \
                  mock.patch.object(module.time, 'sleep') as wait, \
                  mock.patch.object(module.os, 'close'):
                 self.assertIsNone(module.suspend(42, 99, WROS_LOCKER))
             self.assertEqual(wait.call_count, 2)
             self.assertFalse((run / 'suspend').exists())
+
+    def test_a_sleep_that_never_ends_fails_the_lock(self):
+        # Time asleep doesn't count: CLOCK_MONOTONIC stands still then.
+        now = 0
+
+        def query(argv):
+            nonlocal now
+            now += 30
+            self.assertLess(now, 3600, 'it waits forever')
+            return '' if argv[0] == '/usr/bin/systemctl' else 'b true'
+
+        with tempfile.TemporaryDirectory() as temp, \
+             mock.patch.object(module, 'RUN', Path(temp)), \
+             mock.patch.object(module, 'tty8', return_value=8), \
+             mock.patch.object(module, 'can_sleep', return_value=True), \
+             mock.patch.object(module, 'query', side_effect=query), \
+             mock.patch.object(module.time, 'monotonic', side_effect=lambda: now), \
+             mock.patch.object(module.time, 'sleep'), \
+             mock.patch.object(module.os, 'close') as closed:
+            with self.assertRaisesRegex(ValueError, 'sleep did not end'):
+                module.suspend(42, 99, WROS_LOCKER)
+            self.assertFalse((Path(temp) / 'suspend').exists())
+        closed.assert_called_once_with(8)
 
     def test_a_refused_request_can_restore_input_only_after_a_confirmed_idle_state(self):
         refused = module.subprocess.CalledProcessError(1, ['/usr/bin/systemctl', 'suspend'])
