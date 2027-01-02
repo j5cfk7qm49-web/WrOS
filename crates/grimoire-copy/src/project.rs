@@ -614,13 +614,17 @@ mod tests {
         if std::env::var_os(CHILD).is_none() {
             // No file of this process can be longer than a few KB.
             let name = "project::tests::a_disk_that_cant_be_written_isnt_a_damaged_copy";
-            let status = std::process::Command::new("sh")
+            let done = std::process::Command::new("sh")
                 .args(["-c", "trap '' XFSZ; ulimit -f 8; exec \"$@\"", "sh"])
                 .arg(std::env::current_exe().unwrap())
                 .args(["--exact", name, "--nocapture"])
                 .env(CHILD, "1")
-                .status();
-            assert!(status.unwrap().success());
+                .output()
+                .unwrap();
+            // Through a pipe: a log can be longer than that already.
+            let said = [done.stdout, done.stderr].concat();
+            let said = String::from_utf8_lossy(&said);
+            assert!(done.status.success(), "{said}");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
