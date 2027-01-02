@@ -54,6 +54,8 @@ If the scene some of those words belonged to has gone since (deleted, or renamed
 
 A note you were still writing can come back this way too, under the name *Note*: one on a PDF or an EPUB, a comment in Revision notes, or the text for a card with two versions. WrOS keeps its words if the window closes or the writing app restarts before you've saved it.
 
+A note you leave open when the laptop locks or sleeps stays open, and WrOS keeps a copy of its words on the laptop. If the battery runs flat meanwhile, WrOS offers them under *Note* the next time you open the project. Each lock replaces the copy from the one before. Save the note or close it, and its copy goes too.
+
 If WrOS reloads the outline and can no longer read a scene's file, it keeps any unsaved words for recovery and leaves the unreadable file alone.
 
 Choose with `↑` `↓` and press `Enter`; no other key decides, so a stray keystroke at launch can't lose anything.

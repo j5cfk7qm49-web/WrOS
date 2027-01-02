@@ -226,16 +226,39 @@ fn reserve_folder(p: &Project) -> Result<PathBuf> {
 
 /// A detached draft is raw Typst, and a note is no scene either: never a
 /// replacement for one. A file at the top of a run cannot match any
-/// manuscript entry in the record.
-pub(super) fn keep_apart(p: &Project, name: &str, text: &str) -> Result<()> {
+/// manuscript entry in the record. Says where the words are, for [`let_go`].
+///
+/// They're offered when the project opens the next time, and nothing sees them
+/// while this run of WrOS still has it open.
+pub fn keep_apart(p: &Project, name: &str, text: &str) -> Result<PathBuf> {
     #[cfg(target_os = "linux")]
     let _turn = reservation()?;
-    let run = reserve_folder(p)?.join(this_run());
-    fs::create_dir_all(&run)?;
+    // A folder for each, so that two can have the name they're offered under.
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    write_apart(&run.join(format!("{name}-{n}.md")), text)?;
-    make_sure(&crate::paths::data_dir(), &run)?;
+    let folder = reserve_folder(p)?.join(this_run()).join(n.to_string());
+    fs::create_dir_all(&folder)?;
+    let file = folder.join(format!("{name}.md"));
+    let kept =
+        write_apart(&file, text).and_then(|()| Ok(make_sure(&crate::paths::data_dir(), &folder)?));
+    if kept.is_err() {
+        // Nobody would know of it, or take it away when its words are saved.
+        let _ = fs::remove_file(&file);
+        let _ = fs::remove_dir(&folder);
+    }
+    kept.map(|()| file)
+}
+
+/// What [`keep_apart`] kept in `file` is safe somewhere else now, or was thrown
+/// away. Only a file with exactly those words goes.
+pub fn let_go(file: &Path, text: &str) -> io::Result<()> {
+    match fs::read(file) {
+        Ok(kept) if kept == text.as_bytes() => fs::remove_file(file)?,
+        Ok(_) => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    tidy(file);
     Ok(())
 }
 

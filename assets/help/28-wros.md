@@ -213,7 +213,7 @@ a system task is running. WrOS gives the task a moment to finish first.
 **When the lid closes**, in *Settings › System › Battery and power*, is one of three:
 *lock and sleep*, *lock, stay awake*, or *do nothing*. `Enter` goes from one to the next.
 If WrOS cannot read the setting, it uses lock and sleep.
-WrOS saves before it locks or sleeps.
+WrOS saves before it locks or sleeps. A note you haven't saved yet stays open, and WrOS keeps a copy in case the battery runs flat. See *History & recovery*.
 
 On battery, WrOS warns you at 20% and at 10%. At 8%, or sooner if the battery reports a critical level, WrOS saves right away and gives you time to plug in before it locks and sleeps. If sleep is unavailable, WrOS tries to save and asks you to plug in.
 

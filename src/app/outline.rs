@@ -144,6 +144,8 @@ pub struct CommonplaceDesk {
 }
 
 struct Outline {
+    /// Which one this is, of all that were opened.
+    number: u64,
     date: NaiveDate,
     /// Of the list, or of what lies over it.
     width: u16,
@@ -203,11 +205,53 @@ pub(super) fn put_away<T>(
     unsaved: impl Fn(&T) -> Option<String>,
     keep: &mut impl FnMut(Option<String>) -> bool,
 ) -> bool {
-    let kept = slot.as_ref().is_none_or(|open| keep(unsaved(open)));
+    let kept = keep(slot.as_ref().and_then(unsaved));
     if kept {
         *slot = None;
     }
     kept
+}
+
+/// Where a note can be open: the part of the desk, and which of its places. An outline keeps its
+/// own number when the two panes change sides.
+type NotePlace = (u64, u8);
+
+/// What's kept of an open note while the laptop sleeps.
+pub(super) struct NoteCopy {
+    at: NotePlace,
+    words: String,
+    file: std::path::PathBuf,
+}
+
+/// Every place a note can be open in, each with its words that aren't saved. Where `done` says
+/// true, the note is closed.
+fn each_note(
+    review: &mut super::review_notes::Review,
+    desk: &mut CommonplaceDesk,
+    drafts: bool,
+    done: &mut impl FnMut(NotePlace, Option<String>) -> bool,
+) -> bool {
+    fn part(
+        part: u64,
+        done: &mut impl FnMut(NotePlace, Option<String>) -> bool,
+    ) -> impl FnMut(Option<String>) -> bool {
+        let mut place = 0;
+        move |words| {
+            place += 1;
+            done((part, place), words)
+        }
+    }
+    let mut safe = review.put_away(&mut part(0, done));
+    safe &= desk.study.put_away(&mut part(1, done));
+    #[cfg(target_os = "linux")]
+    {
+        safe &= desk.read.put_away_notes(&mut part(2, done));
+    }
+    let panes = [&mut desk.outline, &mut desk.other_outline];
+    for outline in panes.into_iter().flatten() {
+        safe &= outline.put_away_notes(drafts, &mut part(outline.number, done));
+    }
+    safe
 }
 
 struct Prompt {
@@ -1242,8 +1286,12 @@ impl Outline {
         location: Location,
         backlinks: Option<u64>,
     ) -> anyhow::Result<Self> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        /// The numbers under this one are the other parts of the desk, in [`each_note`].
+        static NEXT: AtomicU64 = AtomicU64::new(10);
         let (rows, placements, has_more) = page(store, &location)?;
         Ok(Self {
+            number: NEXT.fetch_add(1, Ordering::Relaxed),
             date,
             width: 0,
             location,
@@ -2139,6 +2187,7 @@ impl App {
             self.msg = "Finish or cancel the open note in Read first.".into();
             return false;
         }
+        self.settle_note_copies();
         true
     }
 
@@ -2147,7 +2196,7 @@ impl App {
     /// couldn't be. False if some words have no safe copy.
     pub(crate) fn put_away_notes(&mut self, drafts: bool) -> bool {
         let (project, msg) = (&self.project, &mut self.msg);
-        let mut keep = |words: Option<String>| {
+        let mut keep = |_, words: Option<String>| {
             let Some(words) = words else { return true };
             let kept = grimoire_core::recovery::keep_apart(project, "Note", &words);
             if let Err(e) = &kept {
@@ -2155,18 +2204,77 @@ impl App {
             }
             kept.is_ok()
         };
-        let desk = &mut self.commonplace;
-        let mut safe = self.review_notes.put_away(&mut keep);
-        safe &= desk.study.put_away(&mut keep);
-        #[cfg(target_os = "linux")]
-        {
-            safe &= desk.read.put_away_notes(&mut keep);
-        }
-        let panes = [&mut desk.outline, &mut desk.other_outline];
-        for outline in panes.into_iter().flatten() {
-            safe &= outline.put_away_notes(drafts, &mut keep);
-        }
+        let safe = each_note(
+            &mut self.review_notes,
+            &mut self.commonplace,
+            drafts,
+            &mut keep,
+        );
+        self.settle_note_copies();
         safe
+    }
+
+    /// The notes that are open with words that aren't saved.
+    fn open_notes(&mut self) -> Vec<(NotePlace, String)> {
+        let mut open = Vec::new();
+        // None of them is put away: false leaves it open.
+        let mut look = |at, words: Option<String>| {
+            open.extend(words.map(|words| (at, words)));
+            false
+        };
+        each_note(
+            &mut self.review_notes,
+            &mut self.commonplace,
+            true,
+            &mut look,
+        );
+        open
+    }
+
+    /// The laptop can sleep now, until its battery is flat. Keep a copy on it of each note that is
+    /// open, in place of the one from last time. The note stays open.
+    pub(super) fn keep_open_notes(&mut self) {
+        let open = self.open_notes();
+        for (at, words) in &open {
+            let copies = &mut self.deck.note_copies;
+            if copies
+                .iter()
+                .any(|c| c.at == *at && c.words == *words && c.file.is_file())
+            {
+                continue;
+            }
+            match grimoire_core::recovery::away::keep_apart(&self.project, "Note", words) {
+                Ok(file) => copies.push(NoteCopy {
+                    at: *at,
+                    words: words.clone(),
+                    file,
+                }),
+                Err(e) => {
+                    self.msg = format!("Couldn't keep the open note: {e:#}");
+                    self.deck.shell.notices.push(&self.msg);
+                }
+            }
+        }
+        self.settle_note_copies();
+    }
+
+    /// A copy from [`App::keep_open_notes`] goes once its note is saved or thrown away, or there's
+    /// a newer one.
+    pub(super) fn settle_note_copies(&mut self) {
+        if self.deck.note_copies.is_empty() {
+            return;
+        }
+        let open = self.open_notes();
+        let mut left: Vec<NoteCopy> = Vec::new();
+        for copy in std::mem::take(&mut self.deck.note_copies).into_iter().rev() {
+            let wanted = open.iter().any(|(at, _)| *at == copy.at)
+                && !left.iter().any(|newer| newer.at == copy.at);
+            if wanted || grimoire_core::recovery::away::let_go(&copy.file, &copy.words).is_err() {
+                left.push(copy);
+            }
+        }
+        left.reverse();
+        self.deck.note_copies = left;
     }
 
     /// [`App::rescue`] when the app is about to go, with every note that is open.
@@ -5098,7 +5206,11 @@ mod tests {
         std::fs::create_dir_all(place.parent().unwrap()).unwrap();
         std::fs::write(&place, "A file, not a folder.").unwrap();
         lock(&mut app);
-        assert!(app.msg.contains("Couldn't keep the open note"), "{}", app.msg);
+        assert!(
+            app.msg.contains("Couldn't keep the open note"),
+            "{}",
+            app.msg
+        );
         assert_eq!(
             app.commonplace.read.pdf.test_capture_text().as_deref(),
             Some("Lamp oil")

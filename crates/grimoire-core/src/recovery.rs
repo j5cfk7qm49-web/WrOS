@@ -398,7 +398,7 @@ pub fn keep_apart(p: &Project, name: &str, text: &str) -> Result<()> {
         make_sure(root, &folder)?;
         Ok(())
     };
-    here().or_else(|_| away::keep_apart(p, name, text))
+    here().or_else(|_| away::keep_apart(p, name, text).map(|_| ()))
 }
 
 fn write_apart(path: &Path, text: &str) -> Result<()> {
