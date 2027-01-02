@@ -1516,16 +1516,31 @@ pub(crate) fn paste_into_note(
         let lines = before.chain([text.to_string()]).collect();
         return Some((lines, x, true));
     }
-    let first = into_note(&chars[note.open..x], first, &[]).0;
+    let first = fenced(into_note(&chars[note.open..x], first, &[]).0);
     let (last, x) = into_note(&[], last, &chars[x..note.close]);
-    let last = match last.trim() {
-        "" => last,
-        _ => shut_note(&format!("%%{last}"), 2),
-    };
-    let x = if last.starts_with("%%") { x + 2 } else { x };
-    let mut lines = vec![raw(&chars, 0, note.from) + &fenced(first)];
+    // Italics and bold around the note end in each line and go on in the next.
+    let (front, back) = (raw(&chars, 0, note.from), raw(&chars, note.to, chars.len()));
+    let end = |said: &str| (front.clone() + said).chars().count();
+    let mut lines = vec![match first.trim() {
+        "" | "\\" => split(text, note.from, at).0 + &first,
+        _ => {
+            let (said, more) = match first.strip_suffix('\\') {
+                Some(said) => (said, "\\"),
+                None => (&*first, ""),
+            };
+            split(&format!("{front}{said}{back}"), end(said), at).0 + more
+        }
+    }];
     lines.extend(middle.iter().cloned().map(fenced));
-    lines.push(last + &raw(&chars, note.to, chars.len()));
+    let (last, x) = if last.trim().is_empty() {
+        (last + &split(text, note.to, at).1, x)
+    } else {
+        let said = shut_note(&format!("%%{last}"), 2);
+        let last = split(&format!("{front}{said}{back}"), note.from, at).1;
+        let words = last.find("%%").map_or(0, |n| last[..n].chars().count() + 2);
+        (last, words + x)
+    };
+    lines.push(last);
     Some((lines, x, false))
 }
 
