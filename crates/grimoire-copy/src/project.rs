@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 /// The folder of WrOS's own files in a project.
 const HIDDEN: &str = ".grimoire/";
@@ -318,7 +319,7 @@ pub fn unfold(got: &Path, to: &Path) -> Result<Vec<String>> {
         let file = File::options().write(true).open(&path).map_err(io)?;
         file.sync_all().map_err(io)?;
     }
-    grimoire_core::book_copy::flush_folders(to);
+    grimoire_core::book_copy::flush_folders(to, &AtomicBool::new(false)).map_err(here)?;
 
     let want = working(&store.book.state());
     let now = Reader::default().read(to).map_err(here)?;

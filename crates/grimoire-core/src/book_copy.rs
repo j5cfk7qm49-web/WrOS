@@ -201,7 +201,7 @@ fn copy_book_inner(
             cancel,
         )?;
     }
-    flush_folders(&staging.0);
+    flush_folders(&staging.0, cancel)?;
     check_cancel(cancel, dest)?;
     rename_new(&staging.0, dest)?;
     crate::atomic::sync_parent(dest);
@@ -210,13 +210,15 @@ fn copy_book_inner(
 
 /// Get the names in every folder of `top` onto the disk. A power cut can take
 /// a file out of its folder until then, whatever became of its words.
-pub fn flush_folders(top: &Path) {
+pub fn flush_folders(top: &Path, cancel: &AtomicBool) -> Result<()> {
     for entry in fs::read_dir(top).into_iter().flatten().flatten() {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            flush_folders(&entry.path());
+            flush_folders(&entry.path(), cancel)?;
         }
     }
+    check_cancel(cancel, top)?;
     crate::atomic::sync_parent(&top.join("any"));
+    Ok(())
 }
 
 /// Keep the old book beside the new one, moving it only after the copy is checked.
@@ -285,9 +287,12 @@ fn replace_with_copy_inner(
                 saved.display()
             )
         })?;
+        crate::atomic::sync_parent(local);
         crate::atomic::finish_displacement(record);
         return Err(error);
     }
+    // The note goes last. A power cut can undo what isn't on the disk yet.
+    crate::atomic::sync_parent(local);
     crate::atomic::finish_displacement(record);
     Ok(saved)
 }

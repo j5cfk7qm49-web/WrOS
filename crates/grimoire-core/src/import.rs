@@ -14,6 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// The kinds of file a draft can be, by extension.
 pub const KINDS: &[&str] = &["docx", "md", "markdown", "txt", "text"];
@@ -489,10 +490,12 @@ fn split_frontmatter(text: &str) -> (Option<String>, &str) {
 /// paragraph, as it is in a scene.
 fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
     use crate::clean::Side;
-    use pulldown_cmark::{Event, Options, Parser, Tag};
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
     let wrapped = is_hard_wrapped(text);
+    // The lines where a list's items begin. Not those of a list in a list.
     let mut items = HashSet::new();
+    let mut inside = 0;
     let mut code = Vec::new();
     let mut hard_breaks = HashMap::new();
     let mut alignment = HashMap::new();
@@ -509,8 +512,17 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         let parser = Parser::new_ext(text, Options::ENABLE_FOOTNOTES);
         for (event, range) in parser.into_offset_iter() {
             match event {
-                Event::Start(Tag::Item) => {
-                    items.insert(range.start);
+                Event::Start(
+                    tag @ (Tag::Item | Tag::BlockQuote(_) | Tag::FootnoteDefinition(_)),
+                ) => {
+                    if tag == Tag::Item && inside == 0 {
+                        let before = text[..range.start].trim_end_matches([' ', '\t']);
+                        items.insert(before.len());
+                    }
+                    inside += 1;
+                }
+                Event::End(TagEnd::Item | TagEnd::BlockQuote(_) | TagEnd::FootnoteDefinition) => {
+                    inside -= 1;
                 }
                 Event::Start(Tag::CodeBlock(_)) => code.push(range),
                 Event::HardBreak => {
@@ -670,19 +682,14 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
             out.extend(marks);
             continue;
         }
-        // CommonMark also uses a closing parenthesis after a number. Bring
-        // that mark into the scene's syntax without changing the digits.
         // Keep a list item's boundary even in a hard-wrapped file.
-        let mut words = typed(line.trim_end(), hard == Some(true));
-        if items.contains(&offset) {
-            if wrapped {
-                flush(&mut para, &mut out);
-            }
-            let digits = line.bytes().take_while(u8::is_ascii_digit).count();
-            if digits > 0 && line[digits..].starts_with(") ") {
-                words.replace_range(digits..digits + 1, ".");
-            }
+        let item = items.contains(&offset);
+        if item && wrapped {
+            flush(&mut para, &mut out);
         }
+        let item = item.then(|| in_scene(t)).flatten();
+        let line = item.as_deref().unwrap_or(line);
+        let mut words = typed(line.trim_end(), hard == Some(true));
         alone = (!noted && para.is_empty()).then_some(t);
         if para.is_empty() {
             under_a_heading = heading.is_some();
@@ -700,6 +707,16 @@ fn text_blocks(text: &str, markdown: bool) -> Vec<Block> {
         in_one_note(&mut out, from);
     }
     out
+}
+
+/// A numbered item as it is in a scene: at the start of the line, with a full
+/// stop after the number and one space behind it. Markdown also allows others.
+/// A dash stays what it is. It could begin what somebody says.
+fn in_scene(item: &str) -> Option<String> {
+    let digits = item.bytes().take_while(u8::is_ascii_digit).count();
+    let words = item[digits..].strip_prefix(['.', ')'])?;
+    let words = words.strip_prefix([' ', '\t'])?.trim_start();
+    (digits > 0).then(|| format!("{}. {words}", &item[..digits]))
 }
 
 /// A note is one block, from its mark to its last line. A paragraph further
@@ -1146,11 +1163,16 @@ fn lone_number(line: &str) -> Option<usize> {
     if bare.len() <= 3 && bare.chars().all(|c| c.is_ascii_digit()) {
         return bare.parse().ok();
     }
-    let spelled = |n: &usize| {
-        let word = crate::manuscript::numbered("", *n);
-        word.trim().eq_ignore_ascii_case(&line.replace(' ', "-"))
-    };
-    roman(bare).or_else(|| (1..100).find(spelled))
+    static SPELLED: LazyLock<HashMap<String, usize>> = LazyLock::new(|| {
+        let word = |n| {
+            crate::manuscript::numbered("", n)
+                .trim()
+                .to_ascii_lowercase()
+        };
+        (1..100).map(|n| (word(n), n)).collect()
+    });
+    let spelled = || SPELLED.get(&line.replace(' ', "-").to_ascii_lowercase());
+    roman(bare).or_else(|| spelled().copied())
 }
 
 /// The chapters of a draft that only counts them: 1, 2, 3, each on a line of
