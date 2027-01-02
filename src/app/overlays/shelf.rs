@@ -549,6 +549,7 @@ impl App {
         next.screen = self.screen;
         next.frame = self.frame;
         next.state_file = self.state_file.take();
+        next.ignored_words = std::mem::take(&mut self.ignored_words);
         // The dictionary that's loaded serves for the moment the new book's
         // own is being read: its names and its dictionary.txt take over as
         // soon as that's in (the load `App::with` started is kept).

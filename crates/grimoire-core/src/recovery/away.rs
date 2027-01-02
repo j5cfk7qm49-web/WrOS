@@ -197,18 +197,7 @@ thread_local! {
     static RACE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
-/// Keep scene `i`'s text on this computer until its project can take it.
-pub fn keep(p: &Project, i: usize) -> Result<()> {
-    let n = &p.nodes[i];
-    let rel = n.path.strip_prefix(&p.root)?;
-    anyhow::ensure!(
-        !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_))),
-        "{} isn't inside this project",
-        n.path.display()
-    );
-    let mut mine = mine();
-    #[cfg(target_os = "linux")]
-    let turn = reservation()?;
+fn reserve_folder(p: &Project) -> Result<PathBuf> {
     let first = folder(&p.root);
     let mut base = first.clone();
     let mut suffix = 2;
@@ -232,6 +221,36 @@ pub fn keep(p: &Project, i: usize) -> Result<()> {
     if p.recovery_identity.is_at(&p.root) != Some(false) {
         selected().insert(p.root.clone(), base.clone());
     }
+    Ok(base)
+}
+
+/// A detached draft is raw Typst, never a replacement for a scene. A file at
+/// the top of a run cannot match any manuscript entry in the record.
+pub(super) fn keep_source(p: &Project, text: &str) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    let _turn = reservation()?;
+    let run = reserve_folder(p)?.join(this_run());
+    fs::create_dir_all(&run)?;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    write_source(&run.join(format!("Source-{n}.md")), text)?;
+    make_sure(&crate::paths::data_dir(), &run)?;
+    Ok(())
+}
+
+/// Keep scene `i`'s text on this computer until its project can take it.
+pub fn keep(p: &Project, i: usize) -> Result<()> {
+    let n = &p.nodes[i];
+    let rel = n.path.strip_prefix(&p.root)?;
+    anyhow::ensure!(
+        !rel.as_os_str().is_empty() && rel.components().all(|c| matches!(c, Component::Normal(_))),
+        "{} isn't inside this project",
+        n.path.display()
+    );
+    let mut mine = mine();
+    #[cfg(target_os = "linux")]
+    let turn = reservation()?;
+    let base = reserve_folder(p)?;
     let file = base.join(this_run()).join(rel);
     let text = n.file_text();
     if let Some(d) = file.parent() {

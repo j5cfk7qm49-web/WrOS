@@ -420,6 +420,8 @@ pub struct App {
     pub icons_on: bool,
     /// The dictionary, once it has loaded in the background.
     pub speller: Option<spell::Speller>,
+    /// Words ignored until this window closes, across dictionary reloads.
+    ignored_words: HashSet<String>,
     /// The writer's own word list, accepted in every book. None in tests, so
     /// nothing ever reads or writes the real one there.
     pub user_dict: Option<PathBuf>,
@@ -1363,6 +1365,7 @@ impl App {
             spell_lang: spell::Language::parse(&setup.settings.spelling),
             icons_on: setup.settings.icons,
             speller: None,
+            ignored_words: HashSet::new(),
             user_dict: setup.background
                 .then(|| spell::user_dictionary(&grimoire_core::paths::config_dir())),
             speller_rx: None,
@@ -2520,6 +2523,10 @@ impl App {
     }
 
     fn save_for_exit(&mut self) -> bool {
+        self.page_follows_source();
+        if !self.keep_detached_source() {
+            return false;
+        }
         // Outline is independent of the missing project.
         if self.folder_is_away() {
             return self.words_are_safe() && self.save_outline_panes();
@@ -2558,7 +2565,8 @@ impl App {
         let unsaved: Vec<usize> = (0..self.project.nodes.len())
             .filter(|&i| self.project.nodes[i].dirty && self.project.nodes[i].kind == Kind::Scene)
             .collect();
-        self.keep_safe(&unsaved).is_ok() && flushed
+        let source_safe = self.keep_detached_source();
+        self.keep_safe(&unsaved).is_ok() && source_safe && flushed
     }
 
     // ---- undo, cut and paste -------------------------------------------
@@ -4347,16 +4355,12 @@ impl App {
 
     // ---- spelling --------------------------------------------------------
 
-    /// Build the dictionary off the UI thread, with the notebook's names and
-    /// the book's own word list already accepted.
+    /// Build the base dictionary off the UI thread. Add local words on arrival.
     pub(crate) fn load_speller(&mut self) {
-        let words = self.speller_words();
         let lang = self.spell_lang;
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let mut s = spell::Speller::for_language(lang);
-            s.add_words(words);
-            let _ = tx.send(s);
+            let _ = tx.send(spell::Speller::for_language(lang));
         });
         self.speller_rx = Some(rx);
     }
@@ -4365,6 +4369,7 @@ impl App {
     /// notebook's names, this book's list and the writer's own.
     fn speller_words(&self) -> Vec<String> {
         let mut words = spell::names_from_titles(&self.note_titles());
+        words.extend(self.ignored_words.iter().cloned());
         words.extend(spell::book_words(&self.project.root));
         if let Some(p) = &self.user_dict {
             words.extend(spell::words_in(p));
@@ -4396,8 +4401,10 @@ impl App {
     /// Called every tick: pick up the dictionary when it's ready.
     pub fn tick_speller(&mut self) {
         if let Some(rx) = &self.speller_rx
-            && let Ok(s) = rx.try_recv()
+            && let Ok(mut s) = rx.try_recv()
         {
+            // Names and taught words can change while the dictionary loads.
+            s.add_words(self.speller_words());
             self.speller = Some(s);
             self.speller_rx = None;
             // Now ordinary words can be told apart from names.
@@ -4880,6 +4887,7 @@ impl App {
     fn ignore_word(&mut self, word: &str, scope: Ignore) {
         match scope {
             Ignore::Now => {
+                self.ignored_words.insert(word.to_owned());
                 if let Some(s) = &mut self.speller {
                     s.add_words([word.to_string()]);
                 }
@@ -9121,7 +9129,11 @@ mod spelling_reload_tests {
         app.speller_rx = Some(rx);
         app.tick_speller();
         for word in ["Qwyrk", "Zorblat"] {
-            assert_eq!(app.speller.as_ref().unwrap().is_correct(word), !delete, "{word}");
+            assert_eq!(
+                app.speller.as_ref().unwrap().is_correct(word),
+                !delete,
+                "{word}"
+            );
         }
     }
 

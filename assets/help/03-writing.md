@@ -97,7 +97,7 @@ Clicks and drags wait for the current page. If an inline spelling box shows the 
 Spaces and tabs at the start or end of the scene stay in the source. You may see a block of Typst on the page to keep them there.
 An explicit number in Typst stays in a source block if the page's list rules can't keep it.
 
-You can't edit a read-only scene in Source. If the scene changes while your edits are waiting, WrOS leaves the page alone. Copy your edits with `Ctrl-A`, then `Ctrl-C`, before closing Source.
+You can't edit a read-only scene in Source. If the scene changes while your edits are waiting, WrOS leaves the page alone. Copy your edits with `Ctrl-A`, then `Ctrl-C`, before closing Source. If the window closes while those edits are still in Source, WrOS tries to keep a separate copy for recovery.
 
 If Typst can't read something, its line number is marked and the last row says what's wrong. That part stays on the page as it's written until you put it right, and the rest of the scene isn't touched. You can also use the source for what the page has no button for, such as a table. `Esc` goes back to the page.
 

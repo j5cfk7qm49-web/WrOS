@@ -318,8 +318,12 @@ pub(super) fn draw_new_format(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
         NewFormat::Moving(step) => {
             say(step, text);
             say("", text);
-            say("This project isn't changed. You can stop at any time.", dim);
-            keys.push(("esc", "stop"));
+            say("Press Esc to ask WrOS to stop.", dim);
+            say(
+                "If the move has already finished, the new project opens.",
+                dim,
+            );
+            keys.push(("esc", "ask to stop"));
             "MOVING TO THE NEW FORMAT"
         }
         NewFormat::Copies { all, sel } => {

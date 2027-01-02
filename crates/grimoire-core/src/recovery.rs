@@ -383,6 +383,32 @@ pub fn keep(root: &Path, scene: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
+/// Keep the complete Source draft apart from the scene and its normal recovery copy.
+pub fn keep_source(p: &Project, text: &str) -> Result<()> {
+    let root = &p.root;
+    let here = || -> Result<()> {
+        anyhow::ensure!(
+            project::is_here(root) && !p.root_was_replaced(),
+            project::AWAY
+        );
+        let folder = fresh_set_aside(root).join(NO_SCENE);
+        verify_real_dir_chain(root, &folder, true)?;
+        write_source(&folder.join("Source.md"), text)?;
+        make_sure(root, &folder)?;
+        Ok(())
+    };
+    here().or_else(|_| away::keep_source(p, text))
+}
+
+fn write_source(path: &Path, text: &str) -> Result<()> {
+    let tmp = crate::atomic::stage_private(path, text.as_bytes())?;
+    if let Err(e) = crate::atomic::publish_new(&tmp, path) {
+        let _ = fs::remove_file(tmp);
+        return Err(e.into());
+    }
+    Ok(())
+}
+
 /// The words this window kept last under each recovery name, or took up from there.
 fn ours() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, String>> {
     use std::sync::{LazyLock, Mutex, PoisonError};

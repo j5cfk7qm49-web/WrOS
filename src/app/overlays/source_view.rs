@@ -26,6 +26,7 @@ pub(crate) struct Source {
     waits: Option<Instant>,
     /// The page changed while this draft was waiting. Leave it here to copy.
     detached: bool,
+    recovered: bool,
     /// Where the words are on the screen, and how many rows it has.
     area: std::cell::Cell<Rect>,
     /// The row at the top of it.
@@ -42,6 +43,7 @@ impl Source {
             mistakes: Vec::new(),
             waits: None,
             detached: false,
+            recovered: false,
             area: std::cell::Cell::new(Rect::default()),
             top: std::cell::Cell::new(0),
         };
@@ -340,6 +342,23 @@ impl App {
             self.editor.follow(&text);
             self.flush();
         }
+    }
+
+    /// The window can disappear before the writer sees the warning in Source.
+    pub(crate) fn keep_detached_source(&mut self) -> bool {
+        if let Some(source) = &mut self.source
+            && source.detached
+            && !source.recovered
+        {
+            if let Err(e) =
+                grimoire_core::recovery::keep_source(&self.project, &source.editor.text())
+            {
+                self.msg = format!("Couldn't keep the source edits: {e}");
+                return false;
+            }
+            source.recovered = true;
+        }
+        true
     }
 
     pub(crate) fn paste_source(&mut self, text: &str) {
