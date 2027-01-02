@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "session": "s18f6d3a2db78409d-333-0",
+  "part": 1,
+  "entries": [
+    {
+      "id": "s18f6d3a2db78409d-333-0-1",
+      "date": "2027-01-02",
+      "zone": "Etc/UTC",
+      "first_at": "2027-01-02T02:43:17.617943203+00:00",
+      "last_at": "2027-01-02T02:43:17.617943203+00:00",
+      "source": {
+        "path": "manuscript/01-The-list.md",
+        "role": "manuscript"
+      },
+      "mode": "drafting",
+      "origin": "paste",
+      "counts": {
+        "added": 11,
+        "removed": 0,
+        "foot_added": 0,
+        "foot_removed": 0,
+        "to_footnote": 0,
+        "from_footnote": 0,
+        "to_excluded": 0,
+        "from_excluded": 0,
+        "foot_to_excluded": 0,
+        "excluded_to_foot": 0,
+        "inserted_chars": 58,
+        "deleted_chars": 0,
+        "operations": 1,
+        "gaps": 0
+      },
+      "activity": []
+    }
+  ]
+}

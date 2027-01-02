@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "date": "2027-01-02",
+  "next_id": 3,
+  "facts": [
+    {
+      "id": 1,
+      "kind": "saved-checkpoint",
+      "observation": {
+        "at": "2027-01-02T02:43:17.621463883+00:00",
+        "app_opened_at": "2027-01-02T02:43:17.606616550+00:00",
+        "initial_manuscript_words": 0,
+        "manuscript_words": 13,
+        "daily_net_words": 13
+      }
+    },
+    {
+      "id": 2,
+      "kind": "exit-requested",
+      "observation": {
+        "at": "2027-01-02T02:43:17.630994169+00:00",
+        "app_opened_at": "2027-01-02T02:43:17.606616550+00:00",
+        "initial_manuscript_words": 0,
+        "manuscript_words": 13,
+        "daily_net_words": 13
+      }
+    }
+  ]
+}
