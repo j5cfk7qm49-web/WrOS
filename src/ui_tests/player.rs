@@ -815,9 +815,14 @@ impl Player<'_> {
             && words_of(&raw) == words_of(leaf.scene.raw())
         {
             let scene = &mut leaf.scene;
+            let was = (scene.past.len(), scene.at);
             scene.now = seen(&self.desk.app.editor);
             scene.at += 1;
             scene.past.insert(scene.at, (raw, scene.now.clone()));
+            // Nobody wrote in it.
+            if let Some(stood) = self.book.stood.get_mut(&id).filter(|stood| **stood == was) {
+                *stood = (scene.past.len(), scene.at);
+            }
         }
     }
 
@@ -1369,10 +1374,11 @@ impl Player<'_> {
                         (before, after)
                     };
                     // One that was written in since stays as it is, also when
-                    // it says the same again.
+                    // it says the same again. Done again, the word is replaced
+                    // wherever the scene reads as it did before.
                     *written_since |= self.book.written_since(*id);
                     let scene = &mut self.book.leaves.get_mut(id).unwrap().scene;
-                    if words_of(scene.raw()) == words_of(from) && !*written_since {
+                    if words_of(scene.raw()) == words_of(from) && !(back && *written_since) {
                         push(scene, to);
                     }
                     self.book.stands_here(*id);
