@@ -51,6 +51,11 @@ impl ReadPdf {
             .is_some_and(|book| book.capture.is_some())
     }
 
+    /// The note being written on the open PDF.
+    pub(super) fn capture(&mut self) -> Option<&mut Option<capture::CaptureForm>> {
+        self.book.as_mut().map(|book| &mut book.capture)
+    }
+
     pub(super) fn active(&self) -> bool {
         self.review.is_some() || self.book.is_some() || self.chooser.is_some()
     }
@@ -829,6 +834,7 @@ impl App {
                                 read.epub.project = self.project.root.clone();
                                 read.open_epub_from_attachments(store, edition, &file)
                             }
+                            _ if read.is_coming(store, &file.sha256) => super::STILL_THERE.into(),
                             _ => open_notice(read.pdf.open(store, edition, &file)),
                         };
                     }
@@ -856,7 +862,12 @@ impl App {
             Ok(Some(current))
                 if current.files.len() == 1 && current.files[0].kind == MediaKind::Pdf =>
             {
-                self.msg = open_notice(read.pdf.open(store, *edition, &current.files[0]));
+                let file = &current.files[0];
+                self.msg = if read.is_coming(store, &file.sha256) {
+                    super::STILL_THERE.into()
+                } else {
+                    open_notice(read.pdf.open(store, *edition, file))
+                };
             }
             Ok(Some(current)) if current.files.iter().any(|file| file.kind == MediaKind::Pdf) => {
                 read.pdf.chooser = Some(Attachments {

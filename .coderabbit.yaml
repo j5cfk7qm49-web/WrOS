@@ -23,6 +23,47 @@ reviews:
     - "!nixos/firmware/*.txt"
     - "!**/*.lock"
   path_instructions:
+    - path: "**"
+      instructions: |
+        Decided by the owner. Report code that doesn't do this, not the decision itself:
+        - WrOS runs only on Linux (NixOS, x86_64). Code for Windows and macOS only has to compile.
+        - WrOS says "project" where Grimoire, which it is a fork of, says "book".
+        - Sway is the desk, and the plain console is the fallback. There is no other renderer.
+        - Typst makes the PDFs and paperbacks. No PDF is made if Typst says it left words out.
+          LibreOffice stands in for it on systems without Typst.
+        - An edit made elsewhere to a project's plain `.typ` copy is offered, never taken silently.
+        - Moving a project to the new format keeps its old folder until the owner deletes it.
+        - "Forget history" clears everything WrOS controls and lists what it can't reach.
+        - The copy on Google Drive isn't encrypted, and the help has to say so plainly.
+        - WrOS may close while a project's folder is away: its words are kept on the computer.
+        - Importing the same draft or project again makes a second copy, with no question first.
+        - Chapters and parts keep the name typed in WrOS exactly. Importing may tidy a heading. Only the folder's name on disk is tidied.
+        - A numbered list begins only with "1. ". A higher number is an item only if the last item
+          above it, past ordinary paragraphs but not past a heading or scene break, has the number
+          before it. "1984. That was the year" is plain text.
+        - With formatting shown, one line pasted alone on an empty line becomes a heading, list item
+          or quotation. Typed signs, and one line pasted beside other words, stay as words. Of
+          several pasted lines, the last can keep its sign though words follow it.
+        - Chapters and parts can be renamed, moved, deleted and brought back on a network drive.
+          Where the drive can't refuse a taken name, WrOS looks right before it renames.
+        - A project has one format page. Of a conflict over it, one version is kept.
+        Also on purpose:
+        - WrOS's launcher says which session it is in WROS_SESSION. Other variables don't count.
+        - "Forget history" keeps encrypted backups, as the last way back, and the help says so.
+        - Inside a paragraph with line breaks, "-" begins a list on the page and in Markdown, and a
+          number never does. Word, PDF, EPUB and the Typst copy print that dash as it was typed.
+        - Each name in Brain's Library is a hard link to one file, so they share a file system.
+        - Two projects with the same ID don't share a place on Google Drive: the later one gets its own.
+        - docs/superpowers and nixos/PARITY.json are dated records of how things were planned and moved.
+          Report a wrong promise in them, not a step or a commit that is long done.
+        - Tests are run by an ordinary user, never by root.
+        - Files in docs/reviews are dated reports. They say what was true that day.
+        What matters most, in this order: words a writer could lose, a book file or Drive copy that
+        can't be opened again, a laptop that can't start, sign in, lock or sleep, then the rest.
+    - path: "site/**"
+      instructions: |
+        Grimoire's own site, kept as it came. WrOS neither changes nor publishes it. Report only
+        that a pull request changes something here.
     - path: "{nixos/scripts/**,os/scripts/**,os/helpers/**,crates/wros-sys/**,crates/wros-greeter/**,crates/wros-boot/**}"
       instructions: |
         This code runs as root, as the wros-keys account, or before login. Review it line by line.
@@ -48,5 +89,65 @@ reviews:
         message, a default, a setting, a command) updates the help in assets/help in the same
         pull request. Flag any that doesn't. Files that also exist upstream are shared
         (docs/UPSTREAM.md): bug fixes and small local changes only, never restructuring.
+    - path: "**"
+      instructions: |
+        # Facts for reviewing the RC37 draft
+
+        How this review is made: the checkout is the whole finished draft. The base is the same draft with only some
+        files as they were on `development`. So the base doesn't compile by itself, and other files that belong to the
+        same change are in the checkout but not in the diff. Read them there before saying that something is missing.
+
+        For RC37 only, decided by the owner:
+
+        - RC37 will run on one laptop. A project is converted to the new book file once, on that laptop. Converting on several
+          devices, mixed versions on one Drive folder, and "both devices online" are out of RC37.
+        - The phone app (`apps/mobile`) isn't part of RC37. Report nothing about it.
+        - `ureq` stays on 3.5 for now: 3.6 needs cmake and a C build.
+
+        Put `[facts read]` at the end of every finding's title, so that we know this file reached you.
+    - path: "docs/SYNC_AND_BACKUP.md"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `docs/SYNC_AND_BACKUP.md:96` When a writer restores an older scene in a project with a book file, does the restored text enter the book file and survive reopening? docs/SYNC_AND_BACKUP.md:96-98 says ...
+          Checked: It was right: the restore goes through the page and the normal save (src/app.rs:5035), and the book file takes that in. No test showed it, so there is one now, with the project closed and opened again.
+    - path: "docs/superpowers/plans/2026-12-25-rc37-boxes.md"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `docs/superpowers/plans/2026-12-25-rc37-boxes.md:13` Keep each export box in a separate commit [facts read].
+          Checked: The plan was carried out a week ago, and its commits are pushed. Other wording would not split them. Export and the three boxes that open from it share their settings code (novel_toml::save), so they went in as one step.
+    - path: "docs/superpowers/plans/2026-12-25-rc37-editor.md"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `docs/superpowers/plans/2026-12-25-rc37-editor.md:13` If a scene contains a Typst construct that working text cannot represent, does an unrelated Source edit preserve that construct when `to_working` runs? If not, the ...
+          Checked: Typst with no working form becomes a block of source in the scene (crates/grimoire-core/src/typst_text.rs:12-20), and to_typst of to_working is the same Typst, letter for letter, checked as each paragraph is turned. An edit elsewhere leaves that block alone. ...
+        - `docs/superpowers/plans/2026-12-25-rc37-editor.md:15` If Typst reports that it left words out, does `pdf::print` prevent the PDF from being produced? A PDF produced in that case would violate the owner’s requirement. [facts ...
+          Checked: As an earlier check. pdf::print and pdf::typst both go through compile, which stops with a message when Typst says that something was ignored (crates/grimoire-core/src/pdf.rs:202-205). The test is beside it, at :356.
+    - path: "docs/superpowers/specs/2026-12-25-rc37-history-and-drive-copy-design.md"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `docs/superpowers/specs/2026-12-25-rc37-history-and-drive-copy-design.md:142` Give repeated imports separate backup identities [facts read]
+          Checked: Two projects with the same ID don't share a place on Drive. The one that comes later gets an ID of its own there (own_id, src/copies.rs:1064), also while the first is on a drive that is unplugged. And importing leaves the project's ID behind ...
+    - path: "site/package.json"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `site/package.json:4` Keep the upstream site unchanged [facts read]
+          Checked: Site/ is byte-identical to Grimoire v0.10.1 at 9097d294 (git diff 9097d294 HEAD -- site is empty). The difference from development came in with the merge of Grimoire 0.10.1. Taking it out would be the change.
+    - path: "site/src/pages/learn/student.astro"
+      instructions: |
+        These points were reported here before and checked in the code. None of them is a fault.
+        Report one again only if the code no longer does what the reason says. Report everything else as usual.
+
+        - `site/src/pages/learn/student.astro:129` The goals step sends the daily target to the deadline field.
+          Checked: The row order does put Done by between the two goals (src/app/overlays/progress.rs:587-604). site/src/pages/learn/student.astro:129 is byte-identical to Grimoire v0.10.1 at 9097d29. WrOS neither publishes nor maintains these Grimoire class materials ...
 chat:
   auto_reply: true

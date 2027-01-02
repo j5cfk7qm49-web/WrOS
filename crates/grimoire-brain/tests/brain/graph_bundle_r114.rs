@@ -6,8 +6,6 @@ use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc;
-use std::time::Duration;
 
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -365,21 +363,46 @@ fn r114_disk_pin_waits_for_the_publication_lock() {
         .unwrap();
     lock.lock().unwrap();
 
-    let (sender, receiver) = mpsc::channel();
     let store_dir = library.store_dir();
     let reader = std::thread::spawn(move || {
-        let pinned = pin_store_dir(&store_dir).map(|pin| pin.frontier.legacy_edit_count);
-        let _ = sender.send(pinned);
+        pin_store_dir(&store_dir)
+            .unwrap()
+            .frontier
+            .legacy_edit_count
     });
-    let early = receiver.recv_timeout(Duration::from_millis(400));
-    assert!(
-        early.is_err(),
-        "the pin read the store while the writer held the publication lock"
-    );
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Btrfs reports different device numbers in stat and /proc/locks.
+        // Another file system can have the same number, so the request must
+        // be this program's own too.
+        let target = lock.metadata().unwrap().ino().to_string();
+        let own = std::process::id().to_string();
+        // Linux marks a queued request with an arrow. A reader that skips
+        // the lock finishes instead, however late the scheduler starts it.
+        loop {
+            assert!(
+                !reader.is_finished(),
+                "the pin did not wait for publication"
+            );
+            if fs::read_to_string("/proc/locks")
+                .unwrap()
+                .lines()
+                .any(|line| {
+                    let mut fields = line.split_whitespace().skip(1);
+                    fields.next() == Some("->")
+                        && fields.nth(3) == Some(own.as_str())
+                        && fields.next().and_then(|id| id.rsplit(':').next())
+                            == Some(target.as_str())
+                })
+            {
+                break;
+            }
+            std::thread::yield_now();
+        }
+    }
     lock.unlock().unwrap();
-    let pinned = receiver.recv_timeout(Duration::from_secs(10)).unwrap();
-    assert_eq!(pinned.unwrap(), 1);
-    reader.join().unwrap();
+    assert_eq!(reader.join().unwrap(), 1);
 }
 
 /// Finding 4906675893: a store export must take its checkpoint and its record

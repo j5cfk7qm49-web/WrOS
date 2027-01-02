@@ -84,6 +84,17 @@ impl Review {
         }
         self.store.as_mut().ok_or_else(|| anyhow::anyhow!(reason))
     }
+    /// Close the comment being written once `keep` has its words.
+    pub(super) fn put_away(&mut self, keep: &mut impl FnMut(Option<String>) -> bool) -> bool {
+        let store = &self.store;
+        let saved = |d: &Draft| {
+            let mut notes = store.iter().flat_map(|s| &s.value.notes);
+            notes.any(|n| Some(n.id) == d.note && n.current.comment == d.comment)
+        };
+        let unsaved =
+            |d: &Draft| (!d.comment.trim().is_empty() && !saved(d)).then(|| d.comment.clone());
+        super::outline::put_away(&mut self.draft, unsaved, keep)
+    }
     pub fn typing(&self) -> bool {
         self.nav.current() == Page::Comment
     }

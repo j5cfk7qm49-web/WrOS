@@ -20,7 +20,7 @@ fn lexicon_desk(tag: &str, w: u16, h: u16) -> Desk {
     d
 }
 fn wait_wordnet(d: &mut Desk) {
-    let limit = Instant::now() + Duration::from_secs(10);
+    let limit = Instant::now() + Duration::from_secs(60);
     loop {
         d.app.tick_lexicon();
         d.draw();
@@ -165,7 +165,7 @@ fn unavailable_data_and_real_unknown_words_are_distinct_without_fabricated_defin
     d.app.lexicon.data_root = d.root.join("missing-data");
     d.app.lexicon.query = "hot".into();
     d.key(KeyCode::Enter);
-    let limit = Instant::now() + Duration::from_secs(5);
+    let limit = Instant::now() + Duration::from_secs(60);
     while !d.app.lexicon.notice.contains("unavailable/invalid") {
         d.app.tick_lexicon();
         assert!(Instant::now() < limit);

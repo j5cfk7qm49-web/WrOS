@@ -43,12 +43,13 @@ pkgs.testers.runNixOSTest {
     installed.succeed("test \"$(systemctl is-enabled suspend-then-hibernate.target || true)\" = masked")
     installed.succeed("test \"$(systemctl is-enabled getty@tty8.service || true)\" = masked")
     installed.succeed("test \"$(systemctl is-enabled autovt@tty8.service || true)\" = masked")
-    installed.fail("/run/current-system/sw/libexec/wros-lock assert-suspend")
+    sleep_is_refused(installed)
 
     # 3. Log in as writer on tty1 via wros-greeter and open the writing editor
     # The console session draws the editor as text on tty1, which is what the screen
     # checks below read (the default session draws on DRM, which tty text cannot see).
     log_in(installed, "writer", "writer-lock-password", colemak=False, console=True)
+    to_editor(installed)
     installed.wait_until_tty_matches("1", "File  Edit  View")
 
     # 4. Settings -> System -> Battery and power -> Lock writing session, the way rc13's own VM
@@ -56,7 +57,6 @@ pkgs.testers.runNixOSTest {
     #    In rc13 Esc opens the menu bar, so it is not pressed first.
 
     time.sleep(2)
-    to_editor(installed)
     installed.send_key("ctrl-k")
     time.sleep(1)
     installed.send_chars("wros settings")
@@ -100,7 +100,9 @@ pkgs.testers.runNixOSTest {
     installed.wait_until_fails("pgrep -x vlock-main")
     installed.succeed("pgrep -u writer grimoire")
 
-    # 8. Confirm keys typed while locked never reached tty1 or any manuscript file
+    # 8. Confirm keys typed while locked never reached tty1 or any manuscript file. Words are
+    #    saved 2 seconds after the last key, so look once that is over.
+    time.sleep(4)
     tty1_text = installed.get_tty_text("1")
     assert "LEAKED_WHILE_LOCKED" not in tty1_text, tty1_text
     assert "writer-lock-password" not in tty1_text, tty1_text

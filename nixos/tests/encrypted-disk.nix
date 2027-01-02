@@ -192,13 +192,16 @@ rec {
             time.sleep(0.4)
         raise Exception(f"could not select {pattern!r}; highlighted {highlighted(machine)!r}")
 
+    # What a writer's session opens on: the welcome page the first time, then the project.
+    WELCOME = r"A quiet place to write\."
+    FIRST_SCREEN = WELCOME + "|GRIMOIRE"
+
     def to_editor(machine) -> None:
-        # rc13 (os/tests/rc_vm_phases.py grim_editor): the session may open on the dashboard,
-        # where Ctrl-K is not Find anything. Esc closes the dashboard; in the editor Esc would
-        # open the menu bar instead, so it is pressed only when the dashboard is showing.
-        lines = screen(machine).splitlines()
-        if lines and "Resume writing" in chr(10).join(lines) and "GRIMOIRE" not in lines[0]:
-            machine.send_key("esc")
+        # The very first start opens on the welcome page (src/app/overlays/welcome.rs), which
+        # covers the whole desk. "Start writing" is picked there, so Enter goes to the editor.
+        machine.wait_until_tty_matches("1", FIRST_SCREEN)
+        if re.search(WELCOME, screen(machine)):
+            machine.send_key("ret")
         machine.wait_until_tty_matches("1", "GRIMOIRE")
 
     def restart(machine) -> None:
@@ -206,6 +209,15 @@ rec {
         # (os/config/60-wros-reboot-guard.conf). Power off through the shell and start again.
         machine.shutdown()
         machine.start(allow_reboot=True)
+
+    def sleep_is_refused(machine) -> None:
+        """Nothing holds the lock. Started by systemd, as before a real sleep: run any other
+        way, the helper refuses whoever calls it and the lock is never looked at."""
+        said = machine.fail(
+            "systemd-run --wait --pipe --quiet --collect "
+            "/run/current-system/sw/libexec/wros-lock assert-suspend 2>&1"
+        )
+        assert "lock could not be verified" in said, said
 
     def log_in(machine, username: str, password: str, *, colemak: bool, console: bool = False) -> None:
         # crates/wros-greeter/src/form.rs: the form opens on an empty username field; Enter
@@ -282,9 +294,14 @@ rec {
         return disk_img
 
     def prepare_installed_disk(target_vm, disk_img: Path) -> None:
+        # qemu-vm.nix opens ./<system.name>.qcow2, and mkInstalledNode keeps that name equal to the
+        # machine's. One copy only: each is several GB, and four of them for each of
+        # boot-unlock-login's three systems once filled GitHub's runner.
         target_vm.state_dir.mkdir(mode=0o700, exist_ok=True)
-        for candidate in (f"{target_vm.name}.qcow2", "installed.qcow2", "machine.qcow2", "empty0.qcow2"):
-            shutil.copyfile(disk_img, target_vm.state_dir / candidate)
+        copy = target_vm.state_dir / f"{target_vm.name}.qcow2"
+        shutil.copyfile(disk_img, copy)
+        free = shutil.disk_usage(target_vm.state_dir).free
+        print(f"{copy.name}: {copy.stat().st_size / 1e9:.1f} GB; {free / 1e9:.1f} GB left on the host")
 
     def boot_installed_disk(target_vm, made: str, toplevel: str) -> None:
         # A copy of installedDisk (below) for this test's VM, which must be the system it holds.

@@ -70,8 +70,7 @@ pub(crate) fn poll_queue<State>(
     queue: &mut EventQueue<State>,
     state: &mut State,
     timeout: Duration,
-    allow_empty_read: bool,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     queue
         .dispatch_pending(state)
         .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
@@ -100,17 +99,20 @@ pub(crate) fn poll_queue<State>(
                 // The Rust backend can consume only wl_display.delete_id messages
                 // and reach WouldBlock without dispatching an event.
                 Err(wayland_client::backend::WaylandError::Io(err))
-                    if allow_empty_read && err.kind() == io::ErrorKind::WouldBlock => {}
+                    if err.kind() == io::ErrorKind::WouldBlock => {}
                 Err(err) => return Err(map_wayland_err("Wayland read failed", err)),
             }
             queue
                 .dispatch_pending(state)
                 .map_err(|err| map_dispatch_err("Wayland dispatch failed", err))?;
-        } else {
-            drop(guard);
+            return Ok(true);
+        }
+        // An interrupted poll does not establish that input has drained.
+        if rc < 0 {
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 pub(crate) struct ShmPool {
@@ -129,6 +131,7 @@ impl ShmPool {
         window_id: WindowId,
         pool_id: u64,
         size: PixelSize,
+        format: wl_shm::Format,
         qh: &QueueHandle<State>,
     ) -> io::Result<Self>
     where
@@ -172,7 +175,7 @@ impl ShmPool {
             width_i32,
             height_i32,
             stride,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             (window_id, pool_id, 0),
         );
@@ -181,7 +184,7 @@ impl ShmPool {
             width_i32,
             height_i32,
             stride,
-            wl_shm::Format::Xrgb8888,
+            format,
             qh,
             (window_id, pool_id, 1),
         );
@@ -471,6 +474,13 @@ impl XkbState {
             };
             let code_u32 = evdev_key.checked_add(8)?;
             let code = xkb::Keycode::new(code_u32);
+            // With Super, a number key is its number whatever Shift makes of it.
+            if self.modifiers.logo
+                && let Some(digit) = number_on(state, code)
+            {
+                self.reset_compose();
+                return Some((digit, None, self.modifiers));
+            }
             let sym = state.key_get_one_sym(code);
             let utf8 = if pressed {
                 let s = state.key_get_utf8(code);
@@ -493,6 +503,16 @@ impl XkbState {
         let text = composed_text.or(fallback_utf8);
         Some((sym.raw(), text, self.modifiers))
     }
+}
+
+/// The digit a key can type, on any of its levels.
+fn number_on(state: &xkb::State, code: xkb::Keycode) -> Option<u32> {
+    let map = state.get_keymap();
+    let layout = state.key_get_layout(code);
+    (0..map.num_levels_for_key(code, layout))
+        .flat_map(|level| map.key_get_syms_by_level(code, layout, level))
+        .map(|sym| sym.raw())
+        .find(|sym| (0x30..=0x39).contains(sym))
 }
 
 struct ClientState {
@@ -847,6 +867,25 @@ impl WaylandPresenter {
         self.state.repeat_info
     }
 
+    /// Before changing a sign-in prompt, also discard input already readable
+    /// on the socket. Never accept a new answer behind a continuous backlog.
+    pub fn drain_prompt_input(&mut self) -> io::Result<()> {
+        for _ in 0..64 {
+            let read = poll_queue(
+                &self.connection,
+                &mut self.queue,
+                &mut self.state,
+                Duration::ZERO,
+            )?;
+            self.drain_input()?;
+            if !read {
+                self.state.xkb.reset_compose();
+                return Ok(());
+            }
+        }
+        Err(io::Error::other("Wayland input did not drain"))
+    }
+
     /// Dispatch pending Wayland traffic and drop only queued keyboard/pointer input,
     /// preserving lifecycle events (Resized, Focus, CloseRequested, FrameDone).
     pub fn drain_input(&mut self) -> io::Result<()> {
@@ -897,7 +936,18 @@ impl WaylandPresenter {
         if needs_pool {
             self.state.next_pool_id = self.state.next_pool_id.saturating_add(1);
             let pool_id = self.state.next_pool_id;
-            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, &qh)?;
+            // Everything else is solid, which spares the compositor blending it.
+            let see_through = self
+                .state
+                .table
+                .window(id)
+                .is_some_and(|slot| slot.config.app_id == crate::layer::NAMESPACE_OVERLAY);
+            let format = if see_through {
+                wl_shm::Format::Argb8888
+            } else {
+                wl_shm::Format::Xrgb8888
+            };
+            let new_pool = ShmPool::create(&shm, id, pool_id, pixels_size, format, &qh)?;
             if let Some(live) = self.state.live.get_mut(&id)
                 && let Some(old) = live.pool.replace(new_pool)
             {
@@ -941,6 +991,7 @@ impl WaylandPresenter {
             return Err(io::Error::other("SHM blit failed"));
         }
         crate::image::composite(&slot.images, pixels_size, dst);
+        crate::shm::clear_cells(&slot.holes, pixels_size, dst);
         slot.presented_frames = slot.presented_frames.saturating_add(1);
         slot.pending_present = false;
 
@@ -958,29 +1009,7 @@ impl WaylandPresenter {
 
     /// Dispatch pending Wayland events, optionally waiting up to `timeout` for readable input.
     pub fn poll_events(&mut self, timeout: Duration) -> io::Result<Vec<WindowEvent>> {
-        self.poll_window_events(timeout, false)
-    }
-
-    /// Also accept a readable batch that only acknowledges destroyed objects.
-    pub fn poll_events_allow_empty_read(
-        &mut self,
-        timeout: Duration,
-    ) -> io::Result<Vec<WindowEvent>> {
-        self.poll_window_events(timeout, true)
-    }
-
-    fn poll_window_events(
-        &mut self,
-        timeout: Duration,
-        allow_empty_read: bool,
-    ) -> io::Result<Vec<WindowEvent>> {
-        poll_queue(
-            &self.connection,
-            &mut self.queue,
-            &mut self.state,
-            timeout,
-            allow_empty_read,
-        )?;
+        poll_queue(&self.connection, &mut self.queue, &mut self.state, timeout)?;
         self.present_pending()?;
         let mut events = self.state.table.drain_events();
         if !self.state.before_detach.is_empty() {
@@ -989,6 +1018,14 @@ impl WaylandPresenter {
             return Ok(first);
         }
         Ok(events)
+    }
+
+    /// Kept for callers that explicitly allow delete-only batches.
+    pub fn poll_events_allow_empty_read(
+        &mut self,
+        timeout: Duration,
+    ) -> io::Result<Vec<WindowEvent>> {
+        self.poll_events(timeout)
     }
 
     fn present_pending(&mut self) -> io::Result<()> {
@@ -1383,15 +1420,17 @@ impl ClientState {
         let state = self;
         let keys = caps.contains(wl_seat::Capability::Keyboard);
         let pointer = caps.contains(wl_seat::Capability::Pointer);
-        if (!keys && state.keyboard.is_some()) || (!pointer && state.pointer.is_some()) {
-            // Preserve unrelated input and lifecycle events in delivery order.
+        if !pointer && state.pointer.is_some() {
+            // What the pointer did last goes with it, so that no button stays down. What was
+            // typed stays, also when the keyboard goes: it's the writer's words.
             state.before_detach.extend(state.table.drain_events());
-            state.before_detach.retain(|event| match event {
-                WindowEvent::Key { .. } => keys,
-                WindowEvent::PointerMove { .. }
-                | WindowEvent::PointerButton { .. }
-                | WindowEvent::PointerScroll { .. } => pointer,
-                _ => true,
+            state.before_detach.retain(|event| {
+                !matches!(
+                    event,
+                    WindowEvent::PointerMove { .. }
+                        | WindowEvent::PointerButton { .. }
+                        | WindowEvent::PointerScroll { .. }
+                )
             });
         }
         if keys {
@@ -1572,11 +1611,119 @@ impl Dispatch<wl_pointer::WlPointer, ()> for ClientState {
     }
 }
 
+#[cfg(any(test, feature = "test-presenter"))]
+impl WaylandPresenter {
+    pub fn name_output_for_test(&mut self, output: OutputId, name: &str) {
+        self.state.output_table.set_name(output, name.into());
+    }
+
+    /// A presenter on a socket nobody answers, with a fake output and layer shell bound
+    /// the way the registry would have bound them.
+    pub fn layer_presenter(
+        outputs: &[u32],
+        with_shell: bool,
+    ) -> Result<(WaylandPresenter, std::os::unix::net::UnixStream), Box<dyn std::error::Error>>
+    {
+        let (client, wire) = std::os::unix::net::UnixStream::pair()?;
+        let connection = Connection::from_socket(client)?;
+        let queue = connection.new_event_queue();
+        let qh = queue.handle();
+        let registry = connection.display().get_registry(&qh, ());
+        let mut state = ClientState {
+            compositor: Some(registry.bind(1, 5, &qh, ())),
+            shm: Some(registry.bind(2, 1, &qh, ())),
+            ..ClientState::default()
+        };
+        if with_shell {
+            state.layer_shell = Some((registry.bind(3, 4, &qh, ()), 4));
+        }
+        for &name in outputs {
+            state.output_table.add(OutputId(name));
+            state
+                .output_proxies
+                .insert(name, registry.bind(name, 4, &qh, name));
+            state.output_table.mark_done(OutputId(name));
+        }
+        let presenter = WaylandPresenter {
+            connection,
+            queue,
+            state,
+            primary_window: None,
+        };
+        Ok((presenter, wire))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{io::Write, os::unix::net::UnixStream};
     use wayland_client::{DispatchError, backend::WaylandError};
+
+    #[test]
+    fn changing_prompt_discards_keys_waiting_on_the_socket()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let registry = p.connection.display().get_registry(&qh, ());
+        let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
+        p.state
+            .set_devices(&seat, wl_seat::Capability::Keyboard, &qh);
+        let keyboard = p.state.keyboard.as_ref().unwrap().id().protocol_id();
+        let id = p
+            .state
+            .table
+            .open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+        p.state.table.handle_keyboard_enter(id);
+        let mut press = |key| {
+            // wl_keyboard.key (opcode 3), serial, time, evdev key, pressed.
+            for word in [keyboard, (24 << 16) | 3, 1, 0, key, 1] {
+                wire.write_all(&word.to_ne_bytes())?;
+            }
+            std::io::Result::Ok(())
+        };
+        press(30)?;
+        p.drain_prompt_input()?;
+        press(31)?;
+        let events = p.poll_events(Duration::ZERO)?;
+        assert!(matches!(
+            &events[..],
+            [
+                WindowEvent::FocusGained { .. },
+                WindowEvent::Key { keysym: 31, .. }
+            ]
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn changing_prompt_forgets_a_pending_accent() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, _wire) = WaylandPresenter::layer_presenter(&[], false)?;
+        let xkb = &mut p.state.xkb;
+        assert!(xkb.load_named_layout("us", "intl"));
+        assert!(xkb.load_compose_buffer(b"<dead_acute> <e> : \"\xc3\xa9\" eacute\n".to_vec()));
+        assert!(xkb.translate_key(40, true).is_none());
+        p.drain_prompt_input()?;
+        let (_, text, _) = p.state.xkb.translate_key(18, true).unwrap();
+        assert_eq!(text.as_deref(), Some("e"));
+        Ok(())
+    }
+
+    #[test]
+    fn ordinary_poll_accepts_a_delete_only_read() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let surface = p.state.compositor.as_ref().unwrap().create_surface(&qh, ());
+        let id = surface.id().protocol_id();
+        surface.destroy();
+        for word in [1u32, (12 << 16) | 1, id] {
+            wire.write_all(&word.to_ne_bytes())?;
+        }
+        assert!(p.poll_events(Duration::ZERO)?.is_empty());
+        drop(wire);
+        assert!(p.poll_events(Duration::ZERO).is_err());
+        Ok(())
+    }
 
     #[test]
     fn closing_the_companion_tolerates_a_delete_only_read() -> Result<(), Box<dyn std::error::Error>>
@@ -1641,46 +1788,11 @@ mod tests {
         Ok(())
     }
 
-    /// A presenter on a socket nobody answers, with a fake output and layer shell bound
-    /// the way the registry would have bound them.
-    fn layer_presenter(
-        outputs: &[u32],
-        with_shell: bool,
-    ) -> Result<(WaylandPresenter, UnixStream), Box<dyn std::error::Error>> {
-        let (client, wire) = UnixStream::pair()?;
-        let connection = Connection::from_socket(client)?;
-        let queue = connection.new_event_queue();
-        let qh = queue.handle();
-        let registry = connection.display().get_registry(&qh, ());
-        let mut state = ClientState {
-            compositor: Some(registry.bind(1, 5, &qh, ())),
-            shm: Some(registry.bind(2, 1, &qh, ())),
-            ..ClientState::default()
-        };
-        if with_shell {
-            state.layer_shell = Some((registry.bind(3, 4, &qh, ()), 4));
-        }
-        for &name in outputs {
-            state.output_table.add(OutputId(name));
-            state
-                .output_proxies
-                .insert(name, registry.bind(name, 4, &qh, name));
-            state.output_table.mark_done(OutputId(name));
-        }
-        let presenter = WaylandPresenter {
-            connection,
-            queue,
-            state,
-            primary_window: None,
-        };
-        Ok((presenter, wire))
-    }
-
     #[test]
     fn toplevel_keeps_logical_extent_across_output_scales() -> Result<(), Box<dyn std::error::Error>>
     {
         use std::io::Read;
-        let (mut p, mut wire) = layer_presenter(&[10, 11], false)?;
+        let (mut p, mut wire) = WaylandPresenter::layer_presenter(&[10, 11], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         p.state.wm_base = Some(registry.bind(4, 5, &qh, ()));
@@ -1755,7 +1867,7 @@ mod tests {
 
     #[test]
     fn rc36_i244_rebind_only_the_removed_device() -> Result<(), Box<dyn std::error::Error>> {
-        let (mut p, _wire) = layer_presenter(&[], false)?;
+        let (mut p, _wire) = WaylandPresenter::layer_presenter(&[], false)?;
         let qh = p.queue.handle();
         let registry = p.connection.display().get_registry(&qh, ());
         let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
@@ -1840,9 +1952,41 @@ mod tests {
     }
 
     #[test]
+    fn what_was_typed_before_the_keyboard_went_is_kept() -> Result<(), Box<dyn std::error::Error>> {
+        let (mut p, _wire) = WaylandPresenter::layer_presenter(&[], false)?;
+        let qh = p.queue.handle();
+        let registry = p.connection.display().get_registry(&qh, ());
+        let seat: wl_seat::WlSeat = registry.bind(5, 7, &qh, ());
+        let id = p
+            .state
+            .table
+            .open_window(WindowConfig::new("test", "Test"), DEFAULT_PIXELS)?;
+        let (keys, pointer) = (wl_seat::Capability::Keyboard, wl_seat::Capability::Pointer);
+        for left in [pointer, wl_seat::Capability::empty()] {
+            p.state.set_devices(&seat, keys | pointer, &qh);
+            p.state.table.handle_keyboard_enter(id);
+            p.state.table.drain_events();
+            let none = Modifiers::default();
+            p.state.table.handle_key(0x61, Some("a".into()), none, true);
+            p.state.set_devices(&seat, left, &qh);
+            let mut events = std::mem::take(&mut p.state.before_detach);
+            events.append(&mut p.state.table.drain_events());
+            assert!(
+                matches!(
+                    &events[..],
+                    [WindowEvent::Key { text: Some(text), .. }, WindowEvent::FocusLost { .. }]
+                        if text == "a"
+                ),
+                "{events:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn missing_layer_shell_is_a_value_and_opening_is_unsupported()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (mut presenter, _wire) = layer_presenter(&[10], false)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10], false)?;
         assert_eq!(presenter.layer_shell_support(), LayerShellSupport::Absent);
         let err = presenter.open_bar(OutputId(10), BarEdge::Top, 16).err();
         assert_eq!(err.map(|e| e.kind()), Some(io::ErrorKind::Unsupported));
@@ -1853,7 +1997,7 @@ mod tests {
     fn a_layer_open_that_cannot_flush_leaves_nothing_behind()
     -> Result<(), Box<dyn std::error::Error>> {
         // Nobody reads the other end, so the socket fills and a flush eventually fails.
-        let (mut presenter, _wire) = layer_presenter(&[10], true)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10], true)?;
         let mut opened = 0;
         let mut failed = false;
         for _ in 0..100_000 {
@@ -1875,7 +2019,7 @@ mod tests {
     #[test]
     fn bars_register_and_unplugging_an_output_drops_only_its_surfaces()
     -> Result<(), Box<dyn std::error::Error>> {
-        let (mut presenter, _wire) = layer_presenter(&[10, 11], true)?;
+        let (mut presenter, _wire) = WaylandPresenter::layer_presenter(&[10, 11], true)?;
         assert_eq!(
             presenter.layer_shell_support(),
             LayerShellSupport::Available { version: 4 }

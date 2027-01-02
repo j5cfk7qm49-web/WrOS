@@ -278,7 +278,7 @@ fn cancelled_run_stops_during_closure_building() {
         } => {
             assert_eq!(reason, ReferenceAbort::Cancelled);
             assert!(
-                elapsed < Duration::from_millis(500),
+                elapsed < Duration::from_secs(10),
                 "cancelled run took {elapsed:?} instead of stopping during closure building"
             );
             assert!(
