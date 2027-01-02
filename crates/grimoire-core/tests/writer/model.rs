@@ -564,6 +564,31 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
     Ok(())
 }
 
+/// Which lines are source: those from three backticks to the next three, with
+/// both. Without the second there is none.
+fn source_lines(text: &Text) -> Vec<bool> {
+    let ticks = |p: &Para| {
+        let words = p.words();
+        let n = words.chars().take_while(|&c| c == '`').count();
+        let some = n >= 3 && !words[n..].contains('`');
+        some.then_some((n, n == words.len()))
+    };
+    let mut source = vec![false; text.len()];
+    let mut y = 0;
+    while y < text.len() {
+        if let Some((n, _)) = ticks(&text[y])
+            && let Some(more) = text[y + 1..]
+                .iter()
+                .position(|p| ticks(p) == Some((n, true)))
+        {
+            source[y..=y + 1 + more].fill(true);
+            y += 1 + more;
+        }
+        y += 1;
+    }
+    source
+}
+
 /// A piece of a line that's nothing but signs, and would be read as such.
 pub fn signs_alone(letters: &[Letter]) -> bool {
     let words: String = letters.iter().map(|l| l.c).collect();
@@ -1086,6 +1111,11 @@ impl Edit {
     /// *Edit › Format*, for the lines from `a` to `b`.
     pub fn format(&mut self, a: usize, b: usize, side: Option<Side>, block: Option<Block>) {
         let rows = self.head(a)..=b;
+        // The app says that source stays as it's written, and leaves all of it.
+        let source = source_lines(&self.text);
+        if rows.clone().any(|y| source[y]) {
+            return;
+        }
         let mut heads: Vec<usize> = rows
             .filter(|&y| y == 0 || !self.text[y - 1].goes_on)
             .collect();
