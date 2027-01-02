@@ -3888,24 +3888,50 @@ After.";
         assert_eq!(chapters[0].1, ["7. Seven\n\nA pause\n\n8. Eight"]);
     }
 
-    /// A number can have a bracket behind it, wherever the list stands.
+    /// Some writers indent their lists, and some have a bracket behind a number.
     #[test]
-    fn a_numbered_list_comes_in_with_either_sign() {
+    fn a_list_comes_in_however_it_was_typed() {
+        use crate::{clean::Block, editor::Editor};
+        let kinds = |text: &str| {
+            let d = md_file("list-typed", text);
+            let text = chapters_of(&d)[0].1.join("\n\n");
+            let mut e = Editor::from_text(&text);
+            e.clean = true;
+            let of = |word: &str| {
+                let y = e.lines.iter().position(|l| l.contains(word));
+                let y = y.unwrap_or_else(|| panic!("{word}: {text:?}"));
+                (e.face(y).block, e.lines[y].trim_start().to_string())
+            };
+            (of("First"), of("Second"))
+        };
         for list in [
             "1. First\n2. Second",
+            "1) First\n2) Second",
             "  1. First\n  2. Second",
+            "  1) First\n  2) Second",
             "1.\tFirst\n2.\tSecond",
-            "1.   First\n2.   Second",
-            "- Low\n  1. First\n  2. Second",
-            "> 1. First\n> 2. Second",
-            "> Low\n>\n>  1. First\n>  2. Second",
+            "1)\tFirst\n2)\tSecond",
+            " 1.  First\n\n 2.  Second",
         ] {
-            let other = list.replace("1.", "1)").replace("2.", "2)");
-            assert_eq!(all_text(&md(&other)), all_text(&md(list)), "{other:?}");
+            let (one, two) = (Block::Number(1), Block::Number(2));
+            let want = ((one, "1. First".into()), (two, "2. Second".into()));
+            assert_eq!(kinds(list), want, "{list:?}");
         }
-        for words in ["He said\n 1\\) First", "1)First", "I had\n2) apples"] {
-            let text = all_text(&md(words));
-            assert!(text.contains(')'), "{words:?}: {text:?}");
+        for list in [
+            "- First\n- Second",
+            "  - First\n  - Second",
+            "-\tFirst\n-\tSecond",
+        ] {
+            let want = (Block::Bullet, "- First".to_string());
+            assert_eq!(kinds(list).0, want, "{list:?}");
+        }
+        // These are words, or belong to another item.
+        for (words, want) in [
+            ("He had\n 1\\) First\n\nSecond", "1) First"),
+            ("1)First\n\nSecond", "1)First"),
+            ("- Low\n  1) First\n  2) Second", "1) First"),
+        ] {
+            assert_eq!(kinds(words).0.1, want, "{words:?}");
         }
     }
 
