@@ -2086,9 +2086,36 @@ mod tests {
         red.run();
         assert_eq!(red.thing(&root).left, 1);
         fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        red.copier.now();
         red.run();
         assert_eq!(red.thing(&root).left, 0);
         assert!(!red.copier.stamp(&root).is_empty());
+    }
+
+    /// One that can never go, because it's too big, say, doesn't make WrOS
+    /// pack the whole project again at every look.
+    #[test]
+    fn a_file_that_cannot_go_is_tried_again_after_an_hour() {
+        let mut red = Laptop::new();
+        let root = red.project("The Lamp");
+        let file = root.join("images/shut.png");
+        fs::write(&file, "shut").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).unwrap();
+        red.run();
+        assert_eq!(red.thing(&root).left, 1);
+        let made = red.thing(&root).made.unwrap();
+        red.run();
+        assert_eq!(red.thing(&root).made, Some(made), "it was copied again");
+        assert!(!red.copier.stamp(&root).is_empty());
+        // The writer asked for it.
+        red.copier.now();
+        assert!(red.copier.stamp(&root).is_empty());
+        red.run();
+        assert_ne!(red.thing(&root).made, Some(made));
+        assert!(!red.copier.stamp(&root).is_empty(), "it asks once");
+        let hour = chrono::Duration::hours(1);
+        red.copier.kept.things.get_mut(&root).unwrap().made = Some(Utc::now() - hour);
+        assert!(red.copier.stamp(&root).is_empty());
     }
 
     #[test]

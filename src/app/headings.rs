@@ -304,6 +304,23 @@ impl App {
 mod tests {
     use super::*;
 
+    /// Write and Second are drawn in turn, and each begins anew.
+    #[test]
+    fn two_pages_keep_their_drawn_headings_and_old_ones_go() {
+        let bitmap = || Arc::new(Bitmap::allocate(8, 8).unwrap());
+        let mut big = BigLetters {
+            drawn: vec![(1, bitmap()), (2, bitmap()), (3, bitmap())],
+            used: vec![1, 2, 3],
+            ..BigLetters::default()
+        };
+        for used in [2, 1, 2, 1, 2] {
+            big.begin(Headings::Big);
+            big.used = vec![used];
+        }
+        let kept: Vec<u64> = big.drawn.iter().map(|(looks, _)| *looks).collect();
+        assert_eq!(kept, [1, 2]);
+    }
+
     #[test]
     fn big_letters_are_the_screens_own_twice_as_large() {
         let plain = Style::default().fg(Color::Rgb(10, 200, 30));
