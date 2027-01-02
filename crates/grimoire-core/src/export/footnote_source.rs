@@ -425,6 +425,73 @@ mod tests {
         assert_eq!(markdown_beside_pictures(source), expected);
     }
 
+    /// The letters of each paragraph, with the italics and bold of each.
+    fn looks(events: &[Event<'_>]) -> Vec<Vec<(char, [bool; 2])>> {
+        let mut out = vec![Vec::new()];
+        let mut look = [0, 0];
+        for event in events {
+            match event {
+                Event::Start(Tag::Emphasis) => look[0] += 1,
+                Event::End(TagEnd::Emphasis) => look[0] -= 1,
+                Event::Start(Tag::Strong) => look[1] += 1,
+                Event::End(TagEnd::Strong) => look[1] -= 1,
+                Event::Text(text) => {
+                    let now = [look[0] > 0, look[1] > 0];
+                    out.last_mut()
+                        .unwrap()
+                        .extend(text.chars().map(|c| (c, now)));
+                }
+                Event::SoftBreak | Event::End(TagEnd::Paragraph) => out.push(Vec::new()),
+                Event::Start(Tag::Paragraph) | Event::FootnoteReference(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+        out.retain(|line| !line.is_empty());
+        out
+    }
+
+    /// Whatever stars and backticks somebody types, a scene with a footnote has
+    /// the same letters in the same italics as the page shows.
+    #[test]
+    fn a_scene_with_a_footnote_reads_stars_as_the_page_does() {
+        use crate::clean::Line;
+
+        let parts = [
+            "*", "*", "**", "_", " ", " ", "a", "Bo", "3", "“", "”", ",", ".", "-", "(", ")", "é",
+        ];
+        for seed in 0..20_000 {
+            let mut dice = crate::dice::Dice::new(seed);
+            let mut line = || {
+                let mut line = String::from("x");
+                for _ in 0..3 + dice.below(9) {
+                    line.push_str(dice.pick::<&str>(&parts));
+                }
+                // One alone. Two are code.
+                if dice.often(20) {
+                    line.push('`');
+                }
+                line + "z"
+            };
+            let (one, two, note) = (line(), line(), line());
+            let scene = format!("{one}\n{two}\n\nEnd.[^1]\n\n[^1]: {note}");
+            let (body, notes) =
+                with_scene(&scene, |body, notes| Ok((looks(body), looks(&notes["1"]))))
+                    .unwrap()
+                    .unwrap();
+            for (line, got) in [(&one, &body[0]), (&two, &body[1]), (&note, &notes[0])] {
+                // Nobody sees a sign or a space in italics.
+                let plain = |(c, look): (char, [bool; 2])| match c.is_alphanumeric() {
+                    true => (c, look),
+                    false => (c, [false; 2]),
+                };
+                let cells = Line::read(line, crate::clean::At::default()).cells;
+                let want: Vec<_> = cells.iter().map(|c| plain((c.c, c.look))).collect();
+                let got: Vec<_> = got.iter().copied().map(plain).collect();
+                assert_eq!(got, want, "{line:?} in {scene:?}, {seed}");
+            }
+        }
+    }
+
     /// What the boxes of code in a scene hold, and then those in its notes.
     fn code(source: &str) -> Vec<String> {
         let found = with_scene(source, |body, notes| {

@@ -192,3 +192,18 @@ fn a_heading_of_two_lines_has_no_backslash_in_markdown() {
     let heading = words.lines().find(|l| l.contains("Tide")).unwrap();
     assert!(heading.contains("and wind"), "{words}");
 }
+
+/// Other programs read more stars as italics than the page does, so stars that
+/// are words have a backslash in the Markdown copy. It comes back in as typed.
+#[test]
+fn stars_that_are_words_are_words_in_the_markdown_copy() {
+    let home = tempfile::tempdir().unwrap();
+    let scene = "“F*ck this sh*t,” he said, *and left*.\n## Room 3*4*5 #";
+    let file = exported(home.path(), scene, "md");
+    let words = std::fs::read_to_string(&file).unwrap();
+    assert!(
+        words.contains(r"“F\*ck this sh\*t,” he said, *and left*."),
+        "{words}"
+    );
+    assert!(words.contains(r"### Room 3\*4\*5 \#"), "{words}");
+}
