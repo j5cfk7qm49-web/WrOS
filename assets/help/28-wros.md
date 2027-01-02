@@ -214,7 +214,7 @@ a system task is running. WrOS gives the task a moment to finish first.
 *lock and sleep*, *lock, stay awake*, or *do nothing*. `Enter` goes from one to the next.
 WrOS saves before it locks or sleeps.
 
-On battery, WrOS warns you at 20% and at 10%. At 8%, or sooner if the battery reports a critical level, WrOS saves right away and gives you time to plug in before it locks and sleeps. If sleep is unavailable, WrOS saves and asks you to plug in.
+On battery, WrOS warns you at 20% and at 10%. At 8%, or sooner if the battery reports a critical level, WrOS saves right away and gives you time to plug in before it locks and sleeps. If sleep is unavailable, WrOS tries to save and asks you to plug in.
 
 If the lid is set to lock and sleep, closing it on a locked laptop puts it to
 sleep too. If something else wakes it while the lid is closed, it goes back to
