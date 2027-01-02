@@ -88,12 +88,21 @@ fn source_directory(old: &Path) -> Option<SourceDirectory> {
 impl Moved {
     fn same_source(&self, old: &Path, id: Option<&str>) -> bool {
         match self.id.as_deref() {
-            Some(known) => id == Some(known),
+            Some(known) => id == Some(known) && !self.is_beside(old),
             None => match &self.source {
                 Some(source) => source_directory(old).as_ref() == Some(source),
                 None => !cfg!(unix) && self.old == old,
             },
         }
+    }
+
+    /// A folder that was copied by hand has the same ID as the one that moved,
+    /// which is still in its place.
+    fn is_beside(&self, old: &Path) -> bool {
+        self.source.as_ref().is_some_and(|known| {
+            source_directory(&self.old).as_ref() == Some(known)
+                && source_directory(old).as_ref() != Some(known)
+        })
     }
 
     fn is_a_try_at(&self, old: &Path) -> bool {
@@ -327,7 +336,10 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
     let project = Project::load(old)?;
     require_settled(unsettled(&project)?.into_iter().next())?;
     // A pending name alone could belong to somebody else.
-    let before = list()?.1.into_iter().filter(|m| m.is_a_try_at(old));
+    // The list may be lost while the note in the project is still there.
+    let left = note(old).filter(|m| !m.happened());
+    let before = list()?.1.into_iter().chain(left);
+    let before = before.filter(|m| m.is_a_try_at(old));
     for pending in before {
         pending.clear_staging()?;
         pending.clear_unpublished_note(old)?;

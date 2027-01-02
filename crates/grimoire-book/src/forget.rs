@@ -8,7 +8,7 @@
 use crate::doc::Book;
 #[cfg(test)]
 use crate::store::BOOK;
-use crate::store::{COPIES, DIR, Store, bytes_at, every_file, is_there, read_regular};
+use crate::store::{COPIES, DIR, Store, bytes_at, copies, every_file, is_there, read_regular};
 use crate::working::working;
 use anyhow::{Context, Result, bail};
 use grimoire_core::atomic;
@@ -351,6 +351,9 @@ impl Store {
         let storage = self.storage_path().join(".");
         let damaged = damaged(&storage, Path::new(""), &mut wrong);
         let mut gone = put_aside(&root, &mut wrong);
+        // A chapter can have a name like that too.
+        let current = copies(&self.book.state());
+        gone.retain(|at| !current.values().any(|(now, _)| Path::new(now) == at));
         gone.extend(PAST.map(PathBuf::from));
         if note.keep_drafts {
             match moved_out(&root) {

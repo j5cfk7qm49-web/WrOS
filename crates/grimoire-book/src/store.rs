@@ -308,18 +308,32 @@ fn has_newer(mut changes: &[u8]) -> bool {
 /// Damaged files are kept, each under a name of its own: somebody may still get
 /// words out of them. Forget knows them by the end of their names.
 fn keep_damaged(dir: &Path, name: &str) -> Result<()> {
-    let keeping = "keeping the damaged book file";
+    let away = free_for_damaged(dir, name)?;
+    match fs::rename(dir.join(name), away) {
+        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).context(KEEPING),
+        _ => Ok(()),
+    }
+}
+
+const KEEPING: &str = "keeping the damaged book file";
+
+fn free_for_damaged(dir: &Path, name: &str) -> Result<PathBuf> {
     let stem = name.trim_end_matches(".wros");
     let mut away = dir.join(format!("{stem}.damaged.wros"));
     let mut n = 1;
-    while is_something(&away).context(keeping)? {
+    while is_something(&away).context(KEEPING)? {
         n += 1;
         away = dir.join(format!("{stem}-{n}.damaged.wros"));
     }
-    match fs::rename(dir.join(name), away) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e).context(keeping),
-        _ => Ok(()),
-    }
+    Ok(away)
+}
+
+/// Is there more behind a piece that can't be read? A save that was cut off is
+/// the last one, and the folder has its words.
+fn goes_on(rest: &[u8]) -> bool {
+    let head = HEAD.as_bytes();
+    rest.get(1..)
+        .is_some_and(|rest| rest.windows(head.len()).any(|at| at == head))
 }
 
 fn is_something(path: &Path) -> std::io::Result<bool> {
@@ -453,6 +467,17 @@ impl Store {
             storage,
         };
         if torn || !whole {
+            if torn && (!whole || goes_on(rest)) {
+                // A copy: until the whole book is saved, what could be read is
+                // only in there.
+                let kept = free_for_damaged(&dir, CHANGES)?;
+                atomic::write(&kept, &changes).context(KEEPING)?;
+                out.notice.get_or_insert_with(|| {
+                    "The newest history in the book file was damaged. Your words are all there, \
+                     and the damaged part was kept."
+                        .to_string()
+                });
+            }
             if !whole {
                 keep_damaged(&dir, BOOK)?;
             }
@@ -1260,7 +1285,7 @@ fn without_head<'a>(copy: &'a str, at: &str) -> &'a str {
 }
 
 /// Each text that isn't gone, by ID: the place of its copy, and what it says.
-fn copies(state: &State) -> BTreeMap<String, (String, String)> {
+pub(crate) fn copies(state: &State) -> BTreeMap<String, (String, String)> {
     let mut out: BTreeMap<String, (String, String)> = BTreeMap::new();
     for (id, t) in state.texts.iter().filter(|(_, t)| !t.gone) {
         let place = match t.kind {
