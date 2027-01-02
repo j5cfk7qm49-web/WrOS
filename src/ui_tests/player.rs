@@ -1648,13 +1648,14 @@ impl Player<'_> {
         {
             return Ok(());
         }
-        // Of "n’w6" the app takes "w6" for a word, as "homme" in "l’homme".
+        // Of "n’w6" the app takes "w6" for a word, as "homme" in "l’homme", and
+        // of "w6’t2" too, as "Don" in "Don’s".
         let mut pages = self.book.leaves.values().flat_map(|leaf| &leaf.scene.now);
         if pages.any(|p| {
             let words = p.words();
-            ['\'', '’']
-                .iter()
-                .any(|a| words.contains(&format!("{a}{old}")))
+            ['\'', '’'].iter().any(|a| {
+                words.contains(&format!("{a}{old}")) || words.contains(&format!("{old}{a}"))
+            })
         }) {
             return Ok(());
         }
