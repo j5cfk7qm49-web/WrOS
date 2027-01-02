@@ -4947,6 +4947,167 @@ mod tests {
         }
     }
 
+    /// An empty form for a new note is open on a PDF in Read.
+    #[cfg(target_os = "linux")]
+    fn with_a_note_on_a_pdf(dir: &std::path::Path) -> App {
+        crate::ui_tests::own_data();
+        let mut app = test_app(dir);
+        app.deck.simulate();
+        app.deck.lock_available = true;
+        app.switch_desk_view(DeskView::Outline);
+        let edition = dummy_edition_key(app.commonplace.open_store().unwrap());
+        let sha = "c".repeat(64);
+        let pdf = &mut app.commonplace.read.pdf;
+        pdf.seed_dirty_page_for_test(edition, sha.clone(), 2, &dir.join("pdf"));
+        pdf.seed_test_capture(edition, sha, 2, "");
+        app.switch_desk_view(DeskView::Read);
+        app
+    }
+
+    /// The lock comes up, as it does before sleep, and is unlocked again.
+    #[cfg(target_os = "linux")]
+    fn lock(app: &mut App) {
+        app.request_console_lock();
+        assert!(
+            std::mem::take(&mut app.deck.lock_requested),
+            "it locks: {}",
+            app.msg
+        );
+    }
+
+    /// The words this laptop keeps for the project until it's opened again.
+    #[cfg(target_os = "linux")]
+    fn kept_here(app: &App) -> Vec<String> {
+        fn look(dir: &std::path::Path, found: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    look(&path, found);
+                } else if path.extension().is_some_and(|e| e == "md") {
+                    found.push(std::fs::read_to_string(path).unwrap());
+                }
+            }
+        }
+        let mut found = Vec::new();
+        look(
+            &grimoire_core::recovery::away::folder(&app.project.root),
+            &mut found,
+        );
+        found.sort();
+        found
+    }
+
+    /// The battery can run flat while the laptop sleeps.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_note_that_is_open_when_the_laptop_sleeps_is_offered_after_a_flat_battery() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = with_a_note_on_a_pdf(dir.path());
+        type_in(&mut app, "Lamp oil");
+        lock(&mut app);
+        assert_eq!(
+            app.commonplace.read.pdf.test_capture_text().as_deref(),
+            Some("Lamp oil"),
+            "the note is still open"
+        );
+        // It isn't in the way of anything that asks about recovered words while it's open.
+        assert_eq!(recovered(&app), [""; 0]);
+        drop(app);
+
+        let project = grimoire_core::project::Project::load(dir.path()).unwrap();
+        let app = App::new(project).unwrap();
+        let Overlay::Recover { items, .. } = &app.overlay else {
+            panic!("nothing is offered");
+        };
+        let offered: Vec<_> = items
+            .iter()
+            .map(|i| (i.title.as_str(), i.text.as_str()))
+            .collect();
+        assert_eq!(offered, [("Note", "Lamp oil")]);
+        assert_eq!(kept_here(&app), [""; 0]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn each_sleep_keeps_only_the_newest_words_until_the_note_is_done() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = with_a_note_on_a_pdf(dir.path());
+        lock(&mut app);
+        assert_eq!(kept_here(&app), [""; 0], "nothing is written in it yet");
+        type_in(&mut app, "Lamp");
+        lock(&mut app);
+        assert_eq!(kept_here(&app), ["Lamp"]);
+        type_in(&mut app, " oil");
+        app.tick_deck();
+        assert_eq!(kept_here(&app), ["Lamp"], "the note is still open");
+        lock(&mut app);
+        assert_eq!(kept_here(&app), ["Lamp oil"]);
+        lock(&mut app);
+        assert_eq!(kept_here(&app), ["Lamp oil"]);
+        app.on_desk_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(app.commonplace.read.pdf.test_capture_text(), None);
+        app.tick_deck();
+        assert_eq!(kept_here(&app), [""; 0]);
+        assert_eq!(recovered(&app), [""; 0]);
+    }
+
+    /// Two notes are open, and one is saved before the other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_saved_note_takes_only_its_own_copy_along() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = with_a_note_on_a_pdf(dir.path());
+        type_in(&mut app, "Lamp oil");
+        app.switch_desk_view(DeskView::Outline);
+        type_in(&mut app, "nThe tide table");
+        lock(&mut app);
+        assert_eq!(kept_here(&app), ["Lamp oil", "The tide table"]);
+        // The other pane comes to the front and goes back again.
+        app.commonplace.select_side(true);
+        app.tick_deck();
+        assert_eq!(kept_here(&app), ["Lamp oil", "The tide table"]);
+        app.commonplace.select_side(false);
+        assert!(app.save_outline_note(), "{}", app.msg);
+        app.tick_deck();
+        assert_eq!(kept_here(&app), ["Lamp oil"]);
+    }
+
+    /// The laptop wakes, more is written, and then the window goes.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_note_kept_at_sleep_is_offered_once_when_the_window_goes_later() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = with_a_note_on_a_pdf(dir.path());
+        type_in(&mut app, "Lamp");
+        lock(&mut app);
+        assert_eq!(kept_here(&app), ["Lamp"]);
+        type_in(&mut app, " oil");
+        assert!(app.prepare_sync_after_close(), "{}", app.msg);
+        assert_eq!(kept_here(&app), [""; 0]);
+        assert_eq!(recovered(&app), ["Lamp oil"]);
+    }
+
+    /// A laptop that stays unlocked in a bag is worse.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_note_that_cant_be_kept_doesnt_stop_the_lock_and_says_so() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = with_a_note_on_a_pdf(dir.path());
+        type_in(&mut app, "Lamp oil");
+        let place = grimoire_core::recovery::away::folder(&app.project.root);
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::write(&place, "A file, not a folder.").unwrap();
+        lock(&mut app);
+        assert!(app.msg.contains("Couldn't keep the open note"), "{}", app.msg);
+        assert_eq!(
+            app.commonplace.read.pdf.test_capture_text().as_deref(),
+            Some("Lamp oil")
+        );
+        std::fs::remove_file(&place).unwrap();
+        lock(&mut app);
+        assert_eq!(kept_here(&app), ["Lamp oil"]);
+    }
+
     /// A new note on a PDF that was never saved.
     #[cfg(target_os = "linux")]
     #[test]
