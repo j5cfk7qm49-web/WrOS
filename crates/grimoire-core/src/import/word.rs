@@ -163,6 +163,7 @@ pub(super) fn blocks(path: &Path) -> Result<(Vec<Block>, Notes)> {
         nested: false,
         chunk: false,
         counted: HashMap::new(),
+        begun: HashSet::new(),
         listed: 0,
         too_long: false,
         noted: HashSet::new(),
@@ -532,9 +533,10 @@ impl Styles {
         })
     }
 
-    fn underlined(&self, id: Option<&str>) -> bool {
-        let mut chain = self.chain(id.unwrap_or_default());
-        chain.find_map(|(_, s)| s.underlined).unwrap_or(false)
+    fn underlined(&self, id: Option<&str>) -> Option<bool> {
+        self.chain(id.unwrap_or_default())
+            .filter(|(id, _)| *id != self.usual)
+            .find_map(|(_, s)| s.underlined)
     }
 
     fn list(&self, id: Option<&str>) -> ListRef {
@@ -655,7 +657,7 @@ impl Lists {
         let start = |list| self.overridden(list, at)?.start;
         start(list)
             .or_else(|| start(self.linked(list)?))
-            .unwrap_or_else(|| self.level(list, at).map_or(1, |level| level.start))
+            .unwrap_or_else(|| self.planned(list, at).map_or(1, |level| level.start))
     }
 
     /// The list that this one has its levels from, by way of a list style.
@@ -674,10 +676,19 @@ impl Lists {
             return Some(level);
         }
         let plan = self.plans.get(list)?;
+        if !self.levels.contains_key(&(plan.clone(), at))
+            && let Some(level) = self.linked(list).and_then(changed)
+        {
+            return Some(level);
+        }
+        self.planned(list, at)
+    }
+
+    /// The level as the plan has it. Where a list changes one, Word still goes
+    /// by the plan for where it starts, and for when it starts again.
+    fn planned(&self, list: &str, at: u8) -> Option<&ListLevel> {
+        let plan = self.plans.get(list)?;
         self.levels.get(&(plan.clone(), at)).or_else(|| {
-            if let Some(level) = self.linked(list).and_then(changed) {
-                return Some(level);
-            }
             let plan = self.styles.get(self.styled.get(plan)?)?;
             self.levels.get(&(plan.clone(), at))
         })
@@ -741,6 +752,8 @@ struct Found<'a, 'i> {
 struct Place {
     paragraph: Look,
     here: Look,
+    /// Whether the paragraph's style draws a line under its words.
+    underlined: bool,
     in_a_link: bool,
 }
 
@@ -758,7 +771,9 @@ struct Reader<'a, 'i> {
     nested: bool,
     chunk: bool,
     /// How far each list has counted, level by level.
-    counted: HashMap<String, [usize; 9]>,
+    counted: HashMap<String, [Option<usize>; 9]>,
+    /// The levels of each list that have been used.
+    begun: HashSet<(String, u8)>,
     /// How much the lists have written, all together.
     listed: usize,
     /// Whether one of them writes more before an item than is read.
@@ -824,6 +839,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         let place = Place {
             paragraph: look,
             here: look,
+            underlined: self.styles.underlined(style).unwrap_or(false),
             in_a_link: false,
         };
         self.words(p, place, &mut found);
@@ -932,30 +948,31 @@ impl<'a, 'i> Reader<'a, 'i> {
         let this = self.lists.level(&id, at).map(|l| l.text.clone());
         // A level that the plan leaves out counts for its list alone.
         let counter = match (&this, self.lists.plans.get(&id)) {
-            (Some(_), Some(plan)) if !self.lists.overrides.contains_key(&id) => {
-                format!("plan {plan}")
-            }
+            (Some(_), Some(plan)) => format!("plan {plan}"),
             _ => format!("list {id}"),
         };
         let counts = self.counted.entry(counter).or_default();
-        // Store occurrences so a start of zero survives a restart too.
-        counts[at as usize] += 1;
+        // A list that says where it starts does so once. Its plan counts on
+        // from there, whichever of its lists comes next.
+        let first = self.begun.insert((id.clone(), at));
+        let own = self.lists.overridden(&id, at).and_then(|o| o.start);
+        counts[at as usize] = Some(match (own.filter(|_| first), counts[at as usize]) {
+            (Some(start), _) => start,
+            (None, Some(last)) => last.saturating_add(1),
+            (None, None) => self.lists.start(&id, at),
+        });
         for (k, count) in counts.iter_mut().enumerate().skip(at as usize + 1) {
             // Word numbers restart levels from one. Zero means never.
             let restart = self
                 .lists
-                .level(&id, k as u8)
+                .planned(&id, k as u8)
                 .and_then(|l| l.restart)
                 .unwrap_or(k as u8);
             if at < restart {
-                *count = 0;
+                *count = None;
             }
         }
-        let value = |k| {
-            self.lists
-                .start(&id, k)
-                .saturating_add(counts[k as usize].saturating_sub(1))
-        };
+        let value = |k| counts[k as usize].unwrap_or_else(|| self.lists.start(&id, k));
         let Some(text) = this else {
             return value(at).to_string();
         };
@@ -1282,8 +1299,10 @@ impl<'a, 'i> Reader<'a, 'i> {
             switch(props, name).unwrap_or(place.paragraph[kind] != style[kind])
         };
         // A typescript has a line under the words that a book has in italics.
-        let underlined =
-            !place.in_a_link && switch(props, "u").unwrap_or_else(|| self.styles.underlined(id));
+        let underlined = !place.in_a_link
+            && switch(props, "u")
+                .or_else(|| self.styles.underlined(id))
+                .unwrap_or(place.underlined);
         [look(0, "i") || underlined, look(1, "b")]
     }
 
