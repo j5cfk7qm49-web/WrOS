@@ -60,7 +60,7 @@ static const struct call { long nr; const char *name, *args; int room; } CALLS[]
 };
 
 /* gone: the inode that loses its last name, if the call it is in works. */
-struct thread { pid_t tid; int inside, fail, end, flushes; ino_t gone; int logged; };
+struct thread { pid_t tid; int inside, fail, end, flushes; ino_t gone; int logged, writing; ino_t snapshot; long started; };
 static struct thread threads[4096];
 static int many;
 static pid_t pid;
@@ -70,7 +70,7 @@ static struct thread *of(pid_t tid) {
     for (int i = 0; i < many; i++)
         if (threads[i].tid == tid) return &threads[i];
     if (many == 4096) exit(3);
-    threads[many] = (struct thread){tid, 0, 0, 0, -1, 0, 0};
+    threads[many] = (struct thread){.tid = tid, .flushes = -1};
     return &threads[many++];
 }
 
@@ -115,13 +115,20 @@ static const char *keep;
 
 static void kept_at(ino_t inode, char *out) { snprintf(out, PATH_MAX, "%s/%lu", keep, (unsigned long)inode); }
 
-/* The file behind a descriptor has reached the disk as it is. */
-static void flushed(int fd) {
+/* Keep only bytes present before the flush. Another thread can write
+ * between the kernel returning and us seeing the exit stop. */
+static void pending(struct thread *t, char *out) {
+    snprintf(out, PATH_MAX, "%s/pending-%d", keep, t->tid);
+}
+
+static void snapshot(struct thread *t, int fd) {
     char from[64], to[PATH_MAX], some[65536];
     snprintf(from, sizeof from, "/proc/%d/fd/%d", pid, fd);
     struct stat is;
-    if (stat(from, &is) != 0 || !S_ISREG(is.st_mode)) return;
-    kept_at(is.st_ino, to);
+    if (stat(from, &is) != 0) exit(5);
+    if (!S_ISREG(is.st_mode) || !is.st_nlink) return;
+    pending(t, to);
+    t->snapshot = is.st_ino;
     /* The number is another file's already. */
     for (int i = 0; i < many; i++)
         if (threads[i].gone == is.st_ino) threads[i].gone = 0;
@@ -132,6 +139,7 @@ static void flushed(int fd) {
     }
     for (size_t n; (n = fread(some, 1, sizeof some, in)) > 0;)
         if (fwrite(some, 1, n, out) != n) exit(5);
+    if (ferror(in)) exit(5);
     fclose(in);
     if (fclose(out) != 0) exit(5);
 }
@@ -145,7 +153,9 @@ static ino_t only_name(const char *path) {
 static void forget(ino_t inode) {
     char at[PATH_MAX];
     kept_at(inode, at);
-    unlink(at);
+    if (unlink(at) && errno != ENOENT) exit(5);
+    for (int i = 0; i < many; i++)
+        if (threads[i].snapshot == inode) threads[i].snapshot = 0;
 }
 
 /* Half a log would look like work that was never done. */
@@ -228,8 +238,25 @@ int main(int argc, char **argv) {
         struct __ptrace_syscall_info info;
         ptrace(PTRACE_GET_SYSCALL_INFO, tid, sizeof info, &info);
         if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
+            if (t->writing && (long)r.rax >= 0) {
+                fprintf(log, "%d\twrote\t0\t\t\t\n", tid);
+                written(log);
+            }
+            t->writing = 0;
+            if (t->snapshot) {
+                char from[PATH_MAX], to[PATH_MAX];
+                pending(t, from);
+                kept_at(t->snapshot, to);
+                if (r.rax == 0) {
+                    if (rename(from, to)) exit(5);
+                    /* A late exit from an older flush must not undo this one. */
+                    for (int i = 0; i < many; i++)
+                        if (threads[i].snapshot == t->snapshot && threads[i].started < t->started)
+                            threads[i].snapshot = 0;
+                } else if (unlink(from)) exit(5);
+                t->snapshot = 0;
+            }
             if (t->flushes >= 0 && !t->fail && r.rax == 0) {
-                if (keep) flushed(t->flushes);
                 /* A completion is not another counted call. The file may
                  * have moved since the flush started. */
                 char path[PATH_MAX];
@@ -314,8 +341,18 @@ int main(int argc, char **argv) {
                 r.orig_rax = -1;
                 ptrace(PTRACE_SETREGS, tid, 0, &r);
             }
-            if (!end && !t->fail && (c->nr == SYS_fsync || c->nr == SYS_fdatasync))
-                t->flushes = (int)arg(&r, 0);
+            if (!end && !t->fail) {
+                if (c->nr == SYS_fsync || c->nr == SYS_fdatasync) {
+                    t->flushes = (int)arg(&r, 0);
+                    t->started = n;
+                    if (keep) snapshot(t, t->flushes);
+                }
+                /* The data-changing calls in stop.py's WRITES. */
+                t->writing = c->nr == SYS_write || c->nr == SYS_writev || c->nr == SYS_pwrite64
+                    || c->nr == SYS_pwritev || c->nr == SYS_copy_file_range || c->nr == SYS_sendfile
+                    || c->nr == SYS_fallocate || c->nr == SYS_truncate || c->nr == SYS_ftruncate
+                    || !strcmp(name, "openat_trunc");
+            }
             if (keep && !end && !t->fail) {
                 if (c->nr == SYS_unlink || c->nr == SYS_unlinkat) t->gone = only_name(paths[0]);
                 if (!strncmp(name, "rename", 6)) t->gone = only_name(paths[1]);

@@ -7,7 +7,8 @@
 Linux on x86-64, with a C compiler. `disk` and `cut` need root, for small disks
 of their own (tmpfs, and ext4 in a file). When starting as root, supply the
 ordinary user's SUDO_UID and SUDO_GID. The user must be able to run --bin
-and traverse --dir. No part of WrOS is changed: the work is an ignored test,
+and traverse --dir. For root runs, use root-owned --dir and --out trees
+without links or write access for other users. No part of WrOS is changed: the work is an ignored test,
 `src/ui_tests/stop_anywhere.rs`, that drives the real app with keys, and
 `watch.c` counts its calls from outside.
 
@@ -39,6 +40,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -136,6 +138,12 @@ class Slot:
             if how == "power":
                 shutil.rmtree(self.flushed, ignore_errors=True)
                 self.flushed.mkdir()
+                # The watcher retires this copy when the last name goes,
+                # even if a later file gets the very same inode number.
+                for path in self.base.rglob("*"):
+                    info = path.lstat()
+                    if stat.S_ISREG(info.st_mode):
+                        shutil.copyfile(path, self.flushed / str(info.st_ino))
                 env["KEEP_FLUSHED"] = str(self.flushed)
             watch = subprocess.Popen([str(self.args.watch), str(p.pid), str(self.log), str(self.base), *what],
                                      env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
@@ -223,20 +231,20 @@ def lines(log):
             if tid in last:
                 out[last[tid]][2] = "denied"
             continue
-        if call not in ("mark", "flushed"):
+        if call not in ("mark", "flushed", "wrote"):
             last[tid] = len(out)
-        out.append([call, room, did, paths])
+        out.append([call, room, did, paths, tid])
     return out
 
 
 def calls(log, base):
     """Each call of the work, and what WrOS said and when."""
     out, said = [], []
-    for call, room, did, paths in lines(log):
+    for call, room, did, paths, _ in lines(log):
         if call == "mark":
             said.append((len(out), paths[0]))
             continue
-        if call == "flushed":
+        if call in ("flushed", "wrote"):
             continue
         out.append({"n": len(out) + 1, "call": call, "room": room == "1", "did": did,
                     "key": f"{call} {' -> '.join(plain(p, base) for p in paths if p)}"})
@@ -258,12 +266,19 @@ def unflushed(log):
     def moved(p, a, b):
         return b + p[len(a):] if p == a or p.startswith(a + "/") else p
 
-    for call, _, did, (a, b) in lines(log):
+    writing, flushing, overlap = {}, {}, set()
+    for call, _, did, (a, b), tid in lines(log):
+        if call == "wrote":
+            writing.pop(tid, None)
+            continue
         if call == "mark":
             spoken.append((len(before), a, sorted(dirty), sorted(p for some in names.values() for p in some)))
             continue
         if call == "flushed":
-            dirty.discard(a)
+            flushing.pop(tid, None)
+            if tid not in overlap:
+                dirty.discard(a)
+            overlap.discard(tid)
             names.pop(a, None)
             continue
         before.append(sorted(dirty))
@@ -271,8 +286,19 @@ def unflushed(log):
             continue
         if did:
             break
+        if call == "swap" or call.startswith("rename"):
+            for active in (writing, flushing):
+                for thread, path in active.items():
+                    dest = moved(path, a, b)
+                    active[thread] = moved(path, b, a) if call == "swap" and dest == path else dest
         if call in WRITES:
+            writing[tid] = a
+            overlap.update(other for other, path in flushing.items() if path == a)
             dirty.add(a)
+        elif call in ("fsync", "fdatasync"):
+            flushing[tid] = a
+            if a in writing.values():
+                overlap.add(tid)
         elif call == "swap":
             dirty = {moved(p, a, b) if moved(p, a, b) != p else moved(p, b, a) for p in dirty}
         elif call.startswith("rename"):
@@ -460,9 +486,8 @@ def judge(look, before, after, said, work, again=None):
         # In one project: a second copy of all of it is named below.
         def most(state):
             each = collections.Counter()
-            for (p, area, _, _), k in state.get(w, {}).items():
-                if area != "Trash":
-                    each[p] += k
+            for (p, *_), k in state.get(w, {}).items():
+                each[p] += k
             return max(each.values(), default=0)
 
         if most(now) > max(most(was), most(will), 1) + again_too:
@@ -485,13 +510,28 @@ def judge(look, before, after, said, work, again=None):
     second = {f"{name} 2": name for name in set(after["folders"]) - set(before["folders"])
               if again and name in again["folders"]}
     known |= set(second)
-    for name, like in second.items():
-        if name in look["folders"]:
-            says = [collections.Counter(w for w, there in state.items()
-                                        for (p, *_), n in there.items() if p == at for _ in range(n))
-                    for state, at in ((now, name), (will, like))]
-            if says[0] != says[1]:
-                out.append(f"{name} isn't what {like} is: {sorted((says[0] - says[1]) + (says[1] - says[0]))}")
+
+    def check_project(name, expected, like):
+        if not isinstance(look["folders"].get(name), dict):
+            out.append(f"missing project: {name}")
+            return
+        says = [collections.Counter(w for w, there in state.items()
+                                    for (p, *_), n in there.items() if p == at for _ in range(n))
+                for state, at in ((now, name), (expected, like))]
+        if says[0] != says[1]:
+            out.append(f"{name} isn't what {like} is: {sorted((says[0] - says[1]) + (says[1] - says[0]))}")
+
+    if again and work in ("import", "import-project"):
+        previous = places(again)
+        for name, project in again["folders"].items():
+            if isinstance(project, dict) and not Path(name).name.startswith("."):
+                check_project(name, previous, name)
+        for name in set(after["folders"]) - set(before["folders"]):
+            check_project(f"{name} 2" if name in again["folders"] else name, will, name)
+    else:
+        for name, like in second.items():
+            if name in look["folders"]:
+                check_project(name, will, like)
     for name in look["folders"]:
         # A hidden folder is work that isn't done, and the next try clears it.
         if name not in known and not Path(name).name.startswith("."):
@@ -602,17 +642,17 @@ class Tool:
         how, target = job
         slot = self.slot()
         slot.fresh()
-        # A file made during the work has nothing on the disk until it's flushed.
-        start = {f.stat().st_ino: slot.kept / f.relative_to(slot.base)
-                 for f in slot.base.rglob("*") if how == "power" and f.is_file()}
         code, out = slot.work(how, target["n"])
         if how == "power" and code == -signal.SIGKILL:
             history = unflushed(slot.log)[0]
             for f in map(Path, history[-1] if history else []):
                 if f.is_file():
                     inode = f.stat().st_ino
-                    some = [slot.flushed / str(inode), start.get(inode)]
-                    f.write_bytes(next((old.read_bytes() for old in some if old and old.is_file()), b""))
+                    try:
+                        data = (slot.flushed / str(inode)).read_bytes()
+                    except FileNotFoundError:
+                        data = b""
+                    f.write_bytes(data)
         return self.record(how, target["n"], slot, code, out)
 
     def disk(self, pages):
@@ -715,6 +755,28 @@ def report(results):
             print(f"      {row['n']}: {row['at']}")
 
 
+def workspace(base, work):
+    if os.geteuid() != 0:
+        return str(Path(base).resolve())
+    root = Path(base).absolute()
+    if ".." in root.parts or not work or work in (".", "..") or Path(work).name != work:
+        raise PermissionError("Use a direct workspace path and a single work name.")
+    # Check from the top down. A sticky shared parent such as /dev/shm
+    # protects the root-owned child, but cannot be the workspace itself.
+    for path in (*reversed(root.parents), root, root / work):
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            path.mkdir(mode=0o755)
+            path.chmod(0o755)
+            continue
+        shared = info.st_mode & 0o022
+        if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                or (shared and (path in (root, root / work) or not info.st_mode & stat.S_ISVTX))):
+            raise PermissionError(f"Unsafe root workspace: {path}")
+    return str(root)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--bin", type=Path)
@@ -734,18 +796,20 @@ def main():
     p.add_argument("--count", action="store_true", help="only count the calls")
     p.add_argument("--report", action="store_true", help="only show the results that are there")
     args = p.parse_args()
-    # WrOS starts in another folder.
-    args.dir = str(Path(args.dir).resolve())
-    args.bin = args.bin and args.bin.resolve()
-    args.watch = Path(args.dir) / args.work / "watch"
     if args.report:
         return report(Path(args.out) / args.work / "results.jsonl")
     if shutil.which("cc") is None:
         print("Skipping the interrupted-write tests because there is no C compiler.")
         return
+    # WrOS starts in another folder.
+    args.dir = workspace(args.dir, args.work)
+    args.out = workspace(args.out, args.work)
+    args.bin = args.bin and args.bin.resolve()
+    args.watch = Path(args.dir) / args.work / "watch"
     # /dev/shm/stop-anywhere/save/slot0/laptop
     args.deep = len((Path(args.dir) / args.work / "slot0" / "laptop").parts)
     args.watch.parent.mkdir(parents=True, exist_ok=True)
+    args.watch.unlink(missing_ok=True)
     subprocess.run(["cc", "-O2", "-Wall", "-o", str(args.watch), str(Path(__file__).with_name("watch.c"))], check=True)
     Tool(args).go()
 
