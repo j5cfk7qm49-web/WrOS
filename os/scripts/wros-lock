@@ -45,6 +45,10 @@ PAM = ('# WrOS existing-session unlock; authentication is performed only by Debi
 LOCK_MESSAGE = '\033[2J\033[3J\033[HWrOS - writing session locked\nPress Enter to unlock.'
 
 
+# How long, awake, a sleep may take before the lock gives up on it.
+SLEEP_LIMIT = 300
+
+
 class LockRefused(ValueError):
     pass
 
@@ -546,6 +550,8 @@ def suspend(parent, locker, executable):
         # Go through logind so NetworkManager receives PrepareForSleep and can
         # quiesce and reconnect. The sleep unit rechecks the proof at entry.
         request_error = None
+        # The clock stands still while the computer sleeps.
+        deadline = time.monotonic() + SLEEP_LIMIT
         try:
             query(['/usr/bin/systemctl', 'suspend'])
         except (OSError, subprocess.SubprocessError) as error:
@@ -558,7 +564,9 @@ def suspend(parent, locker, executable):
                 return request_error
             require(preparing == 'b true', 'could not verify suspend completion')
             # A slow sleep unit can still enter suspend after its guard has
-            # passed. Keep tty8 input disabled for the whole operation.
+            # passed. Keep tty8 input disabled for the whole operation. If it
+            # never ends, the lock fails and the writing session closes safely.
+            require(time.monotonic() < deadline, 'sleep did not end')
             time.sleep(0.2)
     finally:
         proof.unlink(missing_ok=True)

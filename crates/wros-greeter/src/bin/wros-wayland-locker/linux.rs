@@ -304,6 +304,11 @@ impl Locker {
                 }
                 Verdict::Canceled | Verdict::Checking => {}
             }
+            if self.presenter.phase() == Phase::Locked {
+                // Ignore keys still in flight from the check, including a canceled check.
+                let serial = self.sync();
+                self.presenter.block_input_until_sync(serial);
+            }
             self.presenter.input().checking = false;
             return Ok(());
         }

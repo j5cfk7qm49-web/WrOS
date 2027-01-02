@@ -15,6 +15,11 @@ pkgs.testers.runNixOSTest {
     wayland = encryptedDisk.mkInstalledNode {
       wros.boot.plymouth.enable = true;
       wros.wayland.enable = true;
+      # Sound that hangs while it stops, but only once the test asks for it.
+      systemd.user.services.pipewire.serviceConfig.ExecStop =
+        "${pkgs.runtimeShell} -c 'test ! -e /run/wros-test-sound-stuck || ${pkgs.coreutils}/bin/sleep 600'";
+      # Ten seconds on a laptop. Here the test says when, once the greeter is ready.
+      services.logind.settings.Login.UserStopDelaySec = "10min";
     };
   };
 
@@ -106,6 +111,24 @@ pkgs.testers.runNixOSTest {
         print(f"Grimoire CPU over 20 s idle: {idle_cpu:.2f} s")
         assert idle_cpu < 1, f"Grimoire used {idle_cpu:.2f} CPU seconds while idle"
 
+    with subtest("The helpers' own lines are in the journal, and the writing app's aren't"):
+        wayland.wait_until_succeeds("journalctl -b -t wros-night-light -o cat | grep -q .", timeout=30)
+        helper = wayland.succeed("pgrep -u writer -o -x swayidle").strip()
+        output = wayland.succeed(f"readlink /proc/{helper}/fd/1").strip()
+        assert output.startswith("socket:"), f"swayidle writes to {output}, not the journal"
+        # QEMU may reject the gamma table before we can read sunsetr's fd.
+        code, output = wayland.execute(
+            'helper=$(pgrep -u writer -o -x sunsetr) && readlink "/proc/$helper/fd/1"'
+        )
+        if code == 0:
+            assert output.startswith("socket:"), f"sunsetr writes to {output}, not the journal"
+        else:
+            assert not gamma_owner(wayland), "sunsetr is present but its stdout could not be read"
+        # What the app prints can quote the writing, and the journal outlives a deleted page.
+        output = wayland.succeed(f"readlink /proc/{pid}/fd/1 /proc/{pid}/fd/2").split()
+        assert len(output) == 2 and all(name in ("/dev/tty1", "/dev/tty", "/dev/null")
+                                        for name in output), output
+
     with subtest("Night light owns gamma and stopping it releases the only client"):
         gamma_owner(wayland)
         kms_gamma("with Night light running")
@@ -125,16 +148,20 @@ pkgs.testers.runNixOSTest {
             ipc = "SWAYSOCK=$(echo /run/user/1000/sway-ipc.*.sock) swaymsg " + shlex.quote(command)
             wayland.succeed("su -s /bin/sh writer -c " + shlex.quote(ipc))
 
+        # The first start's welcome page lies over every workspace. Enter is "Start writing".
+        wayland.send_key("ret")
+        time.sleep(1)
         writer_sway("workspace 2; output * bg #000000 solid_color")
         time.sleep(2)
         backlight = "/run/test-backlight/vm/brightness"
         status = night_light(wayland, "automatic", True, False)
         assert status["automatic"] and status["brightness_available"] and not status["webcam"], status
-        # The black sample sets the baseline. A white frame adds 30%, and
-        # returning to black restores it. grim sends its PPM sample over stdout.
+        # The black sample sets the baseline. A screen all white would add 30%, which is 65. The
+        # bars keep 48 of the 800 rows on every workspace, so it is 64. Returning to black
+        # restores it. grim sends its PPM sample over stdout.
         wayland.succeed(f"grep -Fxq 50 {backlight}")
         writer_sway("output * bg #ffffff solid_color")
-        wayland.wait_until_succeeds(f"grep -Fxq 65 {backlight}", timeout=20)
+        wayland.wait_until_succeeds(f"grep -Fxq 64 {backlight}", timeout=20)
         writer_sway("output * bg #000000 solid_color")
         wayland.wait_until_succeeds(f"grep -Fxq 50 {backlight}", timeout=20)
         wayland.fail(WLUMA_PROCESS)
@@ -213,6 +240,52 @@ pkgs.testers.runNixOSTest {
         # The unsaved marker must be flushed to the project or recovery file on disk.
         found = wayland.execute(f"grep -oa 'CRASHRECOVER[A-Za-z]*' {shlex.quote(scene)} {shlex.quote(recovery)}")[1]
         assert wayland.execute(probe + "true")[0] == 10, f"Missing crash marker after exit: {found!r}"
+
+    with subtest("Sound that won't stop doesn't hold up the next sign-in"):
+        # Ten seconds after a sign-out, systemd stops the writer's background services, and a
+        # sign-in in that moment waits for them. Sound got stuck there once. How long the greeter
+        # takes differs, so the test says when they stop, once it has the name.
+        before_password = "/run/wros-test-before-sign-in"
+        ready = f"pgrep -u writer -x grimoire && test /run/user/1000/wros-session-ready -nt {before_password}"
+
+        # The session's script takes this file away before it starts a greeter, and the greeter
+        # makes it with its first picture. It throws away any key that came before that.
+        drawn = (
+            "pgrep -u _greetd -x wros-greeter && "
+            # It's in one of two places, and a pipe fails here when any part of it does.
+            "(ls /run/user/*/wros-greeter-ready /tmp/wros-greeter-rt.*/wros-greeter-ready || true) | grep ."
+        )
+
+        def enter_name():
+            wayland.wait_until_succeeds(drawn, timeout=60)
+            wayland.send_chars("writer\n")
+            # Keys that come before greetd's answer go too, and nothing outside shows it.
+            time.sleep(3)
+
+        def enter_password():
+            wayland.succeed(f"touch {before_password}")
+            wayland.send_chars("writer-secret-password\n")
+
+        enter_name()
+        enter_password()
+        wayland.wait_until_succeeds(ready, timeout=150)
+        wayland.succeed("touch /run/wros-test-sound-stuck")
+        wayland.succeed("pkill -TERM -u writer -x sway")
+        wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
+        stopping = "systemctl show -P ActiveState user@1000.service | grep -x deactivating"
+        enter_name()
+        # Logind does it, as after the delay: it starts them again only if it stopped them.
+        wayland.succeed("loginctl terminate-user writer")
+        wayland.wait_until_succeeds(stopping, timeout=2)
+        enter_password()
+        begun = time.monotonic()
+        wayland.wait_until_succeeds(ready, timeout=25)
+        print(f"signed in {time.monotonic() - begun:.1f} s after the password, with sound stuck")
+        wayland.succeed("rm /run/wros-test-sound-stuck")
+        wayland.wait_until_succeeds("pgrep -u writer -x pipewire", timeout=30)
+        wayland.succeed("pkill -TERM -u writer -x sway")
+        wayland.wait_until_fails("pgrep -u writer -x grimoire", timeout=30)
+        wayland.wait_until_succeeds("pgrep -u _greetd -x wros-greeter", timeout=60)
 
     with subtest("Forced writing-sway startup failure falls back to console and latches after two failures"):
         # greetd does not pass its service environment into sessions, so the

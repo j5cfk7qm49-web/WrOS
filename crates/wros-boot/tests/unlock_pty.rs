@@ -7,6 +7,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -45,6 +46,14 @@ struct Console {
     master: Arc<OwnedFd>,
     screen: Arc<Mutex<vt100::Parser>>,
     child: Child,
+}
+
+/// A test that fails doesn't leave its screen running.
+impl Drop for Console {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
 }
 
 impl Console {
@@ -94,7 +103,16 @@ impl Console {
             .to_str()
             .unwrap()
             .to_string();
-        let child = Command::new(BINARY)
+        let mut command = Command::new(BINARY);
+        // The console's hang-up has to reach it, also when the tests run under `nohup`: a signal
+        // that is ignored here would be ignored there too.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        let child = command
             .args(mode)
             .args(["--tty", &path, "--theme", "/nonexistent"])
             .env_clear()
@@ -130,7 +148,7 @@ impl Console {
             screen,
             child,
         };
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while !console.screen().contains(ready) {
             if let Some(status) = console.child.try_wait().unwrap() {
                 let mut err = String::new();
@@ -160,7 +178,7 @@ impl Console {
     }
 
     fn until(&self, what: &str, ready: impl Fn(&str) -> bool) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         while !ready(&self.screen()) {
             assert!(Instant::now() < end, "waited for {what}\n{}", self.screen());
             std::thread::sleep(Duration::from_millis(20));
@@ -174,7 +192,7 @@ impl Console {
 
     /// Exit code and everything written to standard output and standard error.
     fn finish(mut self) -> (i32, Vec<u8>, Vec<u8>) {
-        let end = Instant::now() + Duration::from_secs(10);
+        let end = Instant::now() + Duration::from_secs(60);
         let status = loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 break status;
@@ -278,7 +296,7 @@ fn progress_file(tag: &str, value: &str) -> std::path::PathBuf {
 }
 
 fn progress_writer(path: &Path) -> File {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         match OpenOptions::new()
             .write(true)

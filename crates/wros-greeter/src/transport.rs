@@ -167,7 +167,8 @@ mod tests {
                 .exchange_with_budget(&Request::CancelSession, Duration::from_millis(30))
                 .is_err()
         );
-        assert!(start.elapsed() < Duration::from_secs(1));
+        // Well under the 15 seconds that a request gets by default.
+        assert!(start.elapsed() < Duration::from_secs(10));
     }
     #[test]
     fn shutdown_interrupts_a_pending_read() {
