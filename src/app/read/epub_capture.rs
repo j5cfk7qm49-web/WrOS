@@ -91,6 +91,11 @@ impl EpubEdit {
         self.form.paste(text);
     }
 
+    /// The words typed here that aren't saved.
+    pub(in crate::app) fn unsaved(&self) -> Option<String> {
+        self.form.unsaved()
+    }
+
     /// Undo or redo in the field being edited.
     pub(in crate::app) fn edit_history(&mut self, redo: bool) {
         let (editor, _) = self.form.active_editor();
@@ -620,6 +625,54 @@ mod tests {
                 span: None,
             },
             capture: String::new(),
+        }
+    }
+
+    /// A new note on a book that was never saved, and one that's being
+    /// changed in Outline.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_open_note_on_a_book_is_asked_about_and_survives_the_window() {
+        use crate::app::outline::DeskView;
+        use crate::app::read::reader::capture::EpubCaptureForm;
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        for in_outline in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            grimoire_core::project::scaffold(root).unwrap();
+            let load = || grimoire_core::project::Project::load(root).unwrap();
+            let recovered = || -> Vec<String> {
+                let found = grimoire_core::recovery::pending(&load());
+                found.into_iter().map(|p| p.text).collect()
+            };
+            let mut app = crate::app::App::new(load()).unwrap();
+            app.commonplace
+                .set_paths(root.join("Commonplace"), root.join("cache"));
+            let reference = sample_ref("Chapter 1", "The quote");
+            let mut form = EpubCaptureForm::for_existing("Lamp", &reference);
+            for c in " oil".chars() {
+                form.handle_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+            }
+            if in_outline {
+                app.switch_desk_view(DeskView::Outline);
+                *app.commonplace.epub_edit().unwrap() = Some(EpubEdit {
+                    node: NodeId::Note(OpId {
+                        clock: 1,
+                        device: 1,
+                    }),
+                    original_note: "Lamp".into(),
+                    original_reference: reference,
+                    form,
+                });
+            } else {
+                app.switch_desk_view(DeskView::Read);
+                app.commonplace.read.epub.capture = Some(form);
+            }
+            assert!(!app.try_quit(), "the note isn't saved");
+            assert!(app.msg.contains("Finish or cancel"), "{}", app.msg);
+            assert_eq!(recovered(), [""; 0]);
+            assert!(app.prepare_sync_after_close(), "{}", app.msg);
+            assert_eq!(recovered(), ["Lamp oil"]);
         }
     }
 

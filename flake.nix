@@ -1,5 +1,5 @@
 {
-  description = "WrOS rc25: offline-first writing appliance on NixOS";
+  description = "WrOS: offline-first writing appliance on NixOS";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/dd3cfcafd3168dacca0c76edcb40f60247041ade";
@@ -364,11 +364,11 @@
         install-encrypted = vmTest ./nixos/tests/install-encrypted.nix;
         live-session = vmTest ./nixos/tests/live-session.nix;
         live-rescue = vmTest ./nixos/tests/live-rescue.nix;
-        live-graphical = vmTest ./nixos/tests/live-graphical.nix;
         unlock-waits = vmTest ./nixos/tests/unlock-waits.nix;
         import-book = vmTest ./nixos/tests/import-book.nix;
         epub-reader = vmTest ./nixos/tests/epub-reader.nix;
         desk-session = vmTest ./nixos/tests/desk-session.nix;
+        desk-two-screens = vmTest ./nixos/tests/desk-two-screens.nix;
         book-timeline = vmTest ./nixos/tests/book-timeline.nix;
         brain-backup = vmTest ./nixos/tests/brain-backup.nix;
         mla-paper = vmTest ./nixos/tests/mla-paper.nix;
@@ -407,13 +407,9 @@
           pkgs.openssl
           pkgs.libdrm
           pkgs.linux-pam
-          pkgs.libinput
           pkgs.systemd
-          pkgs.seatd
           pkgs.libxkbcommon
           pkgs.wayland
-          pkgs.mesa
-          pkgs.libGL
           pkgs.sway-unwrapped
         ];
         # For the Wayland window test (tests/driven.rs), as in rust-driven-suite.

@@ -4,7 +4,7 @@ use crate::projects_shelf::{free_destination, is_book, merge_copy_name};
 use anyhow::{Context, Result, bail, ensure};
 use chrono::{NaiveDate, NaiveDateTime};
 use sha2::{Digest, Sha256};
-use std::collections::hash_map::RandomState;
+use std::collections::{HashMap, hash_map::RandomState};
 use std::fs;
 use std::hash::BuildHasher;
 use std::io::{self, Read, Write};
@@ -25,6 +25,93 @@ pub struct MergeReport {
     pub kept_local: Vec<PathBuf>,
 }
 
+/// Keep a folder under the project open while reading it. Descend from
+/// each checked descriptor so swapping a parent cannot redirect the read.
+pub fn project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, PathBuf)> {
+    open_project_folder(root, relative, false)
+}
+
+/// Make missing folders from their open parents, then hold the final folder.
+pub fn create_project_folder(root: &Path, relative: &Path) -> io::Result<(fs::File, PathBuf)> {
+    open_project_folder(root, relative, true)
+}
+
+/// Hold the destination parent through a project write or removal.
+pub fn pin_project_file(root: &Path, path: &Path, create: bool) -> Result<(fs::File, PathBuf)> {
+    let relative = path.strip_prefix(root)?;
+    let parent = relative.parent().context("missing project folder")?;
+    let name = relative.file_name().context("missing file name")?;
+    let (held, dir) = open_project_folder(root, parent, create)?;
+    let file = dir.join(name);
+    if file.is_symlink() {
+        bail!("The file is a link.");
+    }
+    Ok((held, file))
+}
+
+fn open_project_folder(
+    root: &Path,
+    relative: &Path,
+    create: bool,
+) -> io::Result<(fs::File, PathBuf)> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let open = |path: &Path| {
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                .open(path)
+        };
+        let mut dir = open(root)?;
+        let pinned = |f: &fs::File| PathBuf::from(format!("/proc/self/fd/{}", f.as_raw_fd()));
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(io::ErrorKind::InvalidInput.into());
+            };
+            let child = pinned(&dir).join(name);
+            dir = match open(&child) {
+                Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
+                    match fs::create_dir(&child) {
+                        Ok(()) => crate::atomic::sync_parent(&child),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                        Err(e) => return Err(e),
+                    }
+                    open(&child)?
+                }
+                result => result?,
+            };
+        }
+        let path = pinned(&dir);
+        Ok((dir, path))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let path = root.join(relative);
+        if create {
+            fs::create_dir_all(&path)?;
+        }
+        Ok((fs::File::open(&path)?, path))
+    }
+}
+
+/// Open or create a project lock without following an existing link.
+pub fn open_project_lock(path: &Path) -> io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    Ok(file)
+}
+
 /// Copy into a hidden sibling, check every file, then publish the finished book.
 pub fn copy_book(
     source: &Path,
@@ -33,6 +120,32 @@ pub fn copy_book(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<()> {
     copy_book_inner(source, dest, false, cancel, progress)
+}
+
+/// Remember the conversion source, including attachments outside the book file.
+pub struct ConversionFiles(Vec<Entry>);
+
+impl ConversionFiles {
+    pub fn read(root: &Path, stop: &AtomicBool) -> Result<Self> {
+        let mut files = collect(root, false, true, stop)?;
+        files.retain(|entry| !entry.directory);
+        Ok(Self(files))
+    }
+
+    /// Building the new project can take time after the initial copy was checked.
+    pub fn check(&self, old: &Path, new: &Path, stop: &AtomicBool) -> Result<()> {
+        ensure!(
+            self.0 == Self::read(old, stop)?.0,
+            "project files changed while copying"
+        );
+        for entry in &self.0 {
+            let path = &entry.path;
+            if path != Path::new(".grimoire/project-id") && path != Path::new(".grimoire/book-id") {
+                verify_file(&old.join(path), &new.join(path), stop)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Copy a book without inheriting the source's `.grimoire/sync.json` identity.
@@ -88,8 +201,22 @@ fn copy_book_inner(
             cancel,
         )?;
     }
+    flush_folders(&staging.0);
     check_cancel(cancel, dest)?;
-    rename_new(&staging.0, dest)
+    rename_new(&staging.0, dest)?;
+    crate::atomic::sync_parent(dest);
+    Ok(())
+}
+
+/// Get the names in every folder of `top` onto the disk. A power cut can take
+/// a file out of its folder until then, whatever became of its words.
+pub fn flush_folders(top: &Path) {
+    for entry in fs::read_dir(top).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            flush_folders(&entry.path());
+        }
+    }
+    crate::atomic::sync_parent(&top.join("any"));
 }
 
 /// Keep the old book beside the new one, moving it only after the copy is checked.
@@ -145,7 +272,11 @@ fn replace_with_copy_inner(
             today.format("%-d %b")
         ),
     );
-    rename_new(local, &saved)?;
+    let record = crate::atomic::record_displacement(local, &saved)?;
+    if let Err(error) = rename_new(local, &saved) {
+        crate::atomic::finish_displacement(record);
+        return Err(error);
+    }
     if let Err(error) = rename_new(&incoming.0, local) {
         rename_new(&saved, local).with_context(|| {
             format!(
@@ -154,9 +285,22 @@ fn replace_with_copy_inner(
                 saved.display()
             )
         })?;
+        crate::atomic::finish_displacement(record);
         return Err(error);
     }
+    crate::atomic::finish_displacement(record);
     Ok(saved)
+}
+
+/// Finish a replacement that stopped before putting the verified copy in
+/// place. Published projects and independently created folders stay put.
+pub fn recover_replacements(home: &Path) {
+    for entry in fs::read_dir(home).into_iter().flatten().flatten() {
+        let at = entry.path();
+        if crate::atomic::is_displacement(&at) {
+            crate::atomic::restore_displacement(&at, None);
+        }
+    }
 }
 
 /// Add incoming words without changing existing files or the local .grimoire state.
@@ -176,6 +320,9 @@ pub fn merge_into(
     let mut report = MergeReport::default();
     let mut copies: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut directories = Vec::new();
+    let mut conflicts = HashMap::new();
+    // What is here already, so that nothing of it is copied.
+    let mut here = Vec::new();
     for entry in &entries {
         let from = source.join(&entry.path);
         let to = local.join(&entry.path);
@@ -190,7 +337,10 @@ pub fn merge_into(
         }
         let target = if let Some(meta) = existing {
             ensure!(meta.is_file(), "not a regular file: {}", to.display());
-            if fingerprint(&from, cancel)? == fingerprint(&to, cancel)? {
+            let incoming = fingerprint(&from, cancel)?;
+            if incoming == fingerprint(&to, cancel)? {
+                here.push((from, incoming));
+                here.push((to, incoming));
                 continue;
             }
             if entry.path.extension().and_then(|ext| ext.to_str()) != Some("md") {
@@ -202,6 +352,30 @@ pub fn merge_into(
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .with_context(|| format!("the scene needs a UTF-8 name: {}", from.display()))?;
+            let parent = to.parent().context("the scene has no folder")?;
+            let by_stem = match conflicts.entry(parent.to_path_buf()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(existing_conflicts(parent, cancel)?)
+                }
+            };
+            let mut already_here = None;
+            for path in by_stem.get(stem).into_iter().flatten() {
+                match fingerprint(path, cancel) {
+                    Ok(found) if found == incoming => {
+                        already_here = Some(path.clone());
+                        break;
+                    }
+                    Ok(_) => {}
+                    // Nobody can tell what's in it, so it isn't counted on.
+                    Err(_) => check_cancel(cancel, path)?,
+                }
+            }
+            if let Some(copy) = already_here {
+                here.push((from, incoming));
+                here.push((copy, incoming));
+                continue;
+            }
             let base = merge_copy_name(stem, source_label, when);
             ensure!(
                 Path::new(&base).file_name() == Some(std::ffi::OsStr::new(&base)),
@@ -237,9 +411,22 @@ pub fn merge_into(
         )?;
         copies.push((from, target));
     }
+    #[cfg(test)]
+    tests::BEFORE_CHECK.with(|change| {
+        if let Some(change) = change.take() {
+            change();
+        }
+    });
     verify_entries(source, &entries, true, false, cancel)?;
     for (i, (from, _)) in copies.iter().enumerate() {
         verify_file(from, &staging.0.join(i.to_string()), cancel)?;
+    }
+    for (at, seen) in &here {
+        ensure!(
+            fingerprint(at, cancel)? == *seen,
+            "another program changed {} just now. Try again",
+            at.display()
+        );
     }
     // Nothing local changes until every incoming file is checked. Roll back only
     // the files and directories created by this merge if publication is interrupted.
@@ -250,17 +437,42 @@ pub fn merge_into(
             ensure!(meta.is_dir(), "not a regular directory: {}", dir.display());
         } else {
             fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
-            added.paths.push((dir, true));
+            added.paths.push((dir, None));
         }
     }
     for (i, (_, to)) in copies.iter().enumerate() {
         check_cancel(cancel, to)?;
-        rename_new(&staging.0.join(i.to_string()), to)?;
-        added.paths.push((to.clone(), false));
+        let staged = staging.0.join(i.to_string());
+        let what = fingerprint(&staged, cancel)?;
+        rename_new(&staged, to)?;
+        added.paths.push((to.clone(), Some(what)));
+        #[cfg(test)]
+        tests::ADDED.with(|change| {
+            if let Some(change) = change.take() {
+                change(to);
+            }
+        });
     }
     check_cancel(cancel, local)?;
     added.committed = true;
     Ok(report)
+}
+
+fn existing_conflicts(dir: &Path, cancel: &AtomicBool) -> Result<HashMap<String, Vec<PathBuf>>> {
+    let mut by_stem = HashMap::<String, Vec<PathBuf>>::new();
+    for entry in fs::read_dir(dir)? {
+        check_cancel(cancel, dir)?;
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "md")
+            && let Some(stem) = path.file_stem().and_then(|name| name.to_str())
+            && let Some(base) = crate::sync::own_copy_stem(stem)
+            && entry.file_type()?.is_file()
+        {
+            by_stem.entry(base.to_owned()).or_default().push(path);
+        }
+    }
+    Ok(by_stem)
 }
 
 fn check_cancel(cancel: &AtomicBool, path: &Path) -> Result<()> {
@@ -345,20 +557,28 @@ impl Drop for Staging {
     }
 }
 
+/// A file's length and the hash of its bytes.
+type Said = (u64, [u8; 32]);
+
 #[derive(Default)]
 struct Additions {
-    paths: Vec<(PathBuf, bool)>,
+    /// Every file with what was put in it, and the folders.
+    paths: Vec<(PathBuf, Option<Said>)>,
     committed: bool,
 }
 
 impl Drop for Additions {
     fn drop(&mut self) {
         if !self.committed {
-            for (path, directory) in self.paths.iter().rev() {
-                if *directory {
-                    let _ = fs::remove_dir(path);
-                } else {
-                    let _ = fs::remove_file(path);
+            let go_on = AtomicBool::new(false);
+            for (path, what) in self.paths.iter().rev() {
+                match what {
+                    None => _ = fs::remove_dir(path),
+                    // Somebody may have written in it by now.
+                    Some(what) if fingerprint(path, &go_on).is_ok_and(|now| now == *what) => {
+                        let _ = fs::remove_file(path);
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -370,6 +590,9 @@ struct Entry {
     path: PathBuf,
     directory: bool,
 }
+
+/// What an old project says that moved to the new format. A copy of it didn't.
+pub(crate) const MOVED: &str = ".grimoire/moved-to-new-format.json";
 
 fn is_sync_identity_path(path: &Path) -> bool {
     let mut parts = path.components();
@@ -407,7 +630,7 @@ fn collect(
             if skip_state && path == Path::new(".grimoire") {
                 continue;
             }
-            if skip_sync_identity && is_sync_identity_path(&path) {
+            if skip_sync_identity && (is_sync_identity_path(&path) || path == Path::new(MOVED)) {
                 continue;
             }
             let kind = entry
@@ -454,14 +677,12 @@ fn verify_entries(
     Ok(())
 }
 
-fn open_regular(path: &Path) -> Result<fs::File> {
-    ensure!(
-        fs::symlink_metadata(path)
-            .with_context(|| format!("reading {}", path.display()))?
-            .is_file(),
-        "not a regular file: {}",
-        path.display()
-    );
+pub fn open_regular(path: &Path) -> Result<fs::File> {
+    let reading = || format!("reading {}", path.display());
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, "not a regular file");
+    if !fs::symlink_metadata(path).with_context(reading)?.is_file() {
+        return Err(not_regular()).with_context(reading);
+    }
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -469,16 +690,10 @@ fn open_regular(path: &Path) -> Result<fs::File> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
-    let file = options
-        .open(path)
-        .with_context(|| format!("reading {}", path.display()))?;
-    ensure!(
-        file.metadata()
-            .with_context(|| format!("reading {}", path.display()))?
-            .is_file(),
-        "not a regular file: {}",
-        path.display()
-    );
+    let file = options.open(path).with_context(reading)?;
+    if !file.metadata().with_context(reading)?.is_file() {
+        return Err(not_regular()).with_context(reading);
+    }
     Ok(file)
 }
 
@@ -590,6 +805,19 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
     use std::sync::atomic::AtomicU64;
+
+    thread_local! {
+        /// Something else writes between the copying and the last look.
+        pub(super) static BEFORE_CHECK: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    type Added = Box<dyn FnOnce(&Path)>;
+    thread_local! {
+        /// Something else writes in a scene that was just added.
+        pub(super) static ADDED: std::cell::Cell<Option<Added>> =
+            const { std::cell::Cell::new(None) };
+    }
 
     struct Fixture(PathBuf);
 
@@ -988,6 +1216,152 @@ mod tests {
         no_staging(&f.0);
     }
 
+    /// A copy that can't be read isn't the same as what comes in, as far as
+    /// anyone can tell. It stays, and the scene gets a copy of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cant_be_read_stops_no_merge() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = Fixture::new("merge-closed-copy");
+        let source = f.book("Source");
+        let local = f.book("Book");
+        put(&source, "manuscript/Scene.md", "incoming");
+        put(&local, "manuscript/Scene.md", "local");
+        let closed = "manuscript/Scene (from Google Drive, 2026-11-16 09-30).md";
+        put(&local, closed, "previous import");
+        let mode = |mode| {
+            fs::set_permissions(local.join(closed), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let merge = || merge_into(&source, &local, "Drive", when(), &AtomicBool::new(false));
+        let first = merge();
+        let again = merge();
+        mode(0o600);
+        let first = first.unwrap();
+        assert_eq!(first.conflicts.len(), 1);
+        assert_eq!(
+            fs::read(local.join(&first.conflicts[0])).unwrap(),
+            b"incoming"
+        );
+        assert!(again.unwrap().conflicts.is_empty());
+        assert_eq!(fs::read(local.join(closed)).unwrap(), b"previous import");
+        no_staging(&f.0);
+    }
+
+    #[test]
+    fn a_repeated_merge_at_another_time_reuses_the_unchanged_copy() {
+        let f = Fixture::new("repeat-merge");
+        let source = f.book("Source");
+        let local = f.book("Book");
+        put(&source, "manuscript/Scene.md", "At the harbour.");
+        put(&local, "manuscript/Scene.md", "At the inn.");
+        let merge =
+            |at| merge_into(&source, &local, "Laptop", at, &AtomicBool::new(false)).unwrap();
+        let first = merge(when());
+        let later = when() + chrono::Duration::minutes(1);
+        assert_eq!(first.conflicts.len(), 1);
+        assert!(merge(later).conflicts.is_empty());
+        put(&local, first.conflicts[0].to_str().unwrap(), "At dawn.");
+        let second = merge(later);
+        assert_eq!(second.conflicts.len(), 1);
+        assert_eq!(
+            fs::read(local.join(&first.conflicts[0])).unwrap(),
+            b"At dawn."
+        );
+        assert_eq!(
+            fs::read(local.join(&second.conflicts[0])).unwrap(),
+            b"At the harbour."
+        );
+        assert!(merge(later).conflicts.is_empty());
+    }
+
+    /// What was here already isn't copied, but it has to be the same still.
+    #[test]
+    fn a_scene_that_changes_after_it_was_compared_stops_the_merge() {
+        let f = Fixture::new("merge-late");
+        let source = f.book("Source");
+        let local = f.book("Book");
+        for (at, theirs, ours) in [
+            ("manuscript/Same.md", "At sea.", "At sea."),
+            ("manuscript/Scene.md", "At the harbour.", "At the inn."),
+        ] {
+            put(&source, at, theirs);
+            put(&local, at, ours);
+        }
+        let merge = || merge_into(&source, &local, "Laptop", when(), &AtomicBool::new(false));
+        assert_eq!(merge().unwrap().conflicts.len(), 1);
+        let before = tree(&local);
+        for at in ["manuscript/Same.md", "manuscript/Scene.md"] {
+            let old = fs::read(source.join(at)).unwrap();
+            let path = source.join(at);
+            BEFORE_CHECK.with(|change| {
+                change.set(Some(Box::new(move || fs::write(path, "Later.").unwrap())));
+            });
+            let error = merge().unwrap_err();
+            assert!(format!("{error:#}").contains(at.rsplit('/').next().unwrap()));
+            assert_eq!(tree(&local), before);
+            fs::write(source.join(at), old).unwrap();
+        }
+        assert!(merge().unwrap().conflicts.is_empty());
+        no_staging(&f.0);
+    }
+
+    #[test]
+    fn a_stopped_merge_leaves_words_that_were_written_meanwhile() {
+        for written in [false, true] {
+            let f = Fixture::new("merge-stopped");
+            let source = f.book("Source");
+            let local = f.book("Book");
+            put(&source, "manuscript/01-Tide.md", "At sea.");
+            put(&source, "manuscript/02-Wren.md", "Wren woke.");
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let now = stop.clone();
+            ADDED.with(|change| {
+                change.set(Some(Box::new(move |scene| {
+                    if written {
+                        fs::write(scene, "At sea, and then home.").unwrap();
+                    }
+                    now.store(true, Ordering::Relaxed);
+                })));
+            });
+            assert!(merge_into(&source, &local, "Laptop", when(), &stop).is_err());
+            let there = tree(&local.join("manuscript"));
+            let there: Vec<_> = there.into_values().collect();
+            let kept: &[&[u8]] = if written {
+                &[b"At sea, and then home."]
+            } else {
+                &[]
+            };
+            assert_eq!(there, kept, "written in: {written}");
+            no_staging(&f.0);
+        }
+    }
+
+    #[test]
+    fn a_merge_doesnt_count_on_a_copy_that_was_just_changed() {
+        let f = Fixture::new("merge-here-changed");
+        let source = f.book("Source");
+        let local = f.book("Book");
+        put(&source, "manuscript/Same.md", "At sea.");
+        put(&local, "manuscript/Same.md", "At sea.");
+        put(&source, "manuscript/Scene.md", "At the harbour.");
+        put(&local, "manuscript/Scene.md", "At the inn.");
+        let merge = || merge_into(&source, &local, "Laptop", when(), &AtomicBool::new(false));
+        let copy = merge().unwrap().conflicts.remove(0);
+        for at in [copy, "manuscript/Same.md".into()] {
+            let path = local.join(at);
+            let old = fs::read(&path).unwrap();
+            let change = path.clone();
+            BEFORE_CHECK.with(|cell| {
+                cell.set(Some(Box::new(move || fs::write(change, "Later.").unwrap())));
+            });
+            assert!(merge().is_err(), "{} isn't there any more", path.display());
+            assert_eq!(fs::read(&path).unwrap(), b"Later.");
+            fs::write(path, old).unwrap();
+        }
+        assert!(merge().unwrap().conflicts.is_empty());
+    }
+
     #[test]
     fn a_cancelled_merge_changes_neither_book() {
         let f = Fixture::new("merge-cancel");
@@ -1110,6 +1484,31 @@ mod tests {
         assert_eq!(tree(&outside), before);
         assert!(!local.join("notes/New.md").exists());
         no_staging(&f.0);
+    }
+
+    /// A file is on the disk once it's flushed. Its name is there once its
+    /// folder is.
+    #[test]
+    fn a_copy_has_its_folders_on_the_disk_before_it_counts() {
+        let root = Fixture::new("flushed");
+        let source = root.book("Book");
+        put(&source, "research/maps/old/coast.png", "coast");
+        fs::create_dir_all(source.join("manuscript/01-Empty")).unwrap();
+        let dest = root.0.join("Copy");
+        crate::atomic::drive::FLUSHED.take();
+        copy_book_without_sync_identity(&source, &dest, &AtomicBool::new(false), &mut |_| {})
+            .unwrap();
+        let flushed = crate::atomic::drive::FLUSHED.take();
+        // They were flushed under the name the copy had until it was whole.
+        for folder in ["research/maps/old", "research/maps", "manuscript/01-Empty"] {
+            assert!(
+                flushed
+                    .iter()
+                    .any(|at| at.ends_with(folder) && !at.starts_with(&dest)),
+                "{folder}: {flushed:?}"
+            );
+        }
+        assert_eq!(flushed.last().map(PathBuf::as_path), dest.parent());
     }
 
     #[test]

@@ -957,11 +957,8 @@
       ]
     },
     "file:/usr/share/doc/wros/feature-status.json": {
-      "disposition": "ported",
-      "evidence": "docs/feature-status.json",
-      "where": [
-        "nixos/pkgs/licenses.nix"
-      ]
+      "disposition": "retired",
+      "note": "Not installed since RC37. nixos/pkgs/licenses.nix installs the pages the app or its help names, and the licence material."
     },
     "file:/usr/share/doc/wros/keyboard-reference.html": {
       "disposition": "ported",
@@ -1227,18 +1224,12 @@
       ]
     },
     "package:libdrm2": {
-      "disposition": "native",
-      "evidence": "pkgs.libdrm",
-      "where": [
-        "nixos/pkgs/rust-packages.nix"
-      ]
+      "disposition": "retired",
+      "note": "RC37 took out the renderers that used it directly. What sway needs comes with its own package."
     },
     "package:libegl1": {
-      "disposition": "native",
-      "evidence": "pkgs.libGL",
-      "where": [
-        "nixos/pkgs/rust-packages.nix"
-      ]
+      "disposition": "retired",
+      "note": "RC37 took out the renderers that used it directly. What sway needs comes with its own package."
     },
     "package:libgcc-s1": {
       "disposition": "native",
@@ -1248,18 +1239,12 @@
       ]
     },
     "package:libgl1-mesa-dri": {
-      "disposition": "native",
-      "evidence": "pkgs.mesa",
-      "where": [
-        "nixos/pkgs/rust-packages.nix"
-      ]
+      "disposition": "retired",
+      "note": "RC37 took out the renderers that used it directly. What sway needs comes with its own package."
     },
     "package:libinput10": {
-      "disposition": "native",
-      "evidence": "pkgs.libinput",
-      "where": [
-        "nixos/pkgs/rust-packages.nix"
-      ]
+      "disposition": "retired",
+      "note": "RC37 took out the renderers that used it directly. What sway needs comes with its own package."
     },
     "package:libpam-systemd": {
       "disposition": "native",
@@ -1269,11 +1254,8 @@
       ]
     },
     "package:libseat1": {
-      "disposition": "native",
-      "evidence": "pkgs.seatd",
-      "where": [
-        "nixos/pkgs/rust-packages.nix"
-      ]
+      "disposition": "retired",
+      "note": "RC37 took out the renderers that used it directly. What sway needs comes with its own package."
     },
     "package:libwayland-egl1": {
       "disposition": "native",
@@ -1537,13 +1519,15 @@
     "path:/etc/default": {
       "disposition": "kept",
       "where": [
-        "crates/wros-input/src/native/reader.rs"
+        "nixos/modules/base.nix",
+        "os/scripts/wros-session"
       ]
     },
     "path:/etc/default/keyboard": {
       "disposition": "kept",
       "where": [
-        "crates/wros-input/src/native/reader.rs"
+        "nixos/modules/base.nix",
+        "os/scripts/wros-session"
       ]
     },
     "path:/etc/hostname": {
@@ -1603,7 +1587,7 @@
     "path:/etc/wros/display.json": {
       "disposition": "kept",
       "where": [
-        "src/compositor_warmth/runtime.rs"
+        "nixos/modules/session.nix"
       ]
     },
     "path:/opt/writingdeck/python/bin/python3": {
@@ -2672,22 +2656,10 @@
         "os/tests/fixture_storage.py"
       ]
     },
-    "test:os/tests/gamma-frozen-parent.py": {
-      "disposition": "kept",
-      "where": [
-        "os/tests/gamma-frozen-parent.py"
-      ]
-    },
     "test:os/tests/graphical_driver.py": {
       "disposition": "kept",
       "where": [
         "os/tests/graphical_driver.py"
-      ]
-    },
-    "test:os/tests/graphical_session_vm.py": {
-      "disposition": "kept",
-      "where": [
-        "os/tests/graphical_session_vm.py"
       ]
     },
     "test:os/tests/greeter_power_vm.py": {

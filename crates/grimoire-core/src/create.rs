@@ -63,9 +63,9 @@ fn area_dir(p: &Project, a: Area) -> PathBuf {
 }
 
 /// What `n` makes in a section.
-fn item_noun(a: Area) -> &'static str {
+fn item_noun(p: &Project, a: Area) -> &'static str {
     match a {
-        Area::Manuscript => "scene",
+        Area::Manuscript => p.meta.scene_noun(),
         Area::FrontMatter | Area::BackMatter => "document",
         Area::Templates => "sheet",
         _ => "note",
@@ -80,11 +80,11 @@ pub fn offers(p: &Project, sel: Option<usize>) -> Vec<(char, String)> {
     match area(p, sel) {
         Area::Manuscript if p.meta.is_essay() => own(&[('n', "section")]),
         Area::Manuscript => vec![
-            ('n', "scene".into()),
-            ('c', "chapter".into()),
+            ('n', p.meta.scene_noun().into()),
+            ('c', p.meta.chapter_word().to_lowercase()),
             ('p', p.meta.part_noun()),
         ],
-        a => own(&[('n', item_noun(a)), ('N', "folder")]),
+        a => own(&[('n', item_noun(p, a)), ('N', "folder")]),
     }
 }
 
@@ -108,7 +108,7 @@ pub fn plan(
                 dir: ms,
                 name: String::new(),
             }),
-            _ => Err("An essay has a flat manuscript · press n to add a section.".into()),
+            _ => Err("An essay or an article has no chapters. Select the manuscript and press n to add a section.".into()),
         };
     }
     let here = sel.and_then(|i| folder_of(p, parents, i));
@@ -139,14 +139,14 @@ pub fn plan(
                 None => last_in(p, &ms, Section::Part).map_or(ms, |i| p.nodes[i].path.clone()),
             };
             (
-                "chapter".to_string(),
+                p.meta.chapter_word().to_lowercase(),
                 true,
                 dir,
-                numbered("Chapter", count(p, Section::Chapter) + 1),
+                numbered(p.meta.chapter_word(), count(p, Section::Chapter) + 1),
             )
         }
         New::Scene => {
-            let noun = item_noun(a);
+            let noun = item_noun(p, a);
             let dir = match here {
                 // A scene dropped into a part would turn it into a chapter,
                 // so it goes in the part's last chapter instead.
@@ -191,8 +191,12 @@ fn folder_of(p: &Project, parents: &[Option<usize>], i: usize) -> Option<usize> 
     }
 }
 
-fn parent_dir(path: &Path, or: &Path) -> PathBuf {
-    path.parent().unwrap_or(or).to_path_buf()
+/// The folder `path` is in, or `top` itself, which holds the loose ones.
+fn parent_dir(path: &Path, top: &Path) -> PathBuf {
+    path.parent()
+        .filter(|_| path != top)
+        .unwrap_or(top)
+        .to_path_buf()
 }
 
 /// The last folder directly inside `dir` that is a `level`.
@@ -278,6 +282,15 @@ mod tests {
         let i = p.nodes.iter().position(|n| n.title == sel);
         let i = i.unwrap_or_else(|| panic!("no {sel} in the tree"));
         plan(&p, &p.parents(), Some(i), want)
+    }
+
+    #[test]
+    fn r3_essay_note() {
+        let d = book("section");
+        fs::write(d.join("novel.toml"), "template = 'essay'").unwrap();
+        let message = press(&d, "Example", New::Chapter).unwrap_err();
+        fs::remove_dir_all(d).unwrap();
+        assert!(message.to_lowercase().contains("manuscript"));
     }
 
     #[test]
@@ -446,5 +459,22 @@ mod tests {
         assert_eq!(numbered("Part", 3), "Part Three");
         assert_eq!(numbered("Chapter", 21), "Chapter Twenty-One");
         assert_eq!(numbered("Chapter", 120), "Chapter 120");
+    }
+
+    #[test]
+    fn a_folder_beside_loose_scenes_or_notes_is_in_their_own_folder() {
+        let d = book("loose");
+        fs::remove_dir_all(d.join("manuscript/01-part-one")).unwrap();
+        fs::write(d.join("manuscript/01-loose.md"), "---\ntitle: Loose\n---\n").unwrap();
+        fs::write(d.join("notes/02-stray.md"), "---\ntitle: Stray\n---\n").unwrap();
+        for want in [New::Chapter, New::Folder] {
+            let plan = press(&d, "Loose", want).unwrap();
+            assert_eq!(plan.dir, d.join("manuscript"));
+        }
+        let plan = press(&d, "Stray", New::Folder).unwrap();
+        assert_eq!(plan.dir, d.join("notes"));
+        let plan = press(&d, "Example", New::Folder).unwrap();
+        assert_eq!(plan.dir, d.join("notes"));
+        fs::remove_dir_all(&d).unwrap();
     }
 }
