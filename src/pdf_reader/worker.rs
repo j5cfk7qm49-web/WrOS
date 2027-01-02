@@ -2609,6 +2609,28 @@ mod tests {
         assert_eq!(read_raw_doi(&pdf).as_deref(), Some("10.1000/one"));
     }
 
+    /// Most long PDFs have a picture where the last part that's read begins.
+    #[test]
+    fn r15_a_long_picture_across_the_edge_keeps_document_details() {
+        let window = 2 * 1024 * 1024;
+        for dict in ["<< /Length 90000 >>", "<< /Length 9 0 R >>"] {
+            for before in [100, 80_000] {
+                let mut pdf = format!("2 0 obj\n{RDF}\nendobj\n").into_bytes();
+                pdf.resize(2 * window, b' ');
+                pdf.extend_from_slice(format!("3 0 obj\n{dict}\nstream\n").as_bytes());
+                let tail = pdf.len() + before;
+                pdf.resize(pdf.len() + 90_000, b'.');
+                pdf.extend_from_slice(b"\nendstream\nendobj\n9 0 obj\n90000\nendobj\n");
+                pdf.resize(tail + window, b' ');
+                assert_eq!(
+                    read_raw_doi(&pdf).as_deref(),
+                    Some("10.1000/one"),
+                    "{dict} {before}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn r14_fallback_checks_indirect_lengths_before_and_after_the_stream() {
         let stream = "3 0 obj\n<< /Length 4 0 R >>\nstream\nabc\nendstream\nendobj";

@@ -1645,6 +1645,38 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    /// WrOS writes its own small files again when a project opens in its new place.
+    #[test]
+    fn r15_a_project_moved_to_another_drive_and_opened_there_isnt_behind() {
+        let mut red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        let own = ".grimoire/writingdeck/last-place.json";
+        fs::create_dir_all(lamp.join(own).parent().unwrap()).unwrap();
+        fs::write(lamp.join(own), "1").unwrap();
+        red.run();
+        fs::write(lamp.join(own), "2").unwrap();
+        fs::write(
+            lamp.join("manuscript/01-The-Harbour/01-Lamp.md"),
+            "It went out.\n",
+        )
+        .unwrap();
+        red.says("offline");
+        red.run();
+        assert!(red.copier.line().starts_with("Not complete: The Lamp"));
+        fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+        let there = red.documents().join("The Old Lamp");
+        let done = std::process::Command::new("cp")
+            .arg("-a")
+            .args([&lamp, &there])
+            .status();
+        assert!(done.unwrap().success());
+        fs::remove_dir_all(&lamp).unwrap();
+        fs::write(there.join(own), "a longer one").unwrap();
+        red.run();
+        let line = red.copier.line();
+        assert!(line.starts_with("Complete"), "{line}");
+    }
+
     #[test]
     fn r15_an_empty_inventory_cannot_identify_a_move() {
         let red = Laptop::new();
