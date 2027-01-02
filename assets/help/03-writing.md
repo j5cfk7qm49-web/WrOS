@@ -105,7 +105,7 @@ If Typst can't read something, its line number is marked and the last row says w
 
 `Ctrl-Z` takes back typing in Source separately from the typing you did on the page.
 
-`Ctrl-Z` undoes, a word at a time, and `Ctrl-Y` (or `Ctrl-Shift-Z`) redoes. Each scene keeps its own undo, even after you switch to another scene and back.
+`Ctrl-Z` undoes, a word at a time, and `Ctrl-Y` (or `Ctrl-Shift-Z`) redoes. Each scene keeps its own undo, even after you switch to another scene and back. If WrOS sees that a scene has gone, a new scene with the same name starts with its own undo.
 
 If a change to scene details cannot be saved, try undo or redo again when the file is back. Citation names also return when the sources can be read again.
 

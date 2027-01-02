@@ -2,6 +2,7 @@
 
 ## Next release
 
+- When WrOS sees a scene disappear, a new scene with the same name no longer inherits its undo. WrOS also tries to keep a copy before saving your first changes.
 - Chapter and part titles keep punctuation and emoji, just like scene titles.
 - With formatting shown, paste `# A heading`, `- an item` or `> a quotation` on an empty line to give it that form. It works for one line as well as several.
 - Replacing a name keeps a raised apostrophe like ʼ.

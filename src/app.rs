@@ -5200,7 +5200,7 @@ impl App {
         } else {
             name.trim().to_string()
         };
-        self.undo_stash.retain(|p, _| !p.starts_with(&path));
+        self.retire_scene_paths(&path);
         self.record(TreeStep::Created {
             what,
             path: path.clone(),
@@ -5507,7 +5507,7 @@ impl App {
                     {
                         return Err(err);
                     }
-                    self.undo_stash.retain(|p, _| !p.starts_with(&entry));
+                    self.retire_scene_paths(&entry);
                 }
                 Ok(if project::finish_emptying_trash(&path)? {
                     "the Trash is empty".into()
@@ -5529,7 +5529,7 @@ impl App {
             })()
         } else if permanent {
             project::destroy(&path).map(|_| {
-                self.undo_stash.retain(|p, _| !p.starts_with(&path));
+                self.retire_scene_paths(&path);
                 String::new()
             })
         } else {
@@ -5650,6 +5650,13 @@ impl App {
         let _ = self.reload_tree();
     }
 
+    // A new scene at this name gets its own undo and first snapshot. Keep
+    // unkept words until history can actually take them.
+    fn retire_scene_paths(&mut self, path: &Path) {
+        self.undo_stash.retain(|p, _| !p.starts_with(path));
+        self.pre_snapshotted.retain(|p| !p.starts_with(path));
+    }
+
     pub(crate) fn reload_tree(&mut self) -> Result<()> {
         // A project emptied down to its Trash still has its own folder.
         let root = self.project.root.clone();
@@ -5723,6 +5730,12 @@ impl App {
             recovery::keep_unlisted(&root, &old.path, &[])?;
             kept_for_recovery = Some(notice);
         }
+        // A scene can disappear outside WrOS while its undo is parked.
+        // A hidden section or a failed read alone does not prove deletion.
+        let listed: HashSet<_> = next.nodes.iter().map(|n| &n.path).collect();
+        let keep = |p: &PathBuf| listed.contains(p) || !matches!(p.try_exists(), Ok(false));
+        self.undo_stash.retain(|p, _| keep(p));
+        self.pre_snapshotted.retain(keep);
         self.project = next;
         for n in &mut self.project.nodes {
             if let Some(&(_, open)) = collapsed.iter().find(|(p, _)| *p == n.path) {
