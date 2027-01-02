@@ -53,6 +53,9 @@ reviews:
         - Inside a paragraph with line breaks, "-" begins a list on the page and in Markdown, and a
           number never does. Word, PDF, EPUB and the Typst copy print that dash as it was typed.
         - Each name in Brain's Library is a hard link to one file, so they share a file system.
+        - Two projects with the same ID don't share a place on Google Drive: the later one gets its own.
+        - docs/superpowers and nixos/PARITY.json are dated records of how things were planned and moved.
+          Report a wrong promise in them, not a step or a commit that is long done.
         - Tests are run by an ordinary user, never by root.
         - Files in docs/reviews are dated reports. They say what was true that day.
         What matters most, in this order: words a writer could lose, a book file or Drive copy that
