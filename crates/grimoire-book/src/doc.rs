@@ -108,7 +108,14 @@ impl Text {
 
 /// The scene that begins with this line, if one does.
 pub(crate) fn scene_in(line: &str) -> Option<&str> {
-    line.strip_prefix("#scene(\"")?.strip_suffix("\")")
+    scene_and_words(line)
+        .filter(|(_, words)| words.is_empty())
+        .map(|(id, _)| id)
+}
+
+/// The scene that begins here, and what somebody wrote behind it in its line.
+fn scene_and_words(line: &str) -> Option<(&str, &str)> {
+    line.strip_prefix("#scene(\"")?.split_once("\")")
 }
 
 /// In an example or a comment, a line can look like one that begins a scene.
@@ -134,7 +141,7 @@ fn without_false_scenes(typst: &str) -> String {
         let Some(piece) = typst.get(at..end) else {
             continue;
         };
-        if piece.lines().any(|l| scene_in(l).is_some()) {
+        if piece.lines().any(|l| scene_and_words(l).is_some()) {
             out.push_str(&typst[from..at]);
             out.push_str(&as_text(piece));
             from = end;
@@ -608,6 +615,13 @@ impl Book {
         if now.kind == Kind::Page {
             return Ok(words);
         }
+        let lines = words.split('\n').map(|line| match scene_and_words(line) {
+            // Some programs leave spaces at the end of a line.
+            Some((id, more)) if more.trim().is_empty() => format!("#scene(\"{id}\")"),
+            Some((id, more)) => format!("#scene(\"{id}\")\n\n{}", more.trim()),
+            None => line.to_string(),
+        });
+        words = lines.collect::<Vec<_>>().join("\n");
         let ids = |typst: &str| -> Vec<String> {
             let lines = typst.lines().filter_map(scene_in);
             lines.map(String::from).collect()

@@ -334,7 +334,11 @@ pub fn convert(old: &Path, stop: &AtomicBool, step: &mut dyn FnMut(Step)) -> Res
             )),
             false => held,
         };
-        held.context("This project is already being moved.")?
+        match held {
+            Err(fs::TryLockError::WouldBlock) => bail!("This project is already being moved."),
+            // A drive without locks has one writer, or has to do without.
+            held => held.ok(),
+        }
     };
     if is_there(old) {
         bail!("this project is in the new format already");

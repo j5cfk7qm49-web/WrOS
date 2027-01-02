@@ -1277,11 +1277,31 @@ fn without_head<'a>(copy: &'a str, at: &str) -> &'a str {
     };
     match rest.strip_prefix(';') {
         Some(words) => words.trim_start_matches([' ', '\t']),
+        None if rest.is_empty() => rest,
         None if rest.starts_with('\n') || rest.starts_with("\r\n") => {
             rest.strip_prefix("\r\n").unwrap_or(&rest[1..])
         }
         None => copy,
     }
+}
+
+/// Where the copy of a text is. A folder named like a copy gets a longer name,
+/// so that *Maps* and *Maps.typ* can stand side by side.
+fn copy_at(place: &str) -> String {
+    let mut at = COPIES.to_string();
+    let mut names = place.split('/').peekable();
+    while let Some(name) = names.next() {
+        at.push('/');
+        at.push_str(name);
+        let mut stem = name;
+        while let Some(shorter) = stem.strip_suffix(".d") {
+            stem = shorter;
+        }
+        if names.peek().is_some() && stem.ends_with(".typ") {
+            at.push_str(".d");
+        }
+    }
+    at + ".typ"
 }
 
 /// Each text that isn't gone, by ID: the place of its copy, and what it says.
@@ -1292,7 +1312,7 @@ pub(crate) fn copies(state: &State) -> BTreeMap<String, (String, String)> {
             Kind::Page => t.place.strip_suffix(".md").unwrap_or(&t.place),
             Kind::Chapter => &t.place,
         };
-        let at = format!("{COPIES}/{place}.typ");
+        let at = copy_at(place);
         let text = format!("{}{}", head_of(&at), t.typst);
         out.insert(id.clone(), (at, text));
     }
