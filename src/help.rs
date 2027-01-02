@@ -314,6 +314,18 @@ mod tests {
     }
 
     #[test]
+    fn r15_getting_started_locates_the_installed_guides() {
+        let body = TOPICS[index("getting-started")].body;
+        for part in [
+            "/run/current-system/sw/share/doc/wros",
+            "docs/INSTALLATION.md",
+            "docs/FEATURE_MATRIX.md",
+        ] {
+            assert!(body.contains(part), "{part}");
+        }
+    }
+
+    #[test]
     fn on_disk_help_names_current_and_legacy_project_files() {
         use grimoire_core::project_files::FileKind;
 

@@ -1608,6 +1608,54 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:?}");
     }
 
+    #[test]
+    fn r15_a_spare_needs_the_files_waiting_for_a_copy() {
+        let mut wrong = Vec::new();
+        for path in [
+            ".grimoire/writingdeck/review-notes.json",
+            ".grimoire/history/.draft",
+            "exports/lamp.pdf",
+            "typst/lamp.typ",
+        ] {
+            let mut red = Laptop::new();
+            let lamp = red.project("The Lamp");
+            red.run();
+            let spare = red.dir.path().join("spare");
+            assert!(std::process::Command::new("cp")
+                .arg("-a")
+                .args([&lamp, &spare])
+                .status()
+                .unwrap()
+                .success());
+            let file = lamp.join(path);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, r#"{"note":"Check this passage."}"#).unwrap();
+            red.says("offline");
+            red.run();
+            assert!(red.copier.line().starts_with("Not complete: The Lamp"));
+            assert!(red.thing(&lamp).moved_to(&lamp));
+            fs::remove_file(red.dir.path().join("drive/says")).unwrap();
+            fs::rename(&lamp, red.dir.path().join("away")).unwrap();
+            fs::rename(&spare, red.documents().join("A Spare Lamp")).unwrap();
+            red.run();
+            if !red.copier.line().starts_with("Not complete: The Lamp") {
+                wrong.push(path);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    #[test]
+    fn r15_an_empty_inventory_cannot_identify_a_move() {
+        let red = Laptop::new();
+        let lamp = red.project("The Lamp");
+        let thing = Thing {
+            late: Some(Vec::new()),
+            ..Thing::default()
+        };
+        assert!(!thing.moved_to(&lamp));
+    }
+
     /// The stick goes while WrOS looks at the project on it.
     #[test]
     fn a_folder_that_cant_be_read_doesnt_say_that_nothing_waits() {

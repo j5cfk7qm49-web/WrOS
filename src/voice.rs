@@ -958,6 +958,24 @@ mod tests {
     }
 
     #[test]
+    fn r15_picture_marks_stay_with_their_highlight() {
+        for prefix in ["雨。", "雨。 ", "[[draft 雨。"] {
+            for (mark, spoken) in [("!", "![[images/map|Map]] Next."), ("", "Map Next.")] {
+                let line = format!("{prefix}{mark}[[images/map|Map]] Next.");
+                let end = line.chars().count();
+                let parts = sentences(&[line], str::to_owned);
+                assert_eq!(parts.len(), 2);
+                assert_eq!(parts[0].text, prefix.trim_end());
+                assert_eq!(parts[0].end, prefix.trim_end().chars().count());
+                assert_eq!(parts[1].start, prefix.chars().count());
+                assert_eq!(parts[1].end, end);
+                assert_eq!(parts[1].text, spoken);
+            }
+        }
+        assert_eq!(said(&["Wait![[map|Map]] Next."]), ["Wait!Map Next."]);
+    }
+
+    #[test]
     fn r14_only_the_inner_link_protects_sentence_breaks() {
         let prefix = "[[draft First. ";
         let line = format!("{prefix}[[people|Rain. Snow]] came.");

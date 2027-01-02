@@ -2565,6 +2565,36 @@ mod tests {
     }
 
     #[test]
+    fn r15_a_cut_rewrite_cannot_revive_the_old_doi() {
+        let window = 2 * 1024 * 1024;
+        for padding in [0, 80_000] {
+            let mut pdf = format!("2 0 obj\n{RDF}\nendobj\n").into_bytes();
+            pdf.resize(2 * window, b' ');
+            pdf.extend_from_slice(
+                format!("2 0 obj\n<< /Type /Metadata /Length {} >>\nstream\n", padding + RDF.len())
+                    .as_bytes(),
+            );
+            pdf.resize(pdf.len() + padding, b' ');
+            let tail = pdf.len();
+            pdf.extend_from_slice(RDF.replace("one", "two").as_bytes());
+            pdf.extend_from_slice(b"\nendstream\nendobj\n");
+            pdf.resize(tail + window, b' ');
+            let doi = read_raw_doi(&pdf);
+            assert!(doi.is_none() || doi.as_deref() == Some("10.1000/two"), "{doi:?}");
+        }
+    }
+
+    #[test]
+    fn r15_equal_length_text_is_harmless_when_the_object_is_confirmed() {
+        let length = "4 0 obj\n3\nendobj";
+        let data = "3 0 obj\n<< /Length 4 0 R >>\nstream\nabc\nendstream\nendobj";
+        for pair in [format!("{length}\n{data}"), format!("{data}\n{length}")] {
+            let pdf = format!("1 0 obj\n<< /Note ({length}) >>\nendobj\n2 0 obj\n{RDF}\nendobj\n{pair}");
+            assert_eq!(read_raw_doi(pdf.as_bytes()).as_deref(), Some("10.1000/one"));
+        }
+    }
+
+    #[test]
     fn r14_tail_inside_a_stream_keeps_document_details() {
         let window = 2 * 1024 * 1024;
         let mut pdf = format!("2 0 obj\n{RDF}\nendobj\n").into_bytes();
