@@ -5496,6 +5496,26 @@ mod tests {
         );
     }
 
+    /// The Markdown file is in `exports`, one folder down from the pictures.
+    #[test]
+    fn a_picture_in_a_quotation_or_a_list_keeps_its_place_in_markdown() {
+        let md = |s| md_paragraphs(s, &Pictures::default());
+        assert_eq!(
+            md("> Look:\n> ![Mill](pictures/mill.png)"),
+            "> Look:  \n> ![Mill](../pictures/mill.png)"
+        );
+        assert_eq!(
+            md("- One\n  - Two\n\n    ![Mill](pictures/mill.png)"),
+            "- One\n  - Two\n\n    ![Mill](../pictures/mill.png)"
+        );
+        for code in [
+            "> ```\n> ![Mill](pictures/mill.png)\n> ```",
+            "```\n![Mill](pictures/mill.png)\n```",
+        ] {
+            assert_eq!(md(code), code);
+        }
+    }
+
     /// The page reads a sign behind a number as words, so the line stays whole.
     #[test]
     fn a_line_with_a_number_and_another_sign_is_not_parted_in_markdown() {

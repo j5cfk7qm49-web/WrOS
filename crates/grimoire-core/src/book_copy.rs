@@ -1211,6 +1211,38 @@ mod tests {
         no_staging(&f.0);
     }
 
+    /// A copy that can't be read isn't the same as what comes in, as far as
+    /// anyone can tell. It stays, and the scene gets a copy of its own.
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_that_cant_be_read_stops_no_merge() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = Fixture::new("merge-closed-copy");
+        let source = f.book("Source");
+        let local = f.book("Book");
+        put(&source, "manuscript/Scene.md", "incoming");
+        put(&local, "manuscript/Scene.md", "local");
+        let closed = "manuscript/Scene (from Google Drive, 2026-11-16 09-30).md";
+        put(&local, closed, "previous import");
+        let mode = |mode| {
+            fs::set_permissions(local.join(closed), fs::Permissions::from_mode(mode)).unwrap();
+        };
+        mode(0o000);
+        let merge = || merge_into(&source, &local, "Drive", when(), &AtomicBool::new(false));
+        let first = merge();
+        let again = merge();
+        mode(0o600);
+        let first = first.unwrap();
+        assert_eq!(first.conflicts.len(), 1);
+        assert_eq!(
+            fs::read(local.join(&first.conflicts[0])).unwrap(),
+            b"incoming"
+        );
+        assert!(again.unwrap().conflicts.is_empty());
+        assert_eq!(fs::read(local.join(closed)).unwrap(), b"previous import");
+        no_staging(&f.0);
+    }
+
     #[test]
     fn a_repeated_merge_at_another_time_reuses_the_unchanged_copy() {
         let f = Fixture::new("repeat-merge");

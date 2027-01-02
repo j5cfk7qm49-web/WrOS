@@ -2538,6 +2538,106 @@ mod tests {
         );
     }
 
+    /// The same where nothing but its words says that a line is a heading.
+    #[test]
+    fn a_note_on_a_typed_heading_stands_under_it() {
+        let d = md_file(
+            "notes-typed-heading",
+            "Chapter One[^1]\n\nIt was shut.\n\nChapter Two\nThe Key[^2]\n\nIt was lost.\n\n\
+             Chapter Three[^3]\nIt was found.\n\nChapter Four[^4]\nThe Lock\n\nIt held.\n\n\
+             [^1]: Of oak.\n[^2]: Of brass.\n[^3]: By Bo.\n[^4]: Of iron.\n",
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [
+                ("Chapter One", vec!["[^1]\n\nIt was shut.\n\n[^1]: Of oak."]),
+                (
+                    "Chapter Two: The Key",
+                    vec!["[^2]\n\nIt was lost.\n\n[^2]: Of brass."]
+                ),
+                (
+                    "Chapter Three",
+                    vec!["[^3]\n\nIt was found.\n\n[^3]: By Bo."]
+                ),
+                (
+                    "Chapter Four: The Lock",
+                    vec!["[^4]\n\nIt held.\n\n[^4]: Of iron."]
+                ),
+            ]
+        );
+        let d = md_file(
+            "notes-counted",
+            "1[^1]\n\nIt was shut.\n\n2\n\nIt was lost[^9].\n\n[^1]: Of oak.\n",
+        );
+        assert_eq!(
+            chapters_of(&d),
+            [
+                ("Chapter 1", vec!["[^1]\n\nIt was shut.\n\n[^1]: Of oak."]),
+                ("Chapter 2", vec!["It was lost[^9]."]),
+            ]
+        );
+        // And in Word.
+        let noted = "<w:p><w:r><w:t>Chapter One</w:t></w:r>\
+                     <w:r><w:footnoteReference w:id='2'/></w:r></w:p>";
+        let notes = "<w:footnote w:id='2'><w:p><w:r><w:t>Of oak.</w:t></w:r></w:p></w:footnote>";
+        let body = [
+            noted,
+            &wp("It was shut."),
+            &wp("Chapter Two"),
+            &wp("It rained."),
+        ]
+        .concat();
+        let d = word_with("notes-typed-word", &body, &[("word/footnotes.xml", notes)]);
+        assert_eq!(
+            chapters_of(&d),
+            [
+                (
+                    "Chapter One",
+                    vec!["[^docx-2]\n\nIt was shut.\n\n[^docx-2]: Of oak."]
+                ),
+                ("Chapter Two", vec!["It rained."]),
+            ]
+        );
+    }
+
+    /// The scene that held only the notes of others goes, wherever it stood.
+    /// One that the writer named stays, with words or without.
+    #[test]
+    fn a_scene_that_had_only_notes_leaves_no_gap() {
+        let scenes = |tag: &str, text: &str| -> Vec<(String, String)> {
+            let mut d = md_file(tag, text);
+            let chapter = d.shape.parts.remove(0).chapters.remove(0);
+            let scenes = chapter.scenes.into_iter();
+            scenes.map(|s| (s.title, s.body)).collect()
+        };
+        let pair = |(a, b): (&str, &str)| (a.to_string(), b.to_string());
+        assert_eq!(
+            scenes(
+                "notes-between",
+                "Body[^a]\n\n***\n\n[^a]: Context.\n\n***\n\nLast.\n"
+            ),
+            [
+                ("Scene One", "Body[^a]\n\n[^a]: Context."),
+                ("Scene Two", "Last.")
+            ]
+            .map(pair)
+        );
+        assert_eq!(
+            scenes(
+                "notes-named",
+                "# Chapter One\n\n## The Door\n\nBody[^a]\n\n## Sources\n\n[^a]: Context.\n\n\
+                 ## Scene Three\n\n## Scene Four\n"
+            ),
+            [
+                ("The Door", "Body[^a]\n\n[^a]: Context."),
+                ("Sources", ""),
+                ("Scene Three", ""),
+                ("Scene Four", "")
+            ]
+            .map(pair)
+        );
+    }
+
     /// Lines broken at a fixed width are joined again, and a note is still a note.
     #[test]
     fn notes_line_under_line_in_a_wrapped_draft_stay_apart() {
@@ -3871,6 +3971,37 @@ After.";
         assert_eq!(
             all_text(&d),
             "She read *The Lamp* and lamp.example\n\n*Dear Bo, the* Argo *is gone.*\n\n*Never*, he *said*."
+        );
+    }
+
+    /// The line under a link is the link's, also where a style draws it.
+    #[test]
+    fn words_that_a_style_underlines_in_word_are_in_italics() {
+        let link = wr("<w:rStyle w:val='link'/>", "lamp.example");
+        let body = [
+            "<w:p>".to_string(),
+            wr("<w:rStyle w:val='title'/>", "The Lamp"),
+            wr("", " and "),
+            wr("<w:rStyle w:val='based'/>", "The Door"),
+            wr("", " and "),
+            wr("<w:rStyle w:val='title'/><w:u w:val='none'/>", "a key"),
+            wr("", " and "),
+            wr("<w:rStyle w:val='plain'/>", "a lock"),
+            wr("", " at "),
+            link.clone(),
+            wr("", " or "),
+            format!("<w:hyperlink>{link}</w:hyperlink></w:p>"),
+        ]
+        .concat();
+        let styles = "
+            <w:style w:type='character' w:styleId='title'><w:name w:val='Work'/><w:rPr><w:u w:val='single'/></w:rPr></w:style>
+            <w:style w:type='character' w:styleId='based'><w:name w:val='Work 2'/><w:basedOn w:val='title'/></w:style>
+            <w:style w:type='character' w:styleId='plain'><w:name w:val='Work 3'/><w:basedOn w:val='title'/><w:rPr><w:u w:val='none'/></w:rPr></w:style>
+            <w:style w:type='character' w:styleId='link'><w:name w:val='Hyperlink'/><w:rPr><w:u w:val='single'/></w:rPr></w:style>";
+        let d = word_with("underlined-style", &body, &[("word/styles.xml", styles)]);
+        assert_eq!(
+            all_text(&d),
+            "*The Lamp* and *The Door* and a key and a lock at lamp.example or lamp.example"
         );
     }
 

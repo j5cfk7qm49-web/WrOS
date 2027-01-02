@@ -588,6 +588,20 @@ fn spaces_behind_a_backslash_end_the_paragraph_beside_a_footnote() {
     assert!(document.contains(">\\<"), "{document}");
 }
 
+/// The same at the end of a paragraph, where a backslash of its own says nothing.
+#[test]
+fn a_backslash_with_spaces_behind_it_stays_at_the_end_of_a_paragraph() {
+    for (end, stays) in [("\\  ", true), ("\\\\", true), ("\\", false)] {
+        let text = format!("Low{end}\n\nNext[^a].\n\n[^a]: Note.");
+        let d = flat_book("noted-last-backslash", &[("Chapter-One", &text)]);
+        let out = export(&Project::load(&d).unwrap(), &all_options()).unwrap();
+        let files = unzip_bytes(&made(&out, "docx"));
+        fs::remove_dir_all(&d).unwrap();
+        let document = std::str::from_utf8(bytes_of(&files, "word/document.xml")).unwrap();
+        assert_eq!(document.contains('\\'), stays, "{end:?}: {document}");
+    }
+}
+
 /// In italics that go on over the line, a dot is one of the words.
 #[test]
 fn a_dot_inside_italics_is_no_item_in_an_epub_with_footnotes() {
