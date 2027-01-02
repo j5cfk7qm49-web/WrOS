@@ -273,7 +273,7 @@ pub(crate) fn noted<T: AsRef<str>>(lines: &[T]) -> Vec<Noted> {
 }
 
 impl At {
-    fn for_words() -> Self {
+    pub(crate) fn for_words() -> Self {
         Self {
             scan: Scan {
                 continued: true,
@@ -1825,6 +1825,8 @@ fn join_read((a, one): (&str, Line), (b, two): (&str, Line), at_a: At, at_b: At)
     if two.goes_on {
         made.push('\\');
     }
+    // A dot that was a word of it is no sign of a list now.
+    protect(&one, &mut made, kept);
     let x = Line::read(&made, kept).place(k);
     Changed::at(made, x, look, kept)
 }

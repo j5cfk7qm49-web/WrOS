@@ -7799,7 +7799,7 @@ pub enum Ignore {
 
 /// A scene that was read from its file ends with a line of its own.
 fn same_words(a: &str, b: &str) -> bool {
-    a.trim_end_matches('\n') == b.trim_end_matches('\n')
+    a.trim_matches('\n') == b.trim_matches('\n')
 }
 
 /// The same renames, back again.

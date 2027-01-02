@@ -209,7 +209,8 @@ fn prepare<'a>(p: &'a Project, b: &Book) -> Result<Paper<'a>> {
             None => {
                 let words = footnote_source::literal_unclosed_fences(&masked);
                 let numbered = footnote_source::markdown_lists(&words);
-                let events: Vec<_> = Parser::new_ext(&numbered, Options::ENABLE_TABLES).collect();
+                let events = Parser::new_ext(&numbered, Options::ENABLE_TABLES);
+                let events = footnote_source::with_turns(events);
                 parse(&events, &HashMap::new(), &mark, &saved, &mut ordered, false)
             }
         })

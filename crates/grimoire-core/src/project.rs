@@ -3085,9 +3085,15 @@ fn follow_origins(
     let folders: Vec<_> = renames
         .iter()
         .filter(|(from, to)| {
-            !from.starts_with(&trash)
-                && !to.starts_with(&trash)
-                && to.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+            !from.starts_with(&trash) && to.symlink_metadata().is_ok_and(|meta| meta.is_dir())
+        })
+        // One that goes back into the Trash belongs where it came from.
+        .filter_map(|(from, to)| {
+            let home = match to.starts_with(&trash) {
+                true => trashed_from(root, to)?,
+                false => to.clone(),
+            };
+            Some((from, home))
         })
         .collect();
     let back = back.filter(|b| !b.names.is_empty() && b.now.is_dir());

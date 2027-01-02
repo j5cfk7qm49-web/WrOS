@@ -495,9 +495,8 @@ impl Editor {
     /// What the scene's file says now. Only an empty line more or less at its
     /// end is no step to undo: nobody would see what that step takes back.
     pub fn reread(&mut self, text: &str) {
-        let end = |t: &str| t.trim_end_matches('\n').len();
         let now = self.text();
-        if now[..end(&now)] == text[..end(text)] {
+        if now.trim_matches('\n') == text.trim_matches('\n') {
             self.revision = self.revision.saturating_add(1);
             self.adopt_text(text);
         } else {

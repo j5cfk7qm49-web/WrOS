@@ -30,6 +30,9 @@
 - In Outline, *Edit › Undo* takes back your last change to the list, just like `Ctrl-Z`. Before, it asked you to open a note first.
 - If another program changes a scene right before you press `Ctrl-Z`, WrOS tells you that the change is still there. Before, it said "undid".
 - Empty headings no longer add scene breaks to an export.
+- In a scene with a footnote, Word and the EPUB print stars that are words, as in `f*ck` or `3*4 feet`. Before, they could vanish and put the words between them in italics. The Markdown copy keeps them as words too.
+- A heading that ends in a number sign, like *Apartment #*, keeps it when you export.
+- Undoing a replaced word works in a scene that begins with an empty line. Before, WrOS said that the scene had changed since.
 - Cut the end of a long scene and you see the text above it, not an empty page.
 - A file you name like *Letter (from Dad)* now goes to Google Drive and into your project's history too. *Letter (from Ada, June 1944)* isn't taken for a second version of *Letter* any more.
 - A new scene or a moved outline section never writes over what another program saved at the same moment.

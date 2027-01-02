@@ -231,6 +231,189 @@ fn tidy(text: &str) -> String {
     out.join("\n")
 }
 
+/// Where the number sign that ends a heading's words is, if Markdown would take
+/// it for the end of the heading. More than one are its end, and never words.
+pub(super) fn closing_sign(words: &str) -> Option<usize> {
+    let open = words.trim_end().strip_suffix('#')?;
+    (open.is_empty() || open.ends_with([' ', '\t'])).then_some(open.len())
+}
+
+/// Italics and bold, off and on, where Markdown wouldn't read the stars as the
+/// page does. Nobody can type these.
+const TURNS: [char; 4] = ['\u{fdd0}', '\u{fdd1}', '\u{fdd2}', '\u{fdd3}'];
+
+/// The same events, with the italics and bold of `literal_marks` as events too.
+pub(super) fn with_turns<'a>(events: impl Iterator<Item = Event<'a>>) -> Vec<Event<'a>> {
+    let mut out = Vec::new();
+    for event in events {
+        match event {
+            Event::Text(text) if text.contains(TURNS) => {
+                for part in text.split_inclusive(TURNS) {
+                    let words = part.trim_end_matches(TURNS);
+                    if !words.is_empty() {
+                        out.push(Event::Text(words.to_string().into()));
+                    }
+                    let turn = part[words.len()..].chars().next();
+                    out.extend(
+                        match turn.and_then(|c| TURNS.iter().position(|t| *t == c)) {
+                            Some(0) => Some(Event::End(TagEnd::Emphasis)),
+                            Some(1) => Some(Event::End(TagEnd::Strong)),
+                            Some(2) => Some(Event::Start(Tag::Emphasis)),
+                            Some(3) => Some(Event::Start(Tag::Strong)),
+                            _ => None,
+                        },
+                    );
+                }
+            }
+            event => out.push(event),
+        }
+    }
+    out
+}
+
+/// From one look to another. What was on goes off first, so that one is always
+/// inside the other.
+fn turns(was: crate::clean::Look, now: crate::clean::Look) -> String {
+    if was == now {
+        return String::new();
+    }
+    let on = [was[1], was[0], now[0], now[1]];
+    let turns = [TURNS[1], TURNS[0], TURNS[2], TURNS[3]];
+    let turns = turns.into_iter().zip(on);
+    turns.filter(|(_, on)| *on).map(|(turn, _)| turn).collect()
+}
+
+/// The bytes of a line that Markdown takes for marks of italics or bold.
+fn taken(line: &str) -> Vec<usize> {
+    // Behind a word no sign starts anything else.
+    let words = format!("x {line}");
+    let mut out = Vec::new();
+    for (event, range) in Parser::new(&words).into_offset_iter() {
+        let n = match event {
+            Event::Start(Tag::Emphasis) => 1,
+            Event::Start(Tag::Strong) => 2,
+            _ => continue,
+        };
+        out.extend((range.start..range.start + n).chain(range.end - n..range.end));
+    }
+    out.iter().map(|at| at - 2).collect()
+}
+
+/// A line that Markdown reads as the page does. Where it would take stars for
+/// marks that are words on the page, they get a backslash. `more` says that
+/// other lines of the paragraph have some too, which could be their other end.
+/// With `turn`, a line it would misread has the page's italics and bold as turns.
+pub(super) fn literal_marks(line: &str, at: crate::clean::At, more: bool, turn: bool) -> String {
+    use crate::clean::{Kind, Line};
+
+    if at.source || !line.contains(['*', '_', '`']) || crate::prose::is_scene_break(line) {
+        return line.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut signs = vec![false; chars.len()];
+    // Backticks, and the next ones of the same number: code, which has no marks.
+    let mut ticks = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let n = chars[i..].iter().take_while(|&&c| c == '`').count();
+        if n > 0 {
+            ticks.push((i, n));
+        }
+        i += n.max(1 + usize::from(chars[i] == '\\'));
+    }
+    let mut code = Vec::new();
+    let mut k = 0;
+    while let Some(&(from, n)) = ticks.get(k) {
+        if let Some(next) = ticks[k + 1..].iter().position(|t| t.1 == n) {
+            k += next + 1;
+            code.push(from..ticks[k].0 + n);
+        } else {
+            signs[from..from + n].fill(more);
+        }
+        k += 1;
+    }
+    let coded = |at: usize| code.iter().any(|c| c.contains(&at));
+    let taken: Vec<usize> = {
+        let bytes = taken(line);
+        let places = line.char_indices().enumerate();
+        places
+            .filter(|(_, (at, _))| bytes.contains(at))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let cells = Line::read(line, at).cells;
+    let words: Vec<usize> = (cells.iter())
+        .filter(|cell| {
+            let whole = matches!(cell.kind, Kind::Cite | Kind::Footnote | Kind::Picture);
+            // Behind a star and a space is a list, in Markdown only.
+            let item = cell.from == 0 && chars.get(1) == Some(&' ');
+            matches!(cell.c, '*' | '_')
+                && cell.to == cell.from + 1
+                && !(whole || item || coded(cell.from))
+        })
+        .map(|cell| cell.from)
+        .collect();
+    let mut misread = words.iter().any(|at| taken.contains(at));
+    // The marks of the page, and what they turn on and off.
+    let mut marks: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    if turn {
+        let star = |at: &usize| matches!(chars[*at], '*' | '_');
+        let first = cells.first().map_or(0, |cell| cell.from);
+        let last = cells.last().map_or(0, |cell| cell.to);
+        let starts = (0..first).rev().take_while(star).last().unwrap_or(first);
+        let ends = (last..chars.len()).take_while(star).last();
+        let plain = [false; 2];
+        let mut all = vec![(
+            starts..first,
+            plain,
+            cells.first().map_or(plain, |c| c.look),
+        )];
+        all.extend((cells.windows(2)).map(|c| (c[0].to..c[1].from, c[0].look, c[1].look)));
+        let look = cells.last().map_or(plain, |c| c.look);
+        all.push((last..ends.map_or(last, |at| at + 1), look, plain));
+        // With a sign of a link among them, they stay as they are.
+        if (all.iter()).all(|(run, was, now)| was == now || run.clone().all(|at| star(&at))) {
+            let runs = all.into_iter().filter(|(run, ..)| {
+                !run.is_empty() && !coded(run.start) && run.clone().all(|at| star(&at))
+            });
+            marks.extend(runs.map(|(run, was, now)| (run, turns(was, now))));
+        }
+        misread |= (marks.iter()).any(|(run, _)| run.clone().any(|at| !taken.contains(&at)));
+    }
+    for at in words {
+        let letter = |at: Option<usize>| {
+            at.and_then(|at| chars.get(at))
+                .is_some_and(|c| c.is_alphanumeric())
+        };
+        let inside = || {
+            let first = (0..=at).rev().take_while(|&i| chars[i] == '*').last();
+            let last = (at..chars.len()).take_while(|&i| chars[i] == '*').last();
+            first
+                .zip(last)
+                .is_some_and(|(first, last)| letter(first.checked_sub(1)) && letter(Some(last + 1)))
+        };
+        signs[at] = misread || more && inside();
+    }
+    let mut out = String::with_capacity(line.len());
+    let mut marks = marks.iter().filter(|_| misread).peekable();
+    for (i, c) in chars.into_iter().enumerate() {
+        while marks.next_if(|(run, _)| run.end <= i).is_some() {}
+        if let Some((run, turns)) = marks.peek()
+            && run.contains(&i)
+        {
+            if run.start == i {
+                out.push_str(turns);
+            }
+            continue;
+        }
+        if signs[i] {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// Feed the Markdown adapters the same numbering as the page. The Markdown
 /// parser would otherwise treat dates as list items and skip the next number
 /// after a paragraph without a blank line.
@@ -239,6 +422,18 @@ pub(super) fn markdown_lists(source: &str) -> String {
 
     let lines: Vec<_> = source.split('\n').collect();
     let at = clean::paragraphs(&lines);
+    let lines: Vec<_> = (lines.iter().zip(&at))
+        .map(|(line, at)| {
+            let mut line = literal_marks(line, *at, true, true);
+            if let (Block::Heading(_), sign) = at.kind(&line)
+                && let Some(at) = closing_sign(&line).filter(|at| *at >= sign)
+            {
+                line.insert(at, '\\');
+            }
+            line
+        })
+        .collect();
+    let lines: Vec<_> = lines.iter().map(String::as_str).collect();
     let mut out = String::with_capacity(source.len());
     let mut previous = None;
     let mut alternate = false;
@@ -334,10 +529,10 @@ pub(super) fn with_scene<T>(
     // Recognize tables so the unsupported-structure branch refuses them
     // rather than emitting pipe-delimited text as a successful layout.
     let rendered = markdown_lists(&public);
-    for event in Parser::new_ext(
+    for event in with_turns(Parser::new_ext(
         &rendered,
         Options::ENABLE_FOOTNOTES | Options::ENABLE_TABLES,
-    ) {
+    )) {
         match event {
             Event::Start(Tag::FootnoteDefinition(label)) => {
                 ensure!(
@@ -473,7 +668,7 @@ mod tests {
                 line + "z"
             };
             let (one, two, note) = (line(), line(), line());
-            let scene = format!("{one}\n{two}\n\nEnd.[^1]\n\n[^1]: {note}");
+            let scene = format!("{one}\n\n{two}\n\nEnd.[^1]\n\n[^1]: {note}");
             let (body, notes) =
                 with_scene(&scene, |body, notes| Ok((looks(body), looks(&notes["1"]))))
                     .unwrap()

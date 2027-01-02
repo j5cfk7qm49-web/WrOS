@@ -41,7 +41,7 @@ use crate::manuscript::{Section, commas, numbered, rounded_words, section_of, sp
 use crate::notes;
 use crate::pictures::{Alone, alone};
 use crate::project::{Kind, Node, Project};
-use crate::prose::{heading, inline, is_scene_break, plain, without_links};
+use crate::prose::{heading_sign, inline, is_scene_break, plain, without_links};
 use crate::submission::{
     ChapterHeading, Contact, FirstParagraph, Format, Manuscript, Paper, Spacing,
 };
@@ -1734,7 +1734,7 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
             }
             if is_scene_break(words) {
                 Block::Break
-            } else if let Some((_, text)) = heading(&l[side.sign().len()..]) {
+            } else if let Some(text) = heading(&l[side.sign().len()..]) {
                 Block::Heading(text)
             } else {
                 if verse && gap && matches!(out.last(), Some(Block::Set(s, _)) if *s == side) {
@@ -1749,15 +1749,14 @@ fn blocks_in<'a>(body: &'a str, scan: &mut crate::clean::Scan) -> Vec<Block<'a>>
             Block::Item(mark, words.trim())
         } else if is_scene_break(l) {
             Block::Break
-        } else if let Some((_, text)) = heading(l) {
+        } else if let Some(text) = heading(l) {
             if text.is_empty() {
                 continue;
             }
             Block::Heading(text)
         } else if l.starts_with('>') {
             let said = l.trim_start_matches(|c: char| c == '>' || c.is_whitespace());
-            let named = heading(said).filter(|_| !coded);
-            let said = named.map_or(said, |(_, text)| text);
+            let said = heading(said).filter(|_| !coded).unwrap_or(said);
             match out.last_mut() {
                 _ if said.is_empty() => {
                     gap = true;
@@ -1814,9 +1813,42 @@ fn behind_a_number(before: &str) -> bool {
     md_number_escape(line.trim_start_matches(['>', ' ', '\t'])).is_some()
 }
 
+/// The words of a heading. One number sign at their end is one of them, as in
+/// `Apartment #`. More are the end of a heading somebody wrote as Markdown.
+fn heading(line: &str) -> Option<&str> {
+    let (_, sign) = heading_sign(line)?;
+    let words = line[sign..].trim();
+    match footnote_source::closing_sign(words) {
+        Some(_) => Some(words),
+        None => crate::prose::heading(line).map(|(_, words)| words),
+    }
+}
+
+/// A heading as Markdown has it, on one line. Number signs at its end would
+/// only close it there.
+fn md_heading(text: &str) -> String {
+    let rows = text.split('\n').map(|row| {
+        let on = crate::clean::goes_on(row, true);
+        row[..row.len() - usize::from(on)].trim()
+    });
+    let line = rows.collect::<Vec<_>>().join(" ");
+    let mut line =
+        footnote_source::literal_marks(&line, crate::clean::At::for_words(), false, false);
+    if let Some(at) = footnote_source::closing_sign(&line) {
+        line.insert(at, '\\');
+    }
+    format!("### {line}")
+}
+
 fn md_literal_starts(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
+    // Whether one of its marks could belong to another line's.
+    let marked = |line: &str| line.contains(['*', '`']);
+    let more = text.split('\n').filter(|line| marked(line)).count() > 1;
     for (i, line) in text.split('\n').enumerate() {
+        // Other programs read more stars as italics than the page does.
+        let words = crate::clean::At::for_words();
+        let line = &footnote_source::literal_marks(line, words, more, false);
         if i > 0 {
             out.push('\n');
         }
@@ -1875,10 +1907,7 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
         for (i, block) in blocks.iter().enumerate() {
             let said = match block {
                 Block::Break => "\\#".into(),
-                Block::Heading(text) => match text.split_once('\n') {
-                    Some((first, more)) => format!("### {first}\n{}", md_literal_starts(more)),
-                    None => format!("### {text}"),
-                },
+                Block::Heading(text) => md_heading(text),
                 Block::Para(text) => md_literal_starts(text),
                 // The Markdown file is in a folder of its own.
                 Block::Picture(found, _) if pictures.find(found.file).is_some() => {
@@ -5526,8 +5555,8 @@ mod tests {
             ("4. <i>", "4\\. <i>"),
             ("> 1. w4\n> 1.  <i>", "> 1\\. w4  \n> 1\\.  <i>"),
             ("> 4. > - a\n> b", "> 4\\. > - a  \n> b"),
-            // A heading has one line in Markdown, so the next is a paragraph.
-            ("### w2, \\\n5. > w3\nw4", "### w2, \\\n5\\. > w3\n\nw4"),
+            // A heading has one line in Markdown.
+            ("### w2, \\\n5. > w3\nw4", "### w2, 5. > w3\n\nw4"),
             ("### 5. w2", "### 5. w2"),
         ] {
             assert_eq!(md_paragraphs(s, &Pictures::default()), out, "{s:?}");
