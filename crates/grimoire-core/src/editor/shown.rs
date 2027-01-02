@@ -2442,6 +2442,44 @@ mod tests {
         assert_eq!(seen(2, Kind::Word), " Then it rained.");
     }
 
+    /// Each line closes the italics and bold that it has, as after Enter.
+    #[test]
+    fn lines_pasted_into_a_note_in_italics_leave_no_stars_behind() {
+        for mark in ["*", "**", "***"] {
+            for (text, before, after) in [
+                ("M%%red lamp%%M", "", ""),
+                ("Oil M%%red lamp%%M here.", "Oil ", " here."),
+                ("M%%red lamp%% out.M", "", " out."),
+                ("MSay %%red lamp%%M", "Say ", ""),
+                ("MSay %%red lamp%% out.M", "Say ", " out."),
+            ] {
+                let text = text.replace('M', mark);
+                for (from, to) in [(1, 8), (1, 4), (3, 3), (8, 8), (0, 3)] {
+                    for paste in [".\n", "x\ny", "x\n\ny", "\ny", "x\nand\n", "a%\nb%"] {
+                        let mut e = Editor::from_text(&text);
+                        e.clean = true;
+                        let note = text[..text.find("red").unwrap()].chars().count();
+                        (e.cy, e.cx) = (0, note + to);
+                        e.anchor = Some((0, note + from));
+                        if from == to {
+                            e.anchor = None;
+                        }
+                        e.replace_selection_with(paste);
+                        let now = e.text();
+                        let shown: Vec<String> = (0..e.lines.len())
+                            .map(|y| e.face(y).cells.iter().map(|c| c.c).collect())
+                            .collect();
+                        let case = format!("{text:?} {from}..{to} {paste:?}: {now:?}");
+                        assert!(shown.iter().all(|l| !l.contains('*')), "{case}");
+                        let public = crate::notes::strip_notes(&now);
+                        let public = public.replace(['*', '\n'], "");
+                        assert_eq!(public, format!("{before}{after}"), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
     /// Ada pastes research into a note to herself. It has a note of its own,
     /// and ends with a percent sign.
     #[test]

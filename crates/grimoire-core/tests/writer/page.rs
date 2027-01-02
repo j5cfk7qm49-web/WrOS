@@ -903,6 +903,23 @@ impl<H: Hands> Page<'_, H> {
                 return Ok(());
             }
         }
+        // Read again from its file, a page can have lost more empty lines at its
+        // end, and a step brings them back.
+        let end = |t: &str| t.trim_end_matches('\n').len();
+        let bare = |&i: &usize| past[i].0[..end(&past[i].0)] == raw[..end(&raw)];
+        if found.is_none() {
+            let again = if back {
+                (0..=at).rev().find(bare)
+            } else {
+                (at..past.len()).find(bare)
+            };
+            if let Some(again) = again {
+                self.scene.at = again;
+                self.scene.now = seen(self.hands.editor());
+                self.scene.past[again] = (raw, self.scene.now.clone());
+                return Ok(());
+            }
+        }
         let Some(found) = found else {
             let kind = if back {
                 "undo gives a page that never was"
