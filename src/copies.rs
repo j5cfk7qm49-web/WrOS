@@ -276,8 +276,8 @@ pub(crate) struct Copier {
     leaving: Leaving,
     told: bool,
     /// How much there would be to send, for the writer to know before a yes.
-    room: Option<u64>,
-    measuring: Option<Job<u64>>,
+    room: Option<Room>,
+    measuring: Option<Job<Room>>,
     /// Projects that were deleted here in WrOS: nobody waits for their words.
     deleted: Vec<PathBuf>,
 }
@@ -403,12 +403,12 @@ impl Copier {
 
     /// Add up what a complete copy would take. It's done once.
     pub(crate) fn measure(&mut self, others: Others, library: PathBuf) {
-        if let Some(Ok(bytes)) = self
+        if let Some(Ok(room)) = self
             .measuring
             .as_ref()
             .and_then(|j| j.result.try_recv().ok())
         {
-            self.room = Some(bytes);
+            self.room = Some(room);
         }
         if self.measuring.is_none() {
             let work = move |stop: &AtomicBool, _: Shared| {
@@ -419,13 +419,17 @@ impl Copier {
                 all.retain(|root| !has_moved(root));
                 all.sort();
                 all.dedup();
-                Ok(all.iter().map(|root| size_of(root, stop)).sum())
+                let mut room = Room::default();
+                for root in &all {
+                    size_of(root, stop, &mut room);
+                }
+                Ok(room)
             };
             self.measuring = spawn_work("wros-measure", work).ok();
         }
     }
 
-    pub(crate) fn room(&self) -> Option<u64> {
+    pub(crate) fn room(&self) -> Option<Room> {
         self.room
     }
 
@@ -579,22 +583,39 @@ impl Copier {
     }
 }
 
-/// What the files in a folder take, without following links.
-fn size_of(root: &Path, stop: &AtomicBool) -> u64 {
-    let (mut dirs, mut sum) = (vec![root.to_path_buf()], 0);
+/// What a complete copy takes.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Room {
+    pub(crate) bytes: u64,
+    /// Something couldn't be read, so it's more.
+    pub(crate) more: bool,
+}
+
+/// Add what the files in a folder take, without following links.
+fn size_of(root: &Path, stop: &AtomicBool, room: &mut Room) {
+    let mut dirs = vec![root.to_path_buf()];
+    // What's gone by now takes nothing.
+    let unread = |e: std::io::Error| e.kind() != std::io::ErrorKind::NotFound;
     while let Some(dir) = dirs.pop() {
         if stop.load(Ordering::Relaxed) {
             break;
         }
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
-            match entry.metadata() {
-                Ok(meta) if meta.is_dir() => dirs.push(entry.path()),
-                Ok(meta) if meta.is_file() => sum += meta.len(),
-                _ => {}
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                room.more |= unread(e);
+                continue;
+            }
+        };
+        for entry in entries {
+            match entry.and_then(|e| Ok((e.metadata()?, e.path()))) {
+                Ok((meta, path)) if meta.is_dir() => dirs.push(path),
+                Ok((meta, _)) if meta.is_file() => room.bytes += meta.len(),
+                Ok(_) => {}
+                Err(e) => room.more |= unread(e),
             }
         }
     }
-    sum
 }
 
 /// "The Lamp", "The Lamp and 2 more".

@@ -41,53 +41,55 @@ pub fn sentences(lines: &[String], name: impl Fn(&str) -> String) -> Vec<Sentenc
                 chars[start..end].fill(' ');
             }
         }
-        let (mut start, mut i) = (0, 0);
-        // From here on no link ends.
-        let mut unfinished = chars.len();
-        let mut links: Vec<std::ops::Range<usize>> = Vec::new();
-        while i < chars.len() {
-            // No sentence ends in a link.
-            if i < unfinished && chars[i..].starts_with(&['[', '[']) {
-                if let Some(end) = link_end(&chars, i) {
-                    links.push(i..end);
-                    i = end;
-                    continue;
-                }
-                unfinished = i;
-            }
-            // The first two characters that are said from here on.
-            let after = |mut at: usize| {
-                let mut next = Vec::new();
-                while at < chars.len() && next.len() < 2 {
-                    let mut said = chars[at].to_string();
-                    let mut end = at + 1;
-                    if at < unfinished && chars[at..].starts_with(&['[', '[']) {
-                        if let Some(link) = link_end(&chars, at) {
-                            let raw: String = chars[at..link].iter().collect();
-                            said = grimoire_core::prose::without_links(&raw, &name).into_owned();
-                            end = link;
-                        } else {
-                            unfinished = at;
-                        }
-                    }
-                    next.extend(said.chars().filter(|c| !matches!(c, '*' | '_' | '#')));
-                    if next.iter().all(|c| c.is_whitespace()) {
-                        next.clear();
-                    }
-                    at = end;
-                }
-                next
-            };
-            let before = || spoken_before(&chars, start, i, &links, &name);
-            match sentence_end(&chars, i, before, after) {
-                Ok(end) => {
+        let heard = heard(&chars, &name);
+        let (mut start, mut from, mut i) = (0, 0, 0);
+        while i < heard.len() {
+            match sentence_end(&heard, from, i) {
+                Ok(next) => {
+                    // What isn't said and comes before the next character is this one's.
+                    let end = heard.get(next).map_or(chars.len(), |h| h.at);
                     push(&mut out, line, &chars, start, end, &name);
-                    (start, i) = (end, end);
+                    (start, from, i) = (end, next, next);
                 }
                 Err(next) => i = next,
             }
         }
         push(&mut out, line, &chars, start, chars.len(), &name);
+    }
+    out
+}
+
+/// A character that is said, and its place in the line. A link's words all have
+/// the place of the link.
+struct Heard {
+    c: char,
+    at: usize,
+    linked: bool,
+}
+
+/// What is said of a line: no marks, and a link as its words.
+fn heard(chars: &[char], name: impl Fn(&str) -> String) -> Vec<Heard> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    // From here on no link ends.
+    let mut unfinished = chars.len();
+    while at < chars.len() {
+        let mut link = None;
+        if at < unfinished && chars[at..].starts_with(&['[', '[']) {
+            link = link_end(chars, at);
+            if link.is_none() {
+                unfinished = at;
+            }
+        }
+        let end = link.unwrap_or(at + 1);
+        let mut said: String = chars[at..end].iter().collect();
+        if link.is_some() {
+            said = grimoire_core::prose::without_links(&said, &name).into_owned();
+        }
+        let linked = link.is_some();
+        let said = said.chars().filter(|c| !matches!(c, '*' | '_' | '#'));
+        out.extend(said.map(|c| Heard { c, at, linked }));
+        at = end;
     }
     out
 }
@@ -125,43 +127,6 @@ fn link_end(chars: &[char], i: usize) -> Option<usize> {
     Some(i + 2 + len + 2)
 }
 
-/// The last word that is said before `i`, and the one before it in the same sentence.
-fn spoken_before(
-    chars: &[char],
-    start: usize,
-    i: usize,
-    links: &[std::ops::Range<usize>],
-    name: impl Fn(&str) -> String,
-) -> (String, Option<Vec<char>>) {
-    let (mut tail, mut at, mut words) = (Vec::new(), i, 0);
-    while at > start && words < 2 {
-        let said = if let Ok(n) = links.binary_search_by_key(&at, |link| link.end) {
-            at = links[n].start;
-            let raw: String = chars[links[n].clone()].iter().collect();
-            grimoire_core::prose::without_links(&raw, &name).into_owned()
-        } else {
-            at -= 1;
-            chars[at].to_string()
-        };
-        for c in said.chars().rev().filter(|c| !matches!(c, '*' | '_' | '#')) {
-            if c.is_whitespace() && tail.last().is_some_and(|c: &char| !c.is_whitespace()) {
-                words += 1;
-            }
-            tail.push(c);
-        }
-    }
-    tail.reverse();
-    let from = tail.iter().rposition(|c| c.is_whitespace());
-    let from = from.map_or(0, |at| at + 1);
-    let previous = tail[..from]
-        .split(|c| c.is_whitespace())
-        .rfind(|part| !part.is_empty());
-    (
-        tail[from..].iter().collect(),
-        previous.map(<[char]>::to_vec),
-    )
-}
-
 #[cfg(test)]
 thread_local! {
     static LINK_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -186,35 +151,29 @@ fn decimal_digit(c: &char) -> bool {
         .is_some_and(|at| code - ZEROES[at] < 10)
 }
 
-/// The end of this sentence, or the next place to check for a boundary.
-fn sentence_end(
-    chars: &[char],
-    i: usize,
-    spoken_before: impl FnOnce() -> (String, Option<Vec<char>>),
-    spoken_after: impl FnOnce(usize) -> Vec<char>,
-) -> Result<usize, usize> {
-    let sign = |c: &char| matches!(c, '.' | '!' | '?' | '…' | '\u{964}' | '؟' | '۔');
+/// The end of the sentence that began at `start`, or the next place to check for one.
+fn sentence_end(heard: &[Heard], start: usize, i: usize) -> Result<usize, usize> {
+    let sign = |c: char| matches!(c, '.' | '!' | '?' | '…' | '\u{964}' | '؟' | '۔');
     // Pages in Chinese and Japanese have no spaces to wait for.
-    let wide = |c: &char| matches!(c, '。' | '！' | '？' | '．' | '｡');
-    let closing = |c: &char| {
+    let wide = |c: char| matches!(c, '。' | '！' | '？' | '．' | '｡');
+    let closing = |c: char| {
         matches!(
             c,
-            '"' | '\'' | '”' | '’' | '“' | '‘' | '»' | '«' | '›' | '‹' | ')' | ']' | '*' | '_'
+            '"' | '\'' | '”' | '’' | '“' | '‘' | '»' | '«' | '›' | '‹' | ')' | ']'
         ) || matches!(c, '」' | '』' | '）' | '》' | '〉' | '】')
     };
-    let c = chars[i];
-    if !sign(&c) && !wide(&c) {
+    let c = heard[i].c;
+    // No sentence ends in a link.
+    if heard[i].linked || !sign(c) && !wide(c) {
         return Err(i + 1);
     }
-    if c == '．'
-        && i > 0
-        && decimal_digit(&chars[i - 1])
-        && chars.get(i + 1).is_some_and(decimal_digit)
-    {
+    let digit = |at: usize| heard.get(at).is_some_and(|h| decimal_digit(&h.c));
+    if c == '．' && i > 0 && digit(i - 1) && digit(i + 1) {
         return Err(i + 1);
     }
-    let run = |from: usize, of: &dyn Fn(&char) -> bool| {
-        from + chars[from..].iter().take_while(|c| of(c)).count()
+    let run = |from: usize, of: &dyn Fn(char) -> bool| {
+        let rest = heard[from..].iter();
+        from + rest.take_while(|h| !h.linked && of(h.c)).count()
     };
     let signs = run(i, &|c| {
         #[cfg(test)]
@@ -222,33 +181,44 @@ fn sentence_end(
         sign(c) || wide(c)
     });
     let end = run(signs, &closing);
-    if end < chars.len() && !chars[end].is_whitespace() && !chars[i..signs].iter().any(wide) {
+    let space = |h: &Heard| h.c.is_whitespace();
+    if !heard.get(end).is_none_or(space) && !heard[i..signs].iter().any(|h| wide(h.c)) {
         return Err(signs);
     }
     // French has a space before the mark that closes: « Oui. »
-    let gap = run(end, &|c| c.is_whitespace());
-    if gap > end && matches!(chars.get(gap), Some('»' | '›')) {
-        return Ok(run(gap + 1, &closing));
+    let gap = run(end, &char::is_whitespace);
+    if gap > end && run(gap, &|c| matches!(c, '»' | '›')) > gap {
+        return Ok(run(gap, &closing));
     }
     if c != '.' {
         return Ok(end);
     }
-    let (word, previous) = spoken_before();
+    // The last word before the full stop, and the one before it in the same sentence.
+    let mut words = heard[start..i].rsplit(space);
+    let word: String = words
+        .next()
+        .unwrap_or_default()
+        .iter()
+        .map(|h| h.c)
+        .collect();
+    let previous = words.find(|w| !w.is_empty());
     let opening = ['"', '“', '„', '«', '(', '\'', '‘'];
     let word = word.trim_start_matches(opening);
     let small = word.to_lowercase();
+    // The first two characters of what follows.
+    let next = heard[end..].iter().skip_while(|h| space(h));
+    let next: Vec<char> = next.take(2).map(|h| h.c).collect();
     // `No. 7` is a number, and `No. Never.` is an answer.
-    let next = spoken_after(gap);
     let number = small == "no" && next.first().is_some_and(decimal_digit);
     // The initials of J. R. Finch, but not the end of `It was I.`
-    let previous = previous
-        .as_deref()
-        .map(|p| &p[p.iter().take_while(|c| opening.contains(c)).count()..]);
-    let paired = end == signs && matches!(next[..], [c, '.', ..] if c.is_uppercase())
-        || matches!(previous, Some([c, '.']) if c.is_uppercase());
+    let initial = previous.is_some_and(|w| {
+        let mut w = w.iter().map(|h| h.c).skip_while(|c| opening.contains(c));
+        w.next().is_some_and(char::is_uppercase) && w.next() == Some('.') && w.next().is_none()
+    });
+    let paired = end == signs && matches!(next[..], [c, '.'] if c.is_uppercase()) || initial;
     let name_at_start = previous.is_none()
         && end == signs
-        && matches!(next[..], [a, b, ..] if a.is_uppercase() && (b.is_alphabetic() || matches!(b, '\'' | '’')));
+        && matches!(next[..], [a, b] if a.is_uppercase() && (b.is_alphabetic() || matches!(b, '\'' | '’')));
     let initials = (word.contains('.') || paired || name_at_start)
         && word
             .split('.')

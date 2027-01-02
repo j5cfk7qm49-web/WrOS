@@ -116,7 +116,7 @@ WrOS needs the laptop's saved ID to keep adding to its copies. If the ID file ca
 
 **The complete copy isn't encrypted.** Anyone who can open your Google account can read it. For a
 copy that only you can read, use the encrypted backups above. It also takes as much room on Drive
-as your files take here. The page says how much that is before you say yes.
+as your files take here. The page says how much that is before you say yes. If it can't read some folders, it says *at least*.
 
 - WrOS looks for changes every ten minutes, and sends only what is new. The project you have open
   goes first, then Commonplace, then your other projects.

@@ -11,7 +11,11 @@ impl App {
         let copies = &self.deck.shell.backup.copies;
         if !copies.agreed() {
             let room = match copies.room() {
-                Some(bytes) => format!("That is about {} on Google Drive now.", size(bytes)),
+                Some(room) if room.more => format!(
+                    "That is at least {} on Google Drive. Some folders can't be read.",
+                    size(room.bytes)
+                ),
+                Some(room) => format!("That is about {} on Google Drive now.", size(room.bytes)),
                 None => "Adding up how much room that takes…".into(),
             };
             return vec![
