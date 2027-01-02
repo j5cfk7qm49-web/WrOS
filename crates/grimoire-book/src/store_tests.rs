@@ -811,6 +811,24 @@ fn a_save_never_waits_for_a_pipe_in_the_place_of_its_changes() {
         .expect("the save waits");
 }
 
+/// The order is the outline's, and not letter by letter.
+#[test]
+fn a_changed_copy_with_scene_ten_after_scene_nine_is_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = project(dir.path());
+    let chapter = root.join("manuscript/01-Part/01-Harbour");
+    fs::write(chapter.join("9-Nine.md"), "The ninth bell.\n").unwrap();
+    fs::write(chapter.join("10-Ten.md"), "The tenth bell.\n").unwrap();
+    let mut store = Store::create(&root).unwrap();
+    let copy = fs::read_to_string(root.join(HARBOUR)).unwrap();
+    assert!(copy.find("ninth") < copy.find("tenth"), "{copy}");
+    fs::write(root.join(HARBOUR), copy.replace("tenth", "last")).unwrap();
+    let edited = store.edited_copies().unwrap();
+    store.take_copy(&edited[0], guarded).unwrap();
+    let ten = fs::read_to_string(chapter.join("10-Ten.md")).unwrap();
+    assert_eq!(ten, "The last bell.\n");
+}
+
 /// Words above the first scene of a copy become a scene. The next ones take
 /// another name, or the two would be one file.
 #[test]

@@ -559,6 +559,71 @@ mod tests {
         cleanup(&[&root]);
     }
 
+    /// A project with a timeline, and then a Git history inside it as well.
+    fn with_two_histories(tag: &str) -> Option<(PathBuf, PathBuf)> {
+        let root = book(tag)?;
+        write(&root, SCENE, "The zanzibar came in.\n");
+        enable(&root).unwrap();
+        let repo = sessions::outside_dir(&root).unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&root)
+            .status();
+        assert!(made.unwrap().success());
+        Some((root, repo))
+    }
+
+    #[test]
+    fn a_timeline_that_another_history_replaced_is_forgotten_too() {
+        let Some((root, first)) = with_two_histories("timeline-forget-replaced") else {
+            return;
+        };
+        write(&root, SCENE, "It went out.\n");
+        enable(&root).unwrap();
+        let all = git(&root, ["log", "-p", "--all"]).text().unwrap();
+        assert!(all.contains("It went out.") && !all.contains("zanzibar"));
+        let here = fs::canonicalize(&root).unwrap();
+        // Every repository on this laptop that says it's this project's.
+        let ours = || {
+            let all = fs::read_dir(first.parent().unwrap()).unwrap();
+            let ours = all.map(|e| e.unwrap().path()).filter(|dir| {
+                let owner = fs::read_to_string(dir.join("grimoire-book"));
+                owner.is_ok_and(|o| Path::new(o.trim()) == here)
+            });
+            ours.collect::<Vec<_>>()
+        };
+        assert_eq!(ours().len(), 2, "{:?}", ours());
+        forget(&root).unwrap();
+        let left = ours();
+        for dir in &left {
+            fs::remove_dir_all(dir).unwrap();
+        }
+        cleanup(&[&root]);
+        assert!(left.is_empty(), "the old words are still in {left:?}");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_history_that_cannot_move_out_leaves_the_timeline_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let Some((root, first)) = with_two_histories("timeline-move-fails") else {
+            return;
+        };
+        let closed = root.join(".git/closed");
+        fs::write(&closed, "x").unwrap();
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+        let moved = enable(&root);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).unwrap();
+        let now = sessions::outside_dir(&root).unwrap();
+        fs::remove_dir_all(root.join(".git")).unwrap();
+        let words = git(&root, ["log", "-p", "--all"]).text();
+        cleanup(&[&root, &first, &now]);
+        assert!(moved.is_err());
+        assert_eq!(now, first);
+        assert!(words.unwrap().contains("zanzibar"));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_failed_timeline_clear_keeps_the_owner_for_retry() {
