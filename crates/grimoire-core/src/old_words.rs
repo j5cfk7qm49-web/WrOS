@@ -83,3 +83,34 @@ pub fn forget(root: &Path, texts: &BTreeMap<String, String>, write: bool) -> Res
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pin that holds on to a passage can't do without it, so it lets go.
+    #[test]
+    fn a_pin_lets_go_of_a_passage_that_is_forgotten() {
+        let d = crate::atomic::drive::scratch("forget-pin");
+        std::fs::create_dir_all(d.join("manuscript")).unwrap();
+        let mut store = pins::Store::load(&d).unwrap();
+        store
+            .update(|all| {
+                for text in ["the red door", "the lamp"] {
+                    let id = all.add("manuscript/Scene.md".into())?;
+                    let pin = all.pins.iter_mut().find(|pin| pin.id == id).unwrap();
+                    pin.anchor = Some(pins::Anchor::Quote { text: text.into() });
+                    pin.mode = pins::Mode::Anchored;
+                }
+                Ok(())
+            })
+            .unwrap();
+        let texts = BTreeMap::from([("Scene".to_string(), "She lit the lamp.".to_string())]);
+        forget(&d, &texts, true).unwrap();
+        let pins = pins::Store::load(&d).unwrap().state.pins;
+        assert!(pins[0].anchor.is_none() && pins[0].mode == pins::Mode::Free);
+        assert!(pins[1].anchor.is_some() && pins[1].mode == pins::Mode::Anchored);
+        let kept = std::fs::read_to_string(d.join(".grimoire/writingdeck/pins.json")).unwrap();
+        assert!(!kept.contains("red door"), "{kept}");
+    }
+}

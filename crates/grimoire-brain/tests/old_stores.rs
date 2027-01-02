@@ -537,9 +537,12 @@ fn check_everything(brain: &mut PagedBrain, x: &Expected) {
 
     // The outline: pages in order, and the item that has two places in both.
     let pages = titles(brain, None);
-    for page in [PAGE_A, PAGE_B, TAG_PAGE] {
-        assert!(pages.iter().any(|p| p == page), "page {page} in {pages:?}");
-    }
+    let ours = [PAGE_A, PAGE_B, TAG_PAGE];
+    let in_order: Vec<_> = pages
+        .iter()
+        .filter(|p| ours.contains(&p.as_str()))
+        .collect();
+    assert_eq!(in_order, ours, "{pages:?}");
     assert_eq!(
         titles(brain, Some(x.page_a)),
         [SHARED_EDITED, CARD_ONE, CARD_TWO].map(str::to_owned)

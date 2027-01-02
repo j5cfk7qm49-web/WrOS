@@ -1430,6 +1430,59 @@ mod tests {
         assert_eq!(told(&d, &at("Bo.md")), ["Ada.md"]);
     }
 
+    /// One of two that trade places went away right before, so neither moved.
+    #[test]
+    fn a_swap_with_a_scene_that_just_went_leaves_the_other_its_history() {
+        let d = root("just-went");
+        let at = |name: &str| d.join("characters").join(name);
+        fs::create_dir_all(at("")).unwrap();
+        for name in ["Ada.md", "Bo.md"] {
+            fs::write(at(name), name).unwrap();
+            snapshot(&d, &at(name), name, None).unwrap();
+        }
+        fs::remove_file(at("Ada.md")).unwrap();
+        let swap = [(at("Ada.md"), at("Bo.md")), (at("Bo.md"), at("Ada.md"))];
+        while_moving::<()>(&swap, || anyhow::bail!("it's gone")).unwrap_err();
+        assert_eq!(told(&d, &at("Bo.md")), ["Bo.md"]);
+        assert_eq!(told(&d, &at("Ada.md")), ["Ada.md"]);
+        // And where the power went before anything moved.
+        POWER.set(Some(1));
+        while_moving(&swap, || Ok(())).unwrap();
+        POWER.set(None);
+        project::restore_stranded(&d);
+        assert_eq!(told(&d, &at("Bo.md")), ["Bo.md"]);
+    }
+
+    /// A history still waits for room, its scene moves on, and the power goes
+    /// right after that.
+    #[test]
+    fn a_waiting_history_finds_its_scene_after_a_power_cut() {
+        for moved in [true, false] {
+            let d = root("waits-on");
+            let at = |name: &str| d.join("characters").join(name);
+            fs::create_dir_all(at("Di")).unwrap();
+            fs::write(at("Ada.md"), "Ada.md").unwrap();
+            snapshot(&d, &at("Ada.md"), "Ada.md", None).unwrap();
+            let wall = d.join(".grimoire/history/characters/Di");
+            fs::write(&wall, "").unwrap();
+            project::apply_moves(&d, &[(at("Ada.md"), at("Di/Ada.md"))], false).unwrap();
+            while_moving(&[(at("Di"), at("Eve"))], || {
+                if moved {
+                    fs::rename(at("Di"), at("Eve"))?;
+                }
+                POWER.set(Some(0));
+                Ok(())
+            })
+            .unwrap();
+            POWER.set(None);
+            fs::remove_file(&wall).unwrap();
+            project::restore_stranded(&d);
+            let now = at(if moved { "Eve/Ada.md" } else { "Di/Ada.md" });
+            assert_eq!(told(&d, &now), ["Ada.md"], "moved: {moved}");
+            assert!(!d.join(".grimoire/history").join(MOVING).exists());
+        }
+    }
+
     /// Something is in the way where a history goes, or there's no room. It gets
     /// there later, also when the scene has moved on by then.
     #[test]

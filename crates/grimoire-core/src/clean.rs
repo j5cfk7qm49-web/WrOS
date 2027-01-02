@@ -2206,6 +2206,37 @@ mod tests {
         });
     }
 
+    /// A backslash at the end of what's pasted says that the paragraph goes on,
+    /// and nothing about the stars before it.
+    #[test]
+    fn pasted_stars_stay_stars_before_a_line_that_goes_on() {
+        for (text, typed, shown, look) in [
+            ("*", "word*\\", "*word*", "......"),
+            ("*", "*word*\\", "*word", ".IIII"),
+            ("One ", "*word*\\", "One word", "....IIII"),
+            ("One ", "two\\", "One two", "......."),
+        ] {
+            let x = text.chars().count();
+            let made = insert_pasted(text, x, typed, PLAIN, At::default());
+            assert_eq!(seen(&made.line), shown, "{}", made.line);
+            assert_eq!(looks(&made.line), look, "{}", made.line);
+            assert!(read(&made.line).goes_on, "{}", made.line);
+            assert_eq!(made.x, made.line.chars().count());
+        }
+    }
+
+    /// Nothing but a source is selected, and the key is pressed twice.
+    #[test]
+    fn a_source_alone_gets_a_look_and_loses_it_again() {
+        let text = "See [@rao] there";
+        let bold = style(text, 4..5, BOLD, true).0;
+        assert!(!all_look(&read(text), 4..5, BOLD));
+        assert!(all_look(&read(&bold), 4..5, BOLD), "{bold}");
+        assert_eq!(style(&bold, 4..5, BOLD, false).0, text);
+        // Beside words only those count, as before.
+        assert!(!all_look(&read(&bold), 0..5, BOLD));
+    }
+
     #[test]
     fn words_change_their_look() {
         let now = |s: &str, cells: Range<usize>, which, on| style(s, cells, which, on).0;

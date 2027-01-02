@@ -1151,7 +1151,9 @@ impl Player<'_> {
                 rest.iter().all(|r| r.depth < row.depth)
             };
             // Between chapters without a part and parts it can stop earlier.
-            let mixed = before.book.iter().any(|r| r.depth == 0 && r.scene);
+            let chapter = |two: &[Row]| two[0].depth == 0 && !two[0].scene && two[1].scene;
+            let mixed = before.book.iter().any(|r| r.depth == 0 && r.scene)
+                || before.book.windows(2).any(chapter);
             if !edge && !mixed {
                 return fault("it says it's first or last, and it isn't", said);
             }
