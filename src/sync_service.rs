@@ -206,6 +206,22 @@ mod tests {
     }
 
     #[test]
+    fn a_sync_that_waits_already_can_be_stopped() {
+        let helper = Mutex::new(());
+        let (stop, (say, said)) = (AtomicBool::new(false), std::sync::mpsc::channel());
+        std::thread::scope(|scope| {
+            let held = helper.lock().unwrap();
+            scope.spawn(|| say.send(turn_at(&helper, &stop).err()));
+            let waits = said.recv_timeout(Duration::from_millis(100));
+            assert!(waits.is_err(), "it didn't wait: {waits:?}");
+            stop.store(true, Ordering::Relaxed);
+            let stopped = said.recv_timeout(Duration::from_secs(10));
+            drop(held);
+            assert_eq!(stopped.unwrap().as_deref(), Some(STOPPED));
+        });
+    }
+
+    #[test]
     fn requests_name_their_operation_and_replies_tolerate_missing_counts() {
         let request = Request::Sync {
             project: "/book".into(),

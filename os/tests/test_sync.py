@@ -2430,12 +2430,12 @@ class Copies(unittest.TestCase):
                 self.assertIn(run.call_args.args[0], ['copyto', 'cat'])
                 self.assertFalse(target.exists())
 
-    def get_among_doubles(self, first, doubles, good, room=None):
+    def get_among_doubles(self, first, doubles, good, room=None, known=64):
         """Bring back `good`. A lookup by name finds `first`, or runs out of room for None."""
         target = self.base / 'downloaded'
         target.unlink(missing_ok=True)
         request = dict(op='copy-get', name='projects/a/red/one', path=str(target),
-                       size=len(good), sha256=hashlib.sha256(good).hexdigest())
+                       size=len(good), sha256=hashlib.sha256(good).hexdigest()[:known])
         full = mock.Mock(returncode=8, stderr=b'Transfer limit reached')
         most = []
 
@@ -2461,6 +2461,17 @@ class Copies(unittest.TestCase):
             result = module.copies(self.service, request)
         self.assertEqual(list(self.base.glob('.wros-copy-*')), [])
         return result, target.read_bytes() if target.exists() else None, max(most, default=0)
+
+    def test_the_beginning_of_a_checksum_finds_the_good_one(self):
+        # All that the name of a copy's list says.
+        good, bad = b'good' * 1000, b'bad!' * 1000
+        for first in [good, bad, b'short', None]:
+            with self.subTest(first=first and first[:5]):
+                result, there, _ = self.get_among_doubles(first, [bad, good], good, known=16)
+                self.assertNotIn('trouble', result)
+                self.assertEqual(there, good)
+        result, there, _ = self.get_among_doubles(bad, [bad, bad], good, known=16)
+        self.assertEqual((result.get('trouble'), there), ('missing', None))
 
     def test_a_good_copy_comes_back_from_among_damaged_ones(self):
         size = 300_000

@@ -117,13 +117,18 @@ impl Shelf for StandIn {
         })
     }
 
-    fn get_matching(&self, name: &str, _: u64, to: &Path, sum: Option<&str>) -> Result<()> {
+    fn get_matching(&self, name: &str, size: u64, to: &Path, sum: Option<&str>) -> Result<()> {
         self.request(|| {
             let files = self.files.borrow();
+            // A name alone finds the first, whatever it is.
             let one = files.get(name).and_then(|all| {
-                all.iter()
-                    .find(|bytes| sum.is_none_or(|s| Mark::of_bytes(bytes).sha256 == s))
-                    .or_else(|| all.first())
+                let same = |bytes: &&Vec<u8>, sum| {
+                    bytes.len() as u64 == size && Mark::of_bytes(bytes).sha256.starts_with(sum)
+                };
+                match sum {
+                    Some(sum) => all.iter().find(|bytes| same(bytes, sum)),
+                    None => all.first(),
+                }
             });
             let bytes = one.ok_or(Trouble::Damaged("it isn't there".into()))?;
             fs::write(to, bytes).map_err(|e| Trouble::Here(e.to_string()))

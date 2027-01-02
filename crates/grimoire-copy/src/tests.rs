@@ -996,6 +996,33 @@ fn a_broken_double_of_a_list_does_not_hide_its_copy() {
     }
 }
 
+/// The listing doesn't always say checksums. The list's name has the beginning
+/// of its own.
+#[test]
+fn a_broken_double_is_told_from_the_list_without_checksums() {
+    for broken in ["empty", "other", "same size", "too big"] {
+        for first in [true, false] {
+            let shelf = StandIn::default();
+            copy(&shelf, &lamp(), "red", 1);
+            let is_list = |name: &String| name.contains("/red/copy-");
+            let at = shelf.names().into_iter().find(is_list).unwrap();
+            let good = shelf.files.borrow()[&at][0].clone();
+            let double = match broken {
+                "empty" => Vec::new(),
+                "other" => b"{}".to_vec(),
+                "same size" => vec![b' '; good.len()],
+                _ => vec![b' '; crate::manifest::MOST as usize + 1],
+            };
+            let place = usize::from(!first);
+            (shelf.files.borrow_mut().get_mut(&at).unwrap()).insert(place, double);
+            let looked = look(&shelf).unwrap();
+            let refused = &looked.refused;
+            assert!(refused.is_empty(), "{broken}, {first}: {refused:?}");
+            assert_eq!(bring(&shelf, &looked.found[0].manifest).0, lamp());
+        }
+    }
+}
+
 #[test]
 fn r2_docs_two_partial_copies_keep_the_last_complete_one() {
     let shelf = StandIn::default();

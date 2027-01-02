@@ -376,6 +376,61 @@ mod tests {
         assert_eq!(places.at(0, 35.0, first), Some(end));
     }
 
+    /// Hebrew runs from right to left, and the page names its letters from the
+    /// left. A word in English stands the other way round among them.
+    #[test]
+    fn the_cursor_stands_right_in_a_language_from_right_to_left() {
+        let (words, mixed) = (
+            "\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{5d1}\u{5d0}",
+            "\u{5d0}\u{5d1} sea \u{5d2}\u{5d3}",
+        );
+        for (text, english) in [(words, 0..0), (mixed, 3..6)] {
+            let prefix = "#set text(size: 10pt, lang: \"he\")\n#par[#";
+            let mut chapter = Chapter::default();
+            let said = text.char_indices().enumerate().map(|(n, (i, c))| Said {
+                byte: i as u32,
+                c,
+                from: n,
+                to: n + 1,
+            });
+            chapter.pieces.push(Piece {
+                at: prefix.len(),
+                scene: 7,
+                line: 0,
+                letters: said.collect(),
+                locked: false,
+            });
+            let mut helper = super::super::Helper::start().unwrap();
+            let layout = helper.lay_out(&format!("{prefix}\"{text}\"]")).unwrap();
+            let places = Places::new(&chapter, &layout.letters);
+            let spot = |col: usize| *places.spots.iter().find(|s| s.at.col == col).unwrap();
+            let count = text.chars().count();
+            let (left, right) = (spot(count - 1).x, spot(0).x + spot(0).width);
+            assert!(left < spot(0).x, "the page has it from left to right");
+            assert_eq!(places.caret(at(0, 0)).unwrap().left, right);
+            assert_eq!(places.caret(at(0, count)).unwrap().left, left);
+            assert_eq!(places.ends(at(0, 2)), Some((at(0, 0), at(0, count))));
+            for col in 0..count {
+                let (one, back) = (spot(col), !english.contains(&col));
+                let behind = if back { one.x } else { one.x + one.width };
+                assert_eq!(
+                    places.caret(at(0, col + 1)).unwrap().left,
+                    behind,
+                    "{text} {col}"
+                );
+                // One half of a letter is before it, and the other behind it.
+                let y = places.rows[0].baseline;
+                for (x, half) in [
+                    (one.x + one.width * 0.3, back),
+                    (one.x + one.width * 0.7, !back),
+                ] {
+                    let col = col + usize::from(half);
+                    assert_eq!(places.at(0, x, y), Some(at(0, col)), "{text} {col}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn rows_are_walked_and_their_ends_found() {
         let places = laid(&["The lamp", "went out"]);
