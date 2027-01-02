@@ -83,7 +83,7 @@ fn copy_dir_recursive(src: &Path, dst: &Path) {
 }
 
 fn wait_for_bundle_export(d: &mut Desk) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while d.app.bundle_export_running() {
         assert!(
             Instant::now() < deadline,

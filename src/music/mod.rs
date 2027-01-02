@@ -651,18 +651,24 @@ impl Music {
                 Source::Spotify => Some(Box::new(Spotify) as Box<dyn Backend>),
                 Source::Jellyfin => {
                     (!cfg.server.is_empty() && !cfg.api_key.is_empty()).then(|| {
-                        Box::new(Local::new(Box::new(library::Jellyfin {
-                            server: cfg.server.clone(),
-                            token: cfg.api_key.clone(),
-                            user_id: cfg.user_id.clone(),
-                        }))) as Box<dyn Backend>
+                        Box::new(Local::new(
+                            Box::new(library::Jellyfin {
+                                server: cfg.server.clone(),
+                                token: cfg.api_key.clone(),
+                                user_id: cfg.user_id.clone(),
+                            }),
+                            up_tx.clone(),
+                        )) as Box<dyn Backend>
                     })
                 }
                 Source::Plex => (!cfg.server.is_empty() && !cfg.api_key.is_empty()).then(|| {
-                    Box::new(Local::new(Box::new(library::Plex {
-                        server: cfg.server.clone(),
-                        token: cfg.api_key.clone(),
-                    }))) as Box<dyn Backend>
+                    Box::new(Local::new(
+                        Box::new(library::Plex {
+                            server: cfg.server.clone(),
+                            token: cfg.api_key.clone(),
+                        }),
+                        up_tx.clone(),
+                    )) as Box<dyn Backend>
                 }),
             }
         };

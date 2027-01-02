@@ -38,7 +38,9 @@ fn private_shelf(app: &tauri::AppHandle) -> Reply<PathBuf> {
 
 /// Where settings live — never inside the books themselves, which move.
 fn config(app: &tauri::AppHandle) -> Reply<PathBuf> {
-    app.path().app_config_dir().map_err(|e| format!("no config folder: {e}"))
+    app.path()
+        .app_config_dir()
+        .map_err(|e| format!("no config folder: {e}"))
 }
 
 /// The shelf in use: what the writer chose, or the app's own folder when they
@@ -66,34 +68,58 @@ fn create_book(app: tauri::AppHandle, name: String) -> Reply<Book> {
 }
 
 #[tauri::command]
-fn outline(book: String) -> Reply<Outline> {
-    plainly(grimoire_app::outline(Path::new(&book)))
+fn outline(app: tauri::AppHandle, book: String) -> Reply<Outline> {
+    let root = plainly(grimoire_app::shelf_book(&shelf(&app)?, Path::new(&book)))?;
+    plainly(grimoire_app::outline(&root))
+}
+
+fn scene_path(app: &tauri::AppHandle, book: &str, path: &str) -> Reply<PathBuf> {
+    let root = plainly(grimoire_app::shelf_book(&shelf(app)?, Path::new(book)))?;
+    Ok(plainly(grimoire_app::checked_scene(&root, Path::new(path)))?.path)
 }
 
 #[tauri::command]
-fn read_scene(path: String) -> Reply<Scene> {
-    plainly(grimoire_app::read_scene(Path::new(&path)))
+fn read_scene(app: tauri::AppHandle, book: String, path: String) -> Reply<Scene> {
+    plainly(grimoire_app::read_scene(&scene_path(&app, &book, &path)?))
 }
 
 #[tauri::command]
-fn save_scene(path: String, text: String, front: Option<String>, seen: Stamp) -> Reply<Saved> {
-    plainly(grimoire_app::save_scene(Path::new(&path), &text, front.as_deref(), &seen))
-}
-
-/// Keep this device's words beside a scene without touching the scene. "Keep
-/// both" uses it for words typed after the conflict was found: a save could
-/// write over the other version, a parked copy never can.
-#[tauri::command]
-fn park_scene(path: String, text: String, front: Option<String>) -> Reply<PathBuf> {
-    plainly(grimoire_app::park_scene(Path::new(&path), &text, front.as_deref()))
+fn save_scene(
+    app: tauri::AppHandle,
+    book: String,
+    path: String,
+    text: String,
+    front: Option<String>,
+    seen: Stamp,
+    compared: Option<bool>,
+) -> Reply<Saved> {
+    let root = plainly(grimoire_app::shelf_book(&shelf(&app)?, Path::new(&book)))?;
+    let path = plainly(grimoire_app::checked_scene(&root, Path::new(&path)))?.path;
+    if compared == Some(true) {
+        return plainly(grimoire_app::save_compared_scene(
+            &root,
+            &path,
+            &text,
+            front.as_deref(),
+            &seen,
+        ));
+    }
+    plainly(grimoire_app::save_scene(
+        &path,
+        &text,
+        front.as_deref(),
+        &seen,
+    ))
 }
 
 /// Remove a parked version once the writer has settled a conflict. The crate
 /// refuses anything that is not a conflict copy, so a slip here cannot eat a
 /// scene.
 #[tauri::command]
-fn drop_copy(path: String) -> Reply<()> {
-    plainly(grimoire_app::drop_conflict_copy(Path::new(&path)))
+fn drop_copy(app: tauri::AppHandle, book: String, path: String) -> Reply<()> {
+    plainly(grimoire_app::drop_conflict_copy(&scene_path(
+        &app, &book, &path,
+    )?))
 }
 
 /// Everything the "where your books live" screen needs in one answer: the
@@ -134,7 +160,11 @@ fn folders(dir: String) -> Reply<Vec<Folder>> {
 fn choose_shelf(app: tauri::AppHandle, dir: String, bring_books: bool) -> Reply<usize> {
     let from = shelf(&app)?;
     let to = Path::new(&dir);
-    let moved = if bring_books { plainly(grimoire_app::shelf::move_books(&from, to))? } else { 0 };
+    let moved = if bring_books {
+        plainly(grimoire_app::shelf::move_books(&from, to))?
+    } else {
+        0
+    };
     plainly(grimoire_app::shelf::choose(&config(&app)?, to))?;
     Ok(moved)
 }
@@ -154,8 +184,20 @@ fn resuming(app: tauri::AppHandle) -> Reply<Option<grimoire_app::Resuming>> {
 /// Remember this scene as the place to pick up. The desktop reads the same
 /// file, so a sentence started on the sofa is waiting on the shelf at the desk.
 #[tauri::command]
-fn mark_place(book: String, scene: String, line: usize) -> Reply<()> {
-    plainly(grimoire_app::mark_place(Path::new(&book), Path::new(&scene), line))
+fn mark_place(
+    app: tauri::AppHandle,
+    book: String,
+    scene: String,
+    line: usize,
+    column: Option<usize>,
+) -> Reply<()> {
+    let root = plainly(grimoire_app::shelf_book(&shelf(&app)?, Path::new(&book)))?;
+    plainly(grimoire_app::mark_position(
+        &root,
+        Path::new(&scene),
+        line,
+        column.unwrap_or(0),
+    ))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -168,7 +210,6 @@ pub fn run() {
             outline,
             read_scene,
             save_scene,
-            park_scene,
             drop_copy,
             resuming,
             mark_place,

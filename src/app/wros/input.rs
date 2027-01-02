@@ -18,8 +18,11 @@ impl App {
                     self.overlay = Overlay::Deck(Page::LiveInstall { sel });
                 } else if matches!(key, Key::Enter | Key::Esc) {
                     self.overlay = Overlay::None;
+                    let greet = std::mem::take(&mut self.deck.greeting_waits);
                     if key == Key::Enter && sel == 0 {
                         self.request_live_installer();
+                    } else if greet {
+                        self.open_welcome();
                     }
                 }
             }

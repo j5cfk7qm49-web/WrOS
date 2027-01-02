@@ -487,6 +487,16 @@ fn collect_suffix(after: &[MappedChar], max_bytes: usize) -> String {
     out
 }
 
+/// What a form's fields say now that they didn't when it opened.
+pub(crate) fn typed_since(now: [String; 5], given: &[String; 5]) -> Option<String> {
+    let typed = now.into_iter().zip(given);
+    let typed: Vec<_> = typed
+        .filter(|(now, given)| now != *given && !now.trim().is_empty())
+        .map(|(now, _)| now)
+        .collect();
+    (!typed.is_empty()).then(|| typed.join("\n\n"))
+}
+
 /// Interactive capture / edit form for saving a PDF highlight or note into Brain.
 pub(crate) struct CaptureForm {
     pub existing_node: Option<NodeId>,
@@ -503,6 +513,8 @@ pub(crate) struct CaptureForm {
     pub raw_quote: Option<String>,
     pub dehyphenated_quote: Option<String>,
     pub strip_discretionary_hyphens: bool,
+    /// The fields as the form opened with them.
+    given: [String; 5],
 }
 
 impl CaptureForm {
@@ -595,7 +607,7 @@ impl CaptureForm {
         let mut label_ed = Editor::from_text(&label_str);
         label_ed.scene_end();
 
-        Self {
+        let mut form = Self {
             existing_node: None,
             target,
             page_count,
@@ -614,7 +626,10 @@ impl CaptureForm {
             raw_quote,
             dehyphenated_quote,
             strip_discretionary_hyphens: false,
-        }
+            given: Default::default(),
+        };
+        form.given = form.texts();
+        form
     }
 
     pub(crate) fn for_existing(
@@ -633,7 +648,7 @@ impl CaptureForm {
         let mut page_label =
             Editor::from_text(reference.display.page_label.as_deref().unwrap_or(""));
         page_label.scene_end();
-        Self {
+        let mut form = Self {
             existing_node: Some(node),
             target: reference.target.clone(),
             page_count: reference.display.page_count,
@@ -648,7 +663,26 @@ impl CaptureForm {
             raw_quote: None,
             dehyphenated_quote: None,
             strip_discretionary_hyphens: false,
-        }
+            given: Default::default(),
+        };
+        form.given = form.texts();
+        form
+    }
+
+    fn texts(&self) -> [String; 5] {
+        [
+            &self.note,
+            &self.quote,
+            &self.title,
+            &self.credits,
+            &self.page_label,
+        ]
+        .map(Editor::text)
+    }
+
+    /// The words typed here that aren't saved.
+    pub(crate) fn unsaved(&self) -> Option<String> {
+        typed_since(self.texts(), &self.given)
     }
 
     pub(crate) fn active_editor(&mut self) -> (&mut Editor, usize) {

@@ -67,7 +67,7 @@ impl Watch {
                     self.warned = Some(0);
                     self.say(
                         &format!(
-                            "Battery {percent}%. This computer can't sleep from WrOS. Plug in now; your words are saved."
+                            "Battery {percent}%. This computer can't sleep from WrOS. Plug in now."
                         ),
                         now,
                         600,

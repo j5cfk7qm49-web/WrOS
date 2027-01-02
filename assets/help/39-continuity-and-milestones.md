@@ -91,7 +91,7 @@ active scene (such as a different point of view or ending).
   `Esc` returns without restoring; F1 opens this help. Changed editor revisions,
   backing files or draft metadata refuse the operation and require fresh review.
 
-Milestones are capped at 1 MiB, and scene variants at 64 MiB. When a store is full, it refuses new snapshots;
+Milestones and scene variants are capped at 64 MiB each. When a store is full, it refuses new snapshots;
 old versions are preserved. Prototype schema-1 data needs explicit migration;
 it is never rebound from old tree indices to current scenes.
 Passage comparison additionally refuses bodies over 2 MiB, more than 16,384
@@ -121,4 +121,5 @@ palette or Tools to queue the current scene and following included
 scenes in the chapter or across the manuscript. During read-aloud, press
 `Space` to pause or resume, `Left`/`Right` to step by sentence, `m` to mark the
 highlighted sentence in **Revision notes**, `n` for the next queued scene, or
-`p` for the previous scene.
+`p` for the previous scene. A name such as J. R. Finch is read in one
+piece. With one initial, such as J. Smith, that works at the start of a sentence.

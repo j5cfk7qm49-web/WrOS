@@ -401,7 +401,28 @@ pub fn rebuild(root: &Path, bundles: &[(String, PathBuf)]) -> Result<Option<Stri
     result
 }
 
-fn move_aside(repo: &Path) -> Result<PathBuf> {
+/// The damaged ones that [`rebuild`] moved out of the way of this one.
+pub(super) fn set_aside(repo: &Path) -> Result<Vec<PathBuf>> {
+    let (Some(dir), Some(name)) = (repo.parent(), repo.file_name()) else {
+        return Ok(Vec::new());
+    };
+    let prefix = format!("{}.damaged-", name.to_string_lossy());
+    let looking = || format!("looking through {}", dir.display());
+    let all = match fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        all => all.with_context(looking)?,
+    };
+    let mut out = Vec::new();
+    for entry in all {
+        let entry = entry.with_context(looking)?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            out.push(entry.path());
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn move_aside(repo: &Path) -> Result<PathBuf> {
     let stamp = Local::now().format("%Y%m%d-%H%M%S-%f");
     let mut suffix = 0;
     loop {
@@ -880,6 +901,44 @@ mod tests {
         cleanup(&[&damaged_copy(&root)]);
         clean_book(&root, &dir);
         clean_book(&other, &older);
+    }
+
+    #[test]
+    fn rebuild_leaves_the_book_file_on_the_disk_alone() {
+        let Some(dir) = book("timeline-rebuild-book-file") else {
+            return;
+        };
+        let root = dir.join("book");
+        let (book_file, copy) = (".grimoire/book/book.wros", "typst/wros.typ");
+        // An earlier version recorded these, and its bundles are still on Drive.
+        write(&root, SCENE, "Second draft.\n");
+        write(&root, book_file, "The book then.\n");
+        write(&root, copy, "The copy then.\n");
+        git(&root, ["add", "--force", "--", SCENE, book_file, copy])
+            .stdout()
+            .unwrap();
+        sessions::commit(&root, "change").unwrap();
+        let bundle = upload(&root, &dir, &[], 16);
+
+        write(&root, book_file, "The book now.\n");
+        fs::remove_dir_all(root.join("typst")).unwrap();
+        let head = rebuild(&root, &[("laptop".into(), bundle.path)]).unwrap();
+        // The scenes are what they were, so nothing was brought in.
+        assert_eq!(head, Some(bundle.tip));
+        save(&root, "Third draft.\n");
+        assert_eq!(
+            git(&root, ["ls-tree", "-r", "--name-only", "HEAD"])
+                .text()
+                .unwrap(),
+            format!(".grimoire/project-id\n{SCENE}")
+        );
+        assert_eq!(
+            fs::read_to_string(root.join(book_file)).unwrap(),
+            "The book now.\n"
+        );
+        assert!(!root.join(copy).exists());
+        cleanup(&[&damaged_copy(&root)]);
+        clean_book(&root, &dir);
     }
 
     fn damaged_copy(root: &Path) -> PathBuf {
