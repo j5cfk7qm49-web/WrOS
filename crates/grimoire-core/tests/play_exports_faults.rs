@@ -174,3 +174,21 @@ fn a_heading_keeps_its_last_number_sign() {
     let words = paragraphs(&exported(home.path(), &e.text(), "docx"));
     assert!(words.iter().any(|w| w == "Apartment #"), "{words:#?}");
 }
+
+/// A heading of two lines, with `Shift-Enter` between them. In Markdown a
+/// heading ends with its line, so there it reads `Tide\`, and the second line
+/// is a paragraph below it. It comes back in that way too.
+#[test]
+fn a_heading_of_two_lines_has_no_backslash_in_markdown() {
+    let mut e = Editor::from_scene("## Tide");
+    e.clean = true;
+    e.place(0, 7);
+    e.line_break();
+    write(&mut e, "and wind");
+    let home = tempfile::tempdir().unwrap();
+    let file = exported(home.path(), &e.text(), "md");
+    let words = std::fs::read_to_string(&file).unwrap();
+    assert!(!words.contains('\\'), "{words}");
+    let heading = words.lines().find(|l| l.contains("Tide")).unwrap();
+    assert!(heading.contains("and wind"), "{words}");
+}
