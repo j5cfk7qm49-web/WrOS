@@ -767,3 +767,73 @@ fn unfinished_source_loses_no_words() {
         assert!(text.contains(broken), "{text}");
     }
 }
+
+#[test]
+fn r13_moving_explains_when_escape_is_too_late() {
+    if !shelf_home("boxes::r13_moving_explains_when_escape_is_too_late") {
+        return;
+    }
+    let mut d = box_desk();
+    d.app.completed_move_for_test(d.root.with_extension("new"));
+    d.resize(80, 24);
+    assert!(d.shows("already finished"), "{}", d.screen());
+    assert!(!d.shows("at any time"));
+}
+
+fn detached_at_exit(how: &str) {
+    let mut d = box_desk();
+    d.app.open_source();
+    d.app.paste("*Unfinished");
+    d.app.editor.follow("Newer.");
+    let away = d.root.with_extension("away");
+    match how {
+        "window" => {
+            d.app.prepare_sync_after_close();
+        }
+        "rescue" => {
+            d.app.page_follows_source();
+            assert!(d.app.rescue());
+        }
+        "away" => {
+            fs::rename(&d.root, &away).unwrap();
+            assert!(d.app.try_quit(), "{}", d.app.msg);
+            fs::rename(away, &d.root).unwrap();
+        }
+        _ => assert!(d.app.try_quit(), "{}", d.app.msg),
+    }
+    assert_eq!(d.app.editor.text(), "Newer.");
+    let p = project::Project::load(&d.root).unwrap();
+    grimoire_core::recovery::away::bring_home(&p).unwrap();
+    let items = grimoire_core::recovery::pending(&p);
+    assert!(d.app.clip.contains("*Unfinished"));
+    assert_eq!(items.iter().filter(|i| i.text == d.app.clip).count(), 1);
+    assert!(!p.nodes.iter().any(|n| n.body.contains("*Unfinished")));
+}
+
+#[test]
+fn r13_source_survives_window() {
+    if shelf_home("boxes::r13_source_survives_window") {
+        detached_at_exit("window");
+    }
+}
+
+#[test]
+fn r13_source_survives_quit() {
+    if shelf_home("boxes::r13_source_survives_quit") {
+        detached_at_exit("quit");
+    }
+}
+
+#[test]
+fn r13_source_survives_rescue() {
+    if shelf_home("boxes::r13_source_survives_rescue") {
+        detached_at_exit("rescue");
+    }
+}
+
+#[test]
+fn r13_source_survives_away() {
+    if shelf_home("boxes::r13_source_survives_away") {
+        detached_at_exit("away");
+    }
+}

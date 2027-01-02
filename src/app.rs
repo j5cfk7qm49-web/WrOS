@@ -9077,3 +9077,65 @@ mod spelling_tests {
         assert_eq!(ranked.len(), 3);
     }
 }
+
+#[cfg(test)]
+mod spelling_reload_tests {
+    use super::*;
+
+    fn during_load(delete: bool) {
+        let root = grimoire_core::paths::home().join("Draft");
+        fs::create_dir_all(&root).unwrap();
+        project::scaffold(&root).unwrap();
+        let mut app = App::with(
+            Project::load(&root).unwrap(),
+            Setup {
+                music: music::Config::default(),
+                theme: theme::default_theme(),
+                settings: Settings::default(),
+                background: false,
+            },
+        )
+        .unwrap();
+        app.background = true;
+        app.user_dict = Some(spell::user_dictionary(&grimoire_core::paths::config_dir()));
+        let teach = |app: &mut App| {
+            app.ignore_word("Qwyrk", Ignore::Everywhere);
+            app.ignore_word("Zorblat", Ignore::Book);
+        };
+        if delete {
+            teach(&mut app);
+        }
+        app.load_speller();
+        if delete {
+            app.open_taught();
+            app.on_overlay_key(Key::Delete);
+            app.on_overlay_key(Key::Delete);
+            assert!(matches!(&app.overlay, Overlay::Taught { words, .. } if words.is_empty()));
+        } else {
+            teach(&mut app);
+        }
+        // Deliver the worker's reply only now, regardless of when it finished.
+        let reply = app.speller_rx.take().unwrap().recv().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(reply).unwrap();
+        app.speller_rx = Some(rx);
+        app.tick_speller();
+        for word in ["Qwyrk", "Zorblat"] {
+            assert_eq!(app.speller.as_ref().unwrap().is_correct(word), !delete, "{word}");
+        }
+    }
+
+    #[test]
+    fn r13_teach_during_load() {
+        if crate::ui_tests::shelf_home_exact("app::spelling_reload_tests::r13_teach_during_load") {
+            during_load(false);
+        }
+    }
+
+    #[test]
+    fn r13_delete_during_load() {
+        if crate::ui_tests::shelf_home_exact("app::spelling_reload_tests::r13_delete_during_load") {
+            during_load(true);
+        }
+    }
+}
