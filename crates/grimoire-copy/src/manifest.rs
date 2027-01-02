@@ -1,7 +1,7 @@
 //! What a copy says of itself, and which names it may use.
 
 use crate::device::Device;
-use crate::shelf::{Mark, Result, Shelf, Trouble};
+use crate::shelf::{Entry, Mark, Result, Shelf, Trouble};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
@@ -109,29 +109,34 @@ impl Manifest {
         Ok(out)
     }
 
-    /// Get it from where it's kept.
+    /// Get it from where it's kept. There can be several with its name.
     pub(crate) fn get(
         shelf: &dyn Shelf,
         folder: &str,
         device: &str,
         name: &str,
-        size: u64,
+        there: &[Entry],
     ) -> Result<Manifest> {
+        // Its own checksum is in its name.
+        let mark = manifest_parts(name).map(|(_, mark)| mark);
+        let good =
+            |e: &&Entry| (e.sha256.as_deref().zip(mark)).is_some_and(|(s, m)| s.starts_with(m));
+        let one = there.iter().find(good);
+        let sum = one.and_then(|e| e.sha256.as_deref());
+        let size = one.or(there.last()).map_or(0, |e| e.size);
         let too_big = || Trouble::Damaged("the list of a copy is too big".into());
         if size > MOST {
             return Err(too_big());
         }
         let dir = tempfile::tempdir().map_err(|e| Trouble::Here(e.to_string()))?;
         let to = dir.path().join("copy.json");
-        shelf.get(&format!("{folder}/{device}/{name}"), size, &to)?;
+        shelf.get_matching(&format!("{folder}/{device}/{name}"), size, &to, sum)?;
         let here = |e: std::io::Error| Trouble::Here(e.to_string());
         // What arrived can be bigger than what was listed.
         if fs::metadata(&to).map_err(here)?.len() > MOST {
             return Err(too_big());
         }
         let bytes = fs::read(&to).map_err(here)?;
-        // Its own checksum is in its name.
-        let mark = manifest_parts(name).map(|(_, mark)| mark);
         if mark.is_none_or(|mark| !Mark::of_bytes(&bytes).sha256.starts_with(mark)) {
             let why = "the list of what's in this copy is damaged";
             return Err(Trouble::Damaged(why.into()));

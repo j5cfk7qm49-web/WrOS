@@ -905,6 +905,11 @@ class Service:
             raise CopyTrouble('here', 'There is not enough free space on this laptop.')
         with tempfile.TemporaryDirectory(prefix='.wros-copy-', dir=parent) as temp:
             staged = Path(temp) / 'download'
+            if not size and sha256 == hashlib.sha256().hexdigest():
+                # Nothing is in it, whatever else has its name on Drive.
+                staged.touch()
+                publish_new(staged, pinned)
+                return {}
             try:
                 found = self.copy_rclone('copyto', at, str(staged), '--max-transfer', f'{room}b',
                                          '--cutoff-mode', 'hard', size=size)

@@ -170,9 +170,9 @@ impl There<'_> {
     }
 
     fn manifest(&self, device: &str, name: &str) -> Result<Manifest> {
-        let size = self.files.get(&format!("{device}/{name}"));
-        let size = size.and_then(|all| all.first()).map_or(0, |e| e.size);
-        Manifest::get(self.shelf, &self.folder, device, name, size)
+        let there = self.files.get(&format!("{device}/{name}"));
+        let there = there.map_or(&[][..], Vec::as_slice);
+        Manifest::get(self.shelf, &self.folder, device, name, there)
     }
 }
 

@@ -1871,7 +1871,10 @@ fn md_paragraphs(s: &str, pictures: &Pictures) -> String {
         for (i, block) in blocks.iter().enumerate() {
             let said = match block {
                 Block::Break => "\\#".into(),
-                Block::Heading(text) => format!("### {text}"),
+                Block::Heading(text) => match text.split_once('\n') {
+                    Some((first, more)) => format!("### {first}\n{}", md_literal_starts(more)),
+                    None => format!("### {text}"),
+                },
                 Block::Para(text) => md_literal_starts(text),
                 // The Markdown file is in a folder of its own.
                 Block::Picture(found, _) if pictures.find(found.file).is_some() => {

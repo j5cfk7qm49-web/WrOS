@@ -644,7 +644,13 @@ impl Store {
             return Ok(());
         }
         let path = self.storage_path().join(CHANGES);
-        let size = fs::metadata(&path).map_or(0, |m| m.len());
+        // Writing to a pipe there would wait for a reader, and through a link
+        // it would change another file. A whole book takes the place of both.
+        let size = match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() => m.len(),
+            Ok(_) => return self.snapshot(),
+            Err(_) => 0,
+        };
         if size != self.changes || size > TOGETHER {
             return self.snapshot();
         }

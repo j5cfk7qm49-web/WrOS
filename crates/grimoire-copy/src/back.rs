@@ -44,16 +44,13 @@ pub fn look(shelf: &dyn Shelf) -> Result<Looked> {
         }
         for (folder, files) in folders {
             for (at, entries) in &files {
-                let Some(entry) = entries.last() else {
-                    continue;
-                };
                 let Some((device, name)) = at.split_once('/') else {
                     continue;
                 };
                 if manifest_parts(name).is_none() {
                     continue;
                 }
-                match Manifest::get(shelf, &folder, device, name, entry.size) {
+                match Manifest::get(shelf, &folder, device, name, entries) {
                     Ok(manifest) => {
                         let gone = |f: &&Held| {
                             !files
