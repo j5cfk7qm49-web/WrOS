@@ -862,11 +862,14 @@ mod tests {
         let mut left = Vec::new();
         collect(&folder(&root), &mut left).unwrap();
         left.retain(|f| f.extension().is_some_and(|e| e == "md"));
-        assert_eq!(left, [PathBuf::new(); 0]);
+        assert!(left.is_empty(), "{left:?}");
         assert!(keep_apart(&p, "Note", "Lamp oil").is_ok());
         let mut kept = Vec::new();
         collect(&folder(&root), &mut kept).unwrap();
-        assert!(kept.iter().any(|f| f.extension().is_some_and(|e| e == "md")));
+        assert!(
+            kept.iter()
+                .any(|f| f.extension().is_some_and(|e| e == "md"))
+        );
     }
 
     #[test]
