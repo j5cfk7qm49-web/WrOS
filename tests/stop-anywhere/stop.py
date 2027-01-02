@@ -488,7 +488,8 @@ def judge(look, before, after, said, work, again=None):
             out.append(f"doubled: {w} in {sorted(map(str, there))}")
         # These retries ask for a specific destination. A relative move
         # can instead move the same item one more step.
-        if again and work in ("rename", "trash", "trash-back", "home"):
+        if again and work in ("rename", "trash", "trash-back", "home", "part-rename", "part-trash",
+                              "part-back"):
             if there != will.get(w):
                 out.append(f"elsewhere: {w} in {list(there)}")
             continue

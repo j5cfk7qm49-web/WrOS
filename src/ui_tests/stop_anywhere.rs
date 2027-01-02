@@ -138,6 +138,28 @@ fn small_project(root: &Path) {
     put(root.join(".grimoire/progress.toml"), "");
 }
 
+/// Parts with chapters in them, for the work on whole folders, and things in
+/// them that aren't scenes.
+fn with_parts(root: &Path) {
+    let at = root.join("manuscript");
+    for (file, title, words) in [
+        ("03-Deep/01-Reef/01-Coral.md", "Coral", "coral611 red612."),
+        ("03-Deep/01-Reef/02-Eel.md", "Eel", "eel613 hid614."),
+        ("03-Deep/02-Cave/01-Bat.md", "Bat", "bat615 slept616."),
+        ("04-Shore/01-Sand/01-Crab.md", "Crab", "crab617 ran618."),
+    ] {
+        put(
+            at.join(file),
+            &format!("---\ntitle: {title}\n---\n\n{words}\n"),
+        );
+    }
+    put(at.join("03-Deep/01-Reef/map.txt"), "not a scene");
+    put(
+        root.join("notes/Ways.md"),
+        "ways619 to [[Coral]] and [[Bat]] and [[Crab]].\n",
+    );
+}
+
 fn start(root: PathBuf) -> Desk {
     let setup = Setup {
         music: music::Config::default(),
@@ -346,6 +368,9 @@ fn setup(work: &str) {
         _ => lamp(),
     };
     small_project(&root);
+    if work.starts_with("part-") {
+        with_parts(&root);
+    }
     if !matches!(work, "convert") {
         crate::book_file::give(&root).unwrap();
     }
@@ -375,6 +400,16 @@ fn setup(work: &str) {
             assert!(pick(&mut d, "Storm"));
             d.key(KeyCode::Char('d'));
             d.key(KeyCode::Char('y'));
+        }
+        "part-back" => {
+            for title in ["Cave", "Deep"] {
+                assert!(pick(&mut d, title));
+                d.key(KeyCode::Char('d'));
+                d.key(KeyCode::Char('y'));
+            }
+            // Another part has the number by then.
+            assert!(pick(&mut d, "Shore"));
+            d.app.move_selected(true);
         }
         _ => {}
     }
@@ -594,6 +629,43 @@ fn work(work: &str) {
                 if pick(&mut d, title) && !d.app.selection_in_trash() {
                     d.key(KeyCode::Char('d'));
                     d.key(KeyCode::Char('y'));
+                    said(&d);
+                }
+            }
+        }
+        // The same with parts, and with a chapter that goes to another part.
+        "part-move" => {
+            for (title, up) in [("Cave", false), ("Shore", true), ("Deep", true)] {
+                if pick(&mut d, title) {
+                    d.app.move_selected(up);
+                    said(&d);
+                    d.draw();
+                }
+            }
+        }
+        "part-rename" => {
+            for (title, to) in [("Deep", "Depth"), ("Reef", "Reefs"), ("Shore", "Coast")] {
+                if pick(&mut d, title) {
+                    d.key(KeyCode::Char('r'));
+                    d.typed(to);
+                    d.key(KeyCode::Enter);
+                    said(&d);
+                }
+            }
+        }
+        "part-trash" => {
+            for title in ["Cave", "Deep"] {
+                if pick(&mut d, title) && !d.app.selection_in_trash() {
+                    d.key(KeyCode::Char('d'));
+                    d.key(KeyCode::Char('y'));
+                    said(&d);
+                }
+            }
+        }
+        "part-back" => {
+            for title in ["Deep", "Cave"] {
+                if pick(&mut d, title) && d.app.selection_in_trash() {
+                    d.app.restore_selected();
                     said(&d);
                 }
             }
