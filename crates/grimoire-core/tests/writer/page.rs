@@ -298,6 +298,7 @@ impl<H: Hands> Page<'_, H> {
         let mut trial = self.hands.editor().clone();
         trial.delete_selection();
         let wish = want.text.get(trial.cy).cloned();
+        let cut = want.caret.1;
         let (broke, drawn) = (want.broke, want.drawn);
         let below = want.text.iter().skip(trial.cy + 1);
         let breaks = below.take_while(|p| p.letters.is_empty() && p.goes_on);
@@ -307,10 +308,25 @@ impl<H: Hands> Page<'_, H> {
         (now.broke, now.drawn, now.breaks) = (broke, drawn, breaks);
         if let (Some(wish), Some(is)) = (wish, now.text.get_mut(trial.cy))
             && half(&wish)
-            && wish.words() == is.words()
         {
-            for (is, wish) in is.letters.iter_mut().zip(wish.letters) {
-                is.look = wish.look.or(is.look);
+            if wish.words() == is.words() {
+                for (is, wish) in is.letters.iter_mut().zip(wish.letters) {
+                    is.look = wish.look.or(is.look);
+                }
+            } else if starless(&wish) == starless(is) {
+                // Stars that showed on one side are in the look of both now.
+                // What the other side looked like is known all the same.
+                let sign = |l: &Letter| "*\\".contains(l.c);
+                let sides = wish.letters.split_at(cut.min(wish.letters.len()));
+                let looks = [sides.0, sides.1].into_iter().flat_map(|side| {
+                    let clear = !side.iter().any(sign);
+                    let side = side.iter().filter(move |l| !sign(l));
+                    side.map(move |l| l.look.filter(|_| clear))
+                });
+                let is = is.letters.iter_mut().filter(|l| !sign(l));
+                for (is, look) in is.zip(looks) {
+                    is.look = look.or(is.look);
+                }
             }
         }
         Ok(now)
