@@ -276,6 +276,33 @@ fn unclear_at(p: &Para, k: usize) -> bool {
     unclear(&word)
 }
 
+/// The stars that show on a line, and those that its italics and bold stand for.
+fn stars(p: &Para) -> (usize, usize) {
+    let mut hidden = 0;
+    let mut now = [false; 2];
+    let looks = p.letters.iter().map(|l| l.look);
+    for look in looks.chain([Some([false; 2])]) {
+        let look = look.unwrap_or(now);
+        hidden += usize::from(look[0] != now[0]) + 2 * usize::from(look[1] != now[1]);
+        now = look;
+    }
+    (p.letters.iter().filter(|l| l.c == '*').count(), hidden)
+}
+
+/// A word half in italics shows its stars, and a line that's parted between them
+/// makes a whole word of each half. So one star can go from a line whose other
+/// one turns into italics in the next. None may be lost or made by that.
+fn stars_parted(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> bool {
+    let all = |text: &Text| {
+        let touched = text.iter().zip(touch).filter(|(_, t)| **t != Touch::No);
+        touched
+            .map(|(p, _)| stars(p))
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    };
+    let (is, was) = (all(page), all(want));
+    want.len() > before.len() && is.0 < was.0 && is.0 + is.1 == was.0 + was.1
+}
+
 pub fn starless(p: &Para) -> String {
     p.words().replace(['*', '\\'], "")
 }
@@ -299,6 +326,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
         )
     };
     let list = |b: Block| matches!(b, Block::Number(_));
+    let parted = stars_parted(page, want, touch, before);
     let mut last = 0;
     let (mut continued, mut drawn) = (false, false);
     for i in 0..page.len().max(want.len()) {
@@ -401,7 +429,7 @@ pub fn agree(page: &Text, want: &Text, touch: &[Touch], before: &Text) -> Result
             // And only come from there.
             let sure = |p: &Para| p.letters.iter().all(|l| l.look == Some([false; 2]));
             starless(p) == starless(&w)
-                && !(plain(p) && stars(p) < stars(&w))
+                && !(plain(p) && stars(p) < stars(&w) && !parted)
                 && !(sure(&w) && stars(p) > stars(&w))
         } else {
             p.words() == w.words()
