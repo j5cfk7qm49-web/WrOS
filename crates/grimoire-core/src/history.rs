@@ -339,6 +339,11 @@ enum Moving {
     /// They have, and now it's their histories' turn. `true`: those have all
     /// left where they were, and there's room where they go.
     Histories(Vec<Carried>, bool),
+    /// Scenes as above, while histories of an earlier move still wait for room.
+    Both(
+        Vec<Carried>,
+        Vec<(PathBuf, PathBuf, Option<crate::recovery::Which>)>,
+    ),
 }
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
@@ -451,16 +456,21 @@ pub(crate) fn while_moving<T>(
     {
         anyhow::bail!("Some history could not move. Check access to the project and try again.");
     }
+    // What isn't there doesn't move, and has nothing to tell it by later.
     let moves: Vec<_> = (renames.iter())
         .map(|(from, to)| (from.clone(), to.clone(), crate::recovery::which(from)))
+        .filter(|(from, _, is)| is.is_some() || from.symlink_metadata().is_ok())
         .collect();
     let follow = !carried(&root, renames).is_empty();
-    // The note about histories that wait for room stays. Without one of its own
-    // this move is only less safe from a power cut.
-    if follow && still_waiting(&root).is_empty() {
+    // The note about histories that wait for room stays if this one can't be
+    // written. Then the move is only less safe from a power cut.
+    let waiting = still_waiting(&root);
+    if follow || !waiting.is_empty() {
         let rel = |path: &Path| path.strip_prefix(&root).unwrap_or(path).to_path_buf();
         let moves = moves.iter().map(|(from, to, is)| (rel(from), rel(to), *is));
-        if !note(&root, &Moving::Scenes(moves.collect())) {
+        if !waiting.is_empty() {
+            note(&root, &Moving::Both(waiting, moves.collect()));
+        } else if !note(&root, &Moving::Scenes(moves.collect())) {
             drop_note(&root);
         }
     }
@@ -548,7 +558,9 @@ fn drop_note(root: &Path) {
 fn still_waiting(root: &Path) -> Vec<Carried> {
     let log = root.join(".grimoire/history").join(MOVING);
     let bytes = crate::atomic::read_ordinary(&log).unwrap_or_default();
-    let Ok(Moving::Histories(mut all, true)) = serde_json::from_slice(&bytes) else {
+    let (Ok(Moving::Histories(mut all, true)) | Ok(Moving::Both(mut all, _))) =
+        serde_json::from_slice(&bytes)
+    else {
         return Vec::new();
     };
     all.retain(|one| waits(root, one));
@@ -577,7 +589,7 @@ fn finish(root: &Path) {
         return;
     };
     match serde_json::from_slice(&bytes) {
-        Ok(Moving::Scenes(moves)) => {
+        Ok(Moving::Scenes(moves) | Moving::Both(_, moves)) => {
             let moves = (moves.into_iter())
                 .map(|(from, to, is)| (root.join(from), root.join(to), is))
                 .collect();

@@ -77,6 +77,8 @@ pub fn forget(root: &Path, texts: &BTreeMap<String, String>, write: bool) -> Res
         store.update(|all| {
             for pin in all.pins.iter_mut().filter(|pin| old(pin)) {
                 pin.anchor = None;
+                // Without one it can't hold on to anything.
+                pin.mode = pins::Mode::Free;
             }
             Ok(())
         })?;

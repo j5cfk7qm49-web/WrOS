@@ -1578,10 +1578,14 @@ pub(crate) fn insert_pasted(text: &str, x: usize, typed: &str, look: Look, at: A
     if new.cells.is_empty()
         || new.cells.iter().all(|c| c.look == PLAIN)
             && !pairs_up(&line, &new, &simply.line, look, at)
-        || new.goes_on
         || x < line.front
     {
         return simply;
+    }
+    if let Some(words) = typed.strip_suffix('\\').filter(|_| new.goes_on) {
+        // The words first. Then the sign that the paragraph goes on.
+        let made = insert_pasted(text, x, words, look, at);
+        return insert(&made.line, made.x, "\\", look, at);
     }
     for cell in &mut new.cells {
         if cell.look == PLAIN {
@@ -1827,7 +1831,14 @@ pub fn all_look(line: &Line, cells: Range<usize>, which: usize) -> bool {
     let mut words = words()
         .filter(|c| !prose || c.kind != Kind::Note)
         .peekable();
-    words.peek().is_some() && words.all(|c| c.look[which])
+    if words.peek().is_none() {
+        // No words, and maybe a source, which can have a look too.
+        let mut whole = (line.cells[cells].iter())
+            .filter(|c| c.kind.whole())
+            .peekable();
+        return whole.peek().is_some() && whole.all(|c| c.look[which]);
+    }
+    words.all(|c| c.look[which])
 }
 
 /// These cells in italics or in bold, or not any more. The line, and where
@@ -2212,8 +2223,8 @@ mod tests {
     fn pasted_stars_stay_stars_before_a_line_that_goes_on() {
         for (text, typed, shown, look) in [
             ("*", "word*\\", "*word*", "......"),
-            ("*", "*word*\\", "*word", ".IIII"),
-            ("One ", "*word*\\", "One word", "....IIII"),
+            ("*", "*word*\\", "*word", ".iiii"),
+            ("One ", "*word*\\", "One word", "....iiii"),
             ("One ", "two\\", "One two", "......."),
         ] {
             let x = text.chars().count();
