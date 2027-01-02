@@ -5774,14 +5774,14 @@ impl App {
             && self.editor.text() != self.project.nodes[i].body
         {
             let body = self.project.nodes[i].body.clone();
-            self.editor.set_text(&body);
+            self.editor.reread(&body);
         }
         // Unsaved node bodies may have been carried across the reload.
         if let Some(other) = &mut self.views.other
             && let Some(i) = other.open
             && other.editor.text() != self.project.nodes[i].body
         {
-            other.editor.set_text(&self.project.nodes[i].body);
+            other.editor.reread(&self.project.nodes[i].body);
         }
         self.refresh_visible();
         self.refresh_names();

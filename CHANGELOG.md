@@ -16,6 +16,7 @@
 - On the graphical desk, a keyboard layout you try in *Settings* works at once. Before, the keys changed only at your next sign-in.
 - Delete the scene you have open, and *Edit › Undo* brings it back, just like `Ctrl-Z`. Before, it asked you to open a scene first.
 - Replace a word in the whole project, delete a scene or chapter and undo both: the old word comes back everywhere. Before, a scene that had been in the Trash could keep the new one.
+- After you add, move or delete something in the outline, `Ctrl-Z` in the open scene takes back your last words at once. Before, the first press could do nothing.
 - If *Project Format* changes in another program while you write in it, your version stands right under it in the outline, and *Settle conflicts…* lists it. Before, WrOS kept your words in a file but never showed it.
 - You can add a footnote to a line that starts with a private note. The check before an export looks at such a line too, for links that lead nowhere, missing footnotes and TKs. Before, WrOS took the line for code.
 - You can delete a project you have written in from the list of projects. Before, WrOS took its history for another project inside it and left it alone.

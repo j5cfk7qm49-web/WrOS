@@ -491,6 +491,20 @@ impl Editor {
     pub fn set_text(&mut self, text: &str) {
         self.set_text_as(text, Origin::Programmatic);
     }
+
+    /// What the scene's file says now. Only an empty line more or less at its
+    /// end is no step to undo: nobody would see what that step takes back.
+    pub fn reread(&mut self, text: &str) {
+        let end = |t: &str| t.trim_end_matches('\n').len();
+        let now = self.text();
+        if now[..end(&now)] == text[..end(text)] {
+            self.revision = self.revision.saturating_add(1);
+            self.adopt_text(text);
+        } else {
+            self.set_text(text);
+        }
+    }
+
     /// Take on a text that is being typed somewhere else (the source of this
     /// scene). Only what differs counts as typed, a word is one step to undo
     /// as it is here, and the cursor goes to where it was typed.
