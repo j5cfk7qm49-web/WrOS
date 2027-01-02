@@ -70,6 +70,18 @@ pub fn save(settings: &Path, choice: LidClose) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_pipe_cannot_supply_a_lid_setting() {
+        use std::io::Write;
+        use std::os::fd::AsRawFd;
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(br#"{"lid":"nothing"}"#).unwrap();
+        drop(writer);
+        let path = PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
+        assert_eq!(load(&path), LidClose::LockAndSleep);
+    }
+
     #[test]
     fn the_choice_survives_a_save_and_odd_files_mean_the_default() {
         let dir = std::env::temp_dir().join(format!("wros-lid-{}", std::process::id()));
