@@ -547,6 +547,8 @@ pub(crate) struct EpubCaptureForm {
     title: Editor,
     credits: Editor,
     section: Editor,
+    /// The fields as the form opened with them.
+    given: [String; 5],
 }
 
 pub(crate) struct NewCapture<'a> {
@@ -575,7 +577,7 @@ impl EpubCaptureForm {
             editor.scene_end();
             editor
         };
-        Self {
+        let mut form = Self {
             target: EpubSourceTarget {
                 edition: capture.edition,
                 media_sha256: capture.media_sha256.to_owned(),
@@ -593,7 +595,10 @@ impl EpubCaptureForm {
             title: field(title, MAX_TITLE_BYTES),
             credits: field(&credits, MAX_CREDITS_BYTES),
             section: field(capture.section.as_deref().unwrap_or(""), MAX_SECTION_BYTES),
-        }
+            given: Default::default(),
+        };
+        form.given = form.texts();
+        form
     }
 
     /// **Shift-E** in Outline: the saved note's words and labels, with its
@@ -605,7 +610,7 @@ impl EpubCaptureForm {
             editor
         };
         let display = &reference.display;
-        Self {
+        let mut form = Self {
             target: reference.target.clone(),
             locator: reference.locator.clone(),
             capture: reference.capture.clone(),
@@ -622,7 +627,26 @@ impl EpubCaptureForm {
             title: field(&display.title, MAX_TITLE_BYTES),
             credits: field(&display.credits, MAX_CREDITS_BYTES),
             section: field(display.section.as_deref().unwrap_or(""), MAX_SECTION_BYTES),
-        }
+            given: Default::default(),
+        };
+        form.given = form.texts();
+        form
+    }
+
+    fn texts(&self) -> [String; 5] {
+        [
+            &self.note,
+            &self.quote,
+            &self.title,
+            &self.credits,
+            &self.section,
+        ]
+        .map(Editor::text)
+    }
+
+    /// The words typed here that aren't saved.
+    pub(crate) fn unsaved(&self) -> Option<String> {
+        crate::app::read::pdf::capture::typed_since(self.texts(), &self.given)
     }
 
     pub(crate) fn reference(&self) -> (String, EpubSourceReference) {

@@ -44,9 +44,33 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Focuses, swaps, equalises, splits, resizes or closes open views on the graphical desk.",
             "the-graphical-desk",
         ),
+        Action::Side(crate::palette::Side::Desks) => (
+            "Goes to another desk with views of its own, or takes this view there or to the next screen.",
+            "the-graphical-desk",
+        ),
         Action::Side(crate::palette::Side::ThisProject) => (
             "Where the project is kept, saving a copy, and setting its goals.",
             "books",
+        ),
+        Action::Side(crate::palette::Side::Format) => (
+            "Makes the paragraph at the cursor a heading, a quotation or a list, or sets it in the middle or on the right.",
+            "writing",
+        ),
+        Action::Side(crate::palette::Side::WritingView) => (
+            "Other ways to look at the scene: the page as it will print, its source, another scene beside it, a second document.",
+            "writing",
+        ),
+        Action::Page => (
+            "The chapter as it will print. Type, select and click on it as in the text. Again to go back.",
+            "writing",
+        ),
+        Action::PageBeside => (
+            "The page as it will print, beside the text. It follows the cursor. Again to close it.",
+            "writing",
+        ),
+        Action::Source => (
+            "The scene as Typst, the language that makes the printed page. What you change there changes on the page.",
+            "writing",
         ),
         Action::Side(crate::palette::Side::Revision) => (
             "Notes and TKs, footnotes, names, continuity, milestones and the revision dashboard.",
@@ -188,11 +212,26 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "outline",
         ),
         Action::Italic => (
-            "Italics on the selected words, or the word at the cursor. Again takes them off. They're *stars* in the file.",
+            "Italics on the selected words, or the word at the cursor. Again takes them off.",
             "writing",
         ),
         Action::Bold => (
-            "Bold on the selected words, or the word at the cursor. Again takes it off. It's **double stars** in the file.",
+            "Bold on the selected words, or the word at the cursor. Again takes it off.",
+            "writing",
+        ),
+        Action::Format(to) => (
+            match to {
+                crate::app::page::Format::Plain => {
+                    "Makes the paragraph at the cursor, or the selected ones, ordinary text again."
+                }
+                crate::app::page::Format::NewLine => {
+                    "Goes on in a new line without starting a new paragraph."
+                }
+                crate::app::page::Format::Quote => {
+                    "For a quotation, a poem or a letter. Each line stays a line. Again makes it ordinary text."
+                }
+                _ => "For the paragraph at the cursor, or the selected ones. Again takes it back.",
+            },
             "writing",
         ),
         Action::MoveUp => (
@@ -240,6 +279,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         Action::NotesList => (
             "Every note and TK (your mark for \"fill this in later\") in the project, in one list.",
             "notes",
+        ),
+        Action::InsertPicture => (
+            "Put a picture after this paragraph, with words under it. It prints in every export.",
+            "writing",
         ),
         Action::InsertFootnote => (
             "Create a unique Markdown footnote reference at the cursor and begin its definition. Undo restores the scene.",
@@ -331,6 +374,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "Shows the project folder, sync and backup status. Opens the folder or moves the project into the projects folder.",
             "books",
         ),
+        Action::ForgetHistory => (
+            "Clears what this project said before, here and on Google Drive. What it says now stays. It shows what goes, and asks first.",
+            "history",
+        ),
         Action::SaveCopy => (
             "The whole project as one .zip, named for the project and today. Keep it somewhere safe or send it.",
             "books",
@@ -355,9 +402,29 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
             "In focus mode, keeps the line you're writing near the middle of the screen.",
             "focus",
         ),
+        Action::Formatting => (
+            "Shows italics as italics and headings as headings while you type, or the signs that make them.",
+            "writing",
+        ),
+        Action::Headings => (
+            "Headings while you type: bold, twice as large, or in the book's font. The text console has bold ones.",
+            "writing",
+        ),
+        Action::TreeBeside => (
+            "Keeps the outline beside the page while you write, or gives the chapter the screen until you press Tab.",
+            "writing",
+        ),
         Action::ManuscriptLook => (
             "How the exported manuscript looks: the font, paper, spacing and chapter headings.",
             "compile",
+        ),
+        Action::PaperbackLook => (
+            "How the printed book looks: the page size, the font and the size of the text.",
+            "paperback",
+        ),
+        Action::EbookDetails => (
+            "What a shop asks about the ebook: a cover, a description, an ISBN and so on.",
+            "paperback",
         ),
         Action::AuthorDetails => (
             "Your name and contact details, for the manuscript's title page.",
@@ -365,6 +432,10 @@ pub fn about_row(action: &Action, part: &str) -> (String, &'static str) {
         ),
         Action::Help => (
             "Everything WrOS does, in plain words. Type to search it.",
+            "getting-started",
+        ),
+        Action::Welcome => (
+            "The page WrOS opened with the first time: a few ways to begin.",
             "getting-started",
         ),
         Action::About => (

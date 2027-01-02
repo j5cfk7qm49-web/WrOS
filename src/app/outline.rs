@@ -37,6 +37,7 @@ pub(super) mod commands;
 mod connections;
 mod export_bundle;
 mod export_markdown;
+mod inspector;
 mod placements;
 mod query_editor;
 mod schema;
@@ -56,23 +57,51 @@ pub enum DeskView {
     Read,
     Outline,
     Study,
+    /// The scene F11 opens, in a tile of its own.
+    Second,
+    Help,
+    Tutorial,
+    Music,
+    Pins,
 }
 
 impl DeskView {
-    pub const ALL: [Self; 4] = [Self::Write, Self::Read, Self::Outline, Self::Study];
+    pub const ALL: [Self; 9] = [
+        Self::Write,
+        Self::Read,
+        Self::Outline,
+        Self::Study,
+        Self::Second,
+        Self::Help,
+        Self::Tutorial,
+        Self::Music,
+        Self::Pins,
+    ];
+    /// The four with a tile on the bar and a key, always.
+    pub const MAIN: [Self; 4] = [Self::Write, Self::Read, Self::Outline, Self::Study];
 
-    pub(super) fn label(self) -> &'static str {
+    /// Does it edit the project's scenes?
+    pub(crate) fn writes(self) -> bool {
+        matches!(self, Self::Write | Self::Second)
+    }
+
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Write => "Write",
             Self::Read => "read",
             Self::Outline => "Outline",
             Self::Study => "Study",
+            Self::Second => "Second editor",
+            Self::Help => "Help",
+            Self::Tutorial => "Tutorial",
+            Self::Music => "Music",
+            Self::Pins => "Pins",
         }
     }
 
     pub fn from_shortcut(c: char) -> Option<Self> {
         let index = c.to_digit(10)?.checked_sub(1)?;
-        Self::ALL.get(index as usize).copied()
+        Self::MAIN.get(index as usize).copied()
     }
 }
 
@@ -116,6 +145,8 @@ pub struct CommonplaceDesk {
 
 struct Outline {
     date: NaiveDate,
+    /// Of the list, or of what lies over it.
+    width: u16,
     location: Location,
     ancestors: Vec<Location>,
     rows: Vec<OutlineRow>,
@@ -127,6 +158,8 @@ struct Outline {
     draft: Option<Draft>,
     card_draft: Option<cards::CardDraftBox>,
     prompt: Option<Prompt>,
+    /// The details beside the list.
+    inspector: inspector::Inspector,
     details: Option<Vec<String>>,
     /// The note the details show, and which page of its routes.
     details_node: Option<NodeId>,
@@ -162,6 +195,19 @@ struct Location {
     /// The placement this page was opened through, for its route.
     via: Option<PlacementId>,
     unfiled: bool,
+}
+
+/// Close what is open in `slot` once `keep` has its unsaved words. False if it has to stay.
+pub(super) fn put_away<T>(
+    slot: &mut Option<T>,
+    unsaved: impl Fn(&T) -> Option<String>,
+    keep: &mut impl FnMut(Option<String>) -> bool,
+) -> bool {
+    let kept = slot.as_ref().is_none_or(|open| keep(unsaved(open)));
+    if kept {
+        *slot = None;
+    }
+    kept
 }
 
 struct Prompt {
@@ -313,6 +359,15 @@ impl CommonplaceDesk {
             .as_ref()
             .map(|(store, _)| store.clone())
             .unwrap_or_else(default_commonplace_path)
+    }
+
+    /// Where the places in books are kept.
+    pub(super) fn reading_data(&self) -> PathBuf {
+        #[cfg(all(test, target_os = "linux"))]
+        if let Some(data) = self.read.test_data() {
+            return data;
+        }
+        grimoire_core::paths::data_dir()
     }
 
     pub(super) fn store_exists(&self) -> bool {
@@ -476,6 +531,36 @@ impl CommonplaceDesk {
         if self.store.as_ref().is_some_and(PagedBrain::needs_reopen) {
             self.store = None;
         }
+    }
+
+    /// Nothing was written in it yet: at most empty days are there.
+    pub(super) fn has_nothing(&mut self) -> bool {
+        let writing = |o: &Outline| o.draft.is_some() || o.card_draft.is_some();
+        let writing = [&self.outline, &self.other_outline]
+            .into_iter()
+            .any(|o| o.as_ref().is_some_and(writing));
+        let Ok(store) = self.open_store() else {
+            return false;
+        };
+        let works = store.library_works_with_count(&Default::default(), 0, 1);
+        let rows = store.children(None, 0, 120);
+        let bare = |row: &OutlineRow| {
+            !matches!(row.id, NodeId::Note(_)) && !row.has_children && row.body.trim().is_empty()
+        };
+        !writing
+            && works.is_ok_and(|(_, n)| n == 0)
+            && rows.is_ok_and(|rows| rows.len() < 120 && rows.iter().all(bare))
+    }
+
+    /// Let go of the library, so that another can take its place.
+    pub(super) fn let_go(&mut self) {
+        self.store = None;
+        self.outline = None;
+        self.other_outline = None;
+        self.active_side = false;
+        self.side_visible = false;
+        self.side_area = Rect::default();
+        first_saved().remove(&self.commonplace_path());
     }
 
     pub(crate) fn open_store(&mut self) -> anyhow::Result<&mut PagedBrain> {
@@ -1068,6 +1153,9 @@ impl CommonplaceDesk {
     }
 
     pub(super) fn click(&mut self, x: u16, y: u16) {
+        if self.inspector_click(x, y) {
+            return;
+        }
         let Some(outline) = &mut self.outline else {
             return;
         };
@@ -1099,6 +1187,33 @@ impl CommonplaceDesk {
 }
 
 impl Outline {
+    /// See [`App::put_away_notes`].
+    fn put_away_notes(
+        &mut self,
+        drafts: bool,
+        keep: &mut impl FnMut(Option<String>) -> bool,
+    ) -> bool {
+        let mut safe = true;
+        #[cfg(target_os = "linux")]
+        {
+            let pdf = super::read::pdf::capture::CaptureForm::unsaved;
+            safe &= put_away(&mut self.pdf_edit, pdf, keep);
+            let epub = super::read::epub_capture::EpubEdit::unsaved;
+            safe &= put_away(&mut self.epub_edit, epub, keep);
+        }
+        if drafts {
+            let rows = &self.rows;
+            let note = |draft: &Draft| {
+                let text = draft.editor.text();
+                let saved = |row: &OutlineRow| Some(row.id) == draft.node && row.body == text;
+                (!text.trim().is_empty() && !rows.iter().any(saved)).then_some(text)
+            };
+            safe &= put_away(&mut self.draft, note, keep);
+            safe &= put_away(&mut self.card_draft, cards::CardDraftBox::unsaved, keep);
+        }
+        safe
+    }
+
     pub(super) fn has_source_edit(&self) -> bool {
         #[cfg(target_os = "linux")]
         {
@@ -1130,6 +1245,7 @@ impl Outline {
         let (rows, placements, has_more) = page(store, &location)?;
         Ok(Self {
             date,
+            width: 0,
             location,
             ancestors: Vec::new(),
             rows,
@@ -1139,6 +1255,7 @@ impl Outline {
             draft: None,
             card_draft: None,
             prompt: None,
+            inspector: Default::default(),
             details: None,
             details_node: None,
             details_page: 0,
@@ -1190,6 +1307,7 @@ impl Outline {
         self.placements = placements;
         self.has_more = has_more;
         self.refresh_backlinks(store);
+        self.inspector.look_again();
         self.details = None;
         self.clear_details_page();
         Ok(())
@@ -1259,6 +1377,19 @@ fn page(store: &mut PagedBrain, location: &Location) -> anyhow::Result<Page> {
     Ok((rows, placements, has_more))
 }
 
+/// A note's title as the list shows it, without its source.
+fn shown_title(body: &str) -> String {
+    match parse_note_body(body) {
+        ParsedNote::Plain(_) => match super::read::epub_capture::outline_line(body) {
+            Some((words, _)) => note_title(&words).to_owned(),
+            None => note_title(body).to_owned(),
+        },
+        ParsedNote::Valid { visible_text, .. } | ParsedNote::Invalid { visible_text, .. } => {
+            note_title(&visible_text).to_owned()
+        }
+    }
+}
+
 fn note_title(body: &str) -> &str {
     body.lines()
         .map(str::trim)
@@ -1268,7 +1399,42 @@ fn note_title(body: &str) -> &str {
 
 impl App {
     pub fn desk_accepts_input(&self) -> bool {
-        self.desk_view != DeskView::Write || self.commonplace.active_side
+        match self.desk_view {
+            DeskView::Write => self.commonplace.active_side,
+            DeskView::Second => self
+                .view_open(grimoire_core::documents::Pane::Secondary)
+                .is_none(),
+            _ => true,
+        }
+    }
+
+    /// Nothing is typed in the list or in Connections, but Ctrl-Z takes back
+    /// the last change there.
+    pub(super) fn has_outline_undo(&self) -> bool {
+        use export_markdown::MarkdownExportState::ConfirmReplace;
+        if !self.outline_actions_available()
+            || self.has_active_desk_editor()
+            || matches!(
+                self.commonplace.markdown_export,
+                Some(ConfirmReplace { .. })
+            )
+        {
+            return false;
+        }
+        let Some(outline) = &self.commonplace.outline else {
+            return false;
+        };
+        // It could change what the question is about.
+        if outline.confirm.is_some() {
+            return false;
+        }
+        match &outline.panel {
+            Some(panel) => {
+                matches!(panel.view, connections::View::Connections { .. })
+                    && outline.last_connection.is_some()
+            }
+            None => outline.last_change.is_some(),
+        }
     }
 
     pub(super) fn has_active_desk_editor(&self) -> bool {
@@ -1283,6 +1449,8 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.has_input(),
             DeskView::Study => self.commonplace.study.has_input(),
+            DeskView::Second => false,
+            view if view.is_box() => false,
             _ => self.commonplace.outline.as_ref().is_some_and(|outline| {
                 outline.prompt.is_some()
                     || outline.draft.is_some()
@@ -1316,9 +1484,28 @@ impl App {
             self.commonplace.side_visible = false;
             return;
         }
+        if self.desk_view == DeskView::Write && self.outline_tile_beside() {
+            return;
+        }
         if let Err(error) = self.open_outline_beside() {
             self.msg = format!("Could not open project notes · {error}");
         }
+    }
+
+    /// On the graphical desk it has a tile of its own. False if there's no room for one.
+    fn outline_tile_beside(&mut self) -> bool {
+        use super::pair::Command;
+        if self.pair.shown(self.desk_view).contains(&DeskView::Outline) {
+            self.switch_desk_view(DeskView::Outline);
+            self.pair_command(Command::Close);
+            return true;
+        }
+        let open = Command::OpenBeside(DeskView::Outline);
+        if !self.pair.available || self.pair.check_open(open, self.desk_view).is_err() {
+            return false;
+        }
+        self.pair_command(open);
+        true
     }
 
     fn open_outline_beside(&mut self) -> anyhow::Result<()> {
@@ -1383,7 +1570,7 @@ impl App {
                 .pair
                 .saved
                 .as_ref()
-                .is_some_and(|layout| layout.contains(view))
+                .is_some_and(|layout| layout.holds(view))
         {
             if self.pair.mode == super::pair::Mode::Solo
                 && let Err(error) = self.prepare_paired_view(view)
@@ -1396,6 +1583,9 @@ impl App {
             } else {
                 self.commonplace.select_side(false);
             }
+            return;
+        }
+        if self.go_where_it_is(view) {
             return;
         }
         self.commonplace.select_side(false);
@@ -1434,7 +1624,9 @@ impl App {
             None
         };
         self.tree_drag = None;
+        self.prepare_box_view(view);
         self.desk_view = view;
+        self.focus_view_editor();
         self.msg.clear();
         // Outline caught up with a change made elsewhere.
         if let Some(notice) = self.commonplace.notice.take() {
@@ -1468,7 +1660,48 @@ impl App {
             DeskView::Study => {
                 self.commonplace.refresh_study()?;
             }
-            _ => {}
+            view => self.prepare_box_view(view),
+        }
+        Ok(())
+    }
+
+    /// A store that was installed after a view had already opened needs fresh
+    /// rows there too. Suspended views prepare theirs when opened again.
+    pub(super) fn reopen_commonplace_views(&mut self) -> anyhow::Result<()> {
+        self.pair.outline_ready = false;
+        if !self.commonplace.commonplace_path().join("store").is_dir() {
+            return Ok(());
+        }
+        let here = |view| {
+            self.desk_view == view
+                || self
+                    .pair
+                    .saved
+                    .as_ref()
+                    .is_some_and(|desk| desk.holds(view))
+        };
+        let (outline, read, study) = (
+            here(DeskView::Outline),
+            here(DeskView::Read),
+            here(DeskView::Study),
+        );
+        if outline {
+            if self
+                .pair
+                .saved
+                .as_ref()
+                .is_some_and(|desk| desk.holds(DeskView::Outline))
+            {
+                self.prepare_paired_view(DeskView::Outline)?;
+            } else {
+                self.commonplace.open_today(Local::now().date_naive())?;
+            }
+        }
+        if read {
+            self.commonplace.refresh_read()?;
+        }
+        if study {
+            self.commonplace.refresh_study()?;
         }
         Ok(())
     }
@@ -1478,13 +1711,24 @@ impl App {
             self.tree_drag = None;
             self.desk_view = view;
         }
+        self.focus_view_editor();
     }
 
     pub(crate) fn pair_command(&mut self, command: super::pair::Command) {
         use super::pair::Command;
+        if matches!(command, Command::Desk(_) | Command::TakeToDesk(_)) {
+            self.desk_command(command);
+            return;
+        }
         let changes_views = match command {
-            Command::PairWith(_) | Command::OpenBeside(_) | Command::OpenBelow(_) => true,
-            Command::Close => self.pair.mode != super::pair::Mode::Solo,
+            Command::PairWith(_)
+            | Command::OpenBeside(_)
+            | Command::OpenBelow(_)
+            | Command::ToScreen => true,
+            Command::Close => {
+                self.pair.mode != super::pair::Mode::Solo
+                    || self.pair.alone_with_tabs(self.desk_view)
+            }
             _ => false,
         };
         if self.pair.check_screens_before_edit && changes_views {
@@ -1513,18 +1757,14 @@ impl App {
                 self.msg = "Screens changed. Try closing the view again.".into();
                 return;
             }
-            if self.pair.mode == super::pair::Mode::Solo {
-                return;
-            }
-            let Some(layout) = self
+            if !self
                 .pair
                 .saved
-                .as_mut()
-                .filter(|layout| layout.contains(view))
-            else {
+                .as_ref()
+                .is_some_and(|layout| layout.holds(view))
+            {
                 return;
-            };
-            layout.focus = view;
+            }
         } else {
             if setup_changed
                 && self
@@ -1533,12 +1773,20 @@ impl App {
                     .as_ref()
                     .is_some_and(|layout| !layout.contains(view))
             {
-                self.msg = "Screens changed. Focus a view here and open it again.".into();
+                self.msg = if command == super::pair::Command::ToScreen {
+                    "Screens changed. Try taking the view there again."
+                } else {
+                    "Screens changed. Focus a view here and open it again."
+                }
+                .into();
                 return;
             }
-            self.activate_paired_view(view);
+            // A view that only changes screens keeps the keyboard where it was in it.
+            if command != super::pair::Command::ToScreen || self.desk_view != view {
+                self.activate_paired_view(view);
+            }
         }
-        self.apply_pair_command(command);
+        self.apply_pair_command_from(command, view);
     }
 
     #[cfg(target_os = "linux")]
@@ -1553,12 +1801,29 @@ impl App {
     }
 
     fn apply_pair_command(&mut self, command: super::pair::Command) {
+        self.apply_pair_command_from(command, self.desk_view);
+    }
+
+    fn apply_pair_command_from(&mut self, command: super::pair::Command, view: DeskView) {
         use super::pair::Command;
         if self.pair_modal() && command != Command::Focus {
             return;
         }
+        if command == Command::ToScreen {
+            self.desk_command(command);
+            return;
+        }
         #[cfg(target_os = "linux")]
-        let read_was_visible = self.desk_view_visible(DeskView::Read);
+        let read_was_held =
+            self.desk_view_visible(DeskView::Read) || self.pair.holds(DeskView::Read);
+        if let Command::PairWith(other)
+        | Command::OpenBeside(other)
+        | Command::OpenBelow(other)
+        | Command::ReplaceWith(other) = command
+            && self.go_where_it_is(other)
+        {
+            return;
+        }
         match command {
             Command::PairWith(other) | Command::OpenBeside(other) | Command::OpenBelow(other) => {
                 if !self.pair.available
@@ -1594,6 +1859,12 @@ impl App {
             }
             Command::ReplaceWith(other) => {
                 if self.pair.available
+                    && let Err(message) = self.pair.check_open(command, self.desk_view)
+                {
+                    self.msg = message.into();
+                    return;
+                }
+                if self.pair.available
                     && let Err(error) = self.prepare_paired_view(other)
                 {
                     self.msg = format!("Could not open {} · {error}", other.label());
@@ -1602,7 +1873,9 @@ impl App {
             }
             _ => {}
         }
-        if let Some(message) = self.pair.command(command, self.desk_view) {
+        let alone_with_tabs = self.pair.alone_with_tabs(self.desk_view);
+        let second = self.second_apart();
+        if let Some(message) = self.pair.command(command, view) {
             self.msg = message.into();
             return;
         }
@@ -1611,15 +1884,28 @@ impl App {
             if let Some(layout) = &self.pair.saved {
                 self.activate_paired_view(layout.focus);
             }
-        } else if command == Command::Close
+        } else if (command == Command::Close || alone_with_tabs)
             && let Some(layout) = &self.pair.saved
             && layout.leaf_count() == 1
         {
             self.activate_paired_view(layout.focus);
         }
+        if second && !self.second_apart() {
+            use grimoire_core::documents::Pane;
+            if self.views.active == Pane::Secondary {
+                if self.focus == super::Focus::Secondary {
+                    self.activate_editor(Pane::Primary);
+                } else {
+                    self.swap_editor_context(Pane::Primary);
+                }
+            }
+            self.views.secondary_visible = false;
+        }
+        self.forget_closed_box_views();
         #[cfg(target_os = "linux")]
-        if read_was_visible
+        if read_was_held
             && !self.desk_view_visible(DeskView::Read)
+            && !self.pair.holds(DeskView::Read)
             && let Some(notice) = self.suspend_read_epub()
         {
             self.msg = notice;
@@ -1627,7 +1913,7 @@ impl App {
     }
 
     #[cfg(target_os = "linux")]
-    fn suspend_read_epub(&mut self) -> Option<String> {
+    pub(super) fn suspend_read_epub(&mut self) -> Option<String> {
         #[cfg(test)]
         tests::record_suspend_read_epub();
         self.commonplace.read.suspend_epub()
@@ -1643,8 +1929,14 @@ impl App {
             || match self.desk_view {
                 DeskView::Read => self.commonplace.read.has_panel(),
                 DeskView::Outline | DeskView::Study => self.has_active_desk_editor(),
-                DeskView::Write => false,
+                _ => false,
             }
+    }
+
+    /// Is a box open inside the view, and not over the whole desk?
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn box_in_view(&self) -> bool {
+        self.pair_modal() && !(self.bars_apart && self.box_over_the_desk())
     }
 
     pub(crate) fn commonplace_store_if_present(
@@ -1751,6 +2043,8 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.paste(text),
             DeskView::Study => self.commonplace.study.paste(text),
+            DeskView::Second => {}
+            view if view.is_box() => self.paste_box_view(text),
             _ => self.commonplace.paste(text),
         }
     }
@@ -1774,6 +2068,8 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.edit_history(redo),
             DeskView::Study => self.commonplace.study.edit_history(redo),
+            DeskView::Second => {}
+            view if view.is_box() => {}
             _ => {
                 self.commonplace.edit_history(redo);
                 if let Some(notice) = self.commonplace.notice.take() {
@@ -1787,6 +2083,8 @@ impl App {
         match self.desk_view {
             DeskView::Read => self.commonplace.read.scroll(down),
             DeskView::Study => self.commonplace.study.scroll(down),
+            DeskView::Second => {}
+            view if view.is_box() => {}
             _ => {
                 if let Err(error) = self.commonplace.scroll(down) {
                     self.msg = format!("Could not open Outline notes · {error}");
@@ -1818,14 +2116,64 @@ impl App {
     }
 
     pub(super) fn save_outline_panes(&mut self) -> bool {
-        if !self.save_outline_note() {
+        let side = self.commonplace.active_side;
+        // One that can't be saved doesn't keep the other from it.
+        self.commonplace.select_side(!side);
+        let other = self.save_outline_note();
+        self.commonplace.select_side(side);
+        let why = (!other).then(|| self.msg.clone());
+        let saved = self.save_outline_note();
+        if saved && let Some(why) = why {
+            self.msg = why;
+        }
+        saved && other
+    }
+
+    /// [`App::save_outline_panes`] before the app or the project closes. A note on a PDF or an
+    /// EPUB isn't saved until the writer says so.
+    pub(super) fn notes_are_safe(&mut self) -> bool {
+        if !self.save_outline_panes() {
             return false;
         }
-        let side = self.commonplace.active_side;
-        self.commonplace.select_side(!side);
-        let saved = self.save_outline_note();
-        self.commonplace.select_side(side);
-        saved
+        if self.commonplace.read.has_unsaved_note() {
+            self.msg = "Finish or cancel the open note in Read first.".into();
+            return false;
+        }
+        true
+    }
+
+    /// Nobody can be asked about the notes that are open: keep their words for recovery and close
+    /// them. With `drafts`, also those in Outline that are saved on the way out, when they
+    /// couldn't be. False if some words have no safe copy.
+    pub(crate) fn put_away_notes(&mut self, drafts: bool) -> bool {
+        let (project, msg) = (&self.project, &mut self.msg);
+        let mut keep = |words: Option<String>| {
+            let Some(words) = words else { return true };
+            let kept = grimoire_core::recovery::keep_apart(project, "Note", &words);
+            if let Err(e) = &kept {
+                *msg = format!("Couldn't keep the open note: {e}");
+            }
+            kept.is_ok()
+        };
+        let desk = &mut self.commonplace;
+        let mut safe = self.review_notes.put_away(&mut keep);
+        safe &= desk.study.put_away(&mut keep);
+        #[cfg(target_os = "linux")]
+        {
+            safe &= desk.read.put_away_notes(&mut keep);
+        }
+        let panes = [&mut desk.outline, &mut desk.other_outline];
+        for outline in panes.into_iter().flatten() {
+            safe &= outline.put_away_notes(drafts, &mut keep);
+        }
+        safe
+    }
+
+    /// [`App::rescue`] when the app is about to go, with every note that is open.
+    pub(crate) fn rescue_all(&mut self) -> bool {
+        let scenes = self.rescue();
+        let notes = std::panic::AssertUnwindSafe(|| self.put_away_notes(true));
+        std::panic::catch_unwind(notes).unwrap_or(false) && scenes
     }
 
     pub fn on_desk_key(&mut self, key: KeyEvent) {
@@ -1838,6 +2186,12 @@ impl App {
             .is_some_and(|outline| outline.confirm.is_some());
         if self.on_brain_markdown_export_key(key) {
             return;
+        }
+        if let Some(outline) = &mut self.commonplace.outline {
+            let typing = outline.draft.is_some() || outline.prompt.is_some();
+            if !typing || key.code == KeyCode::Enter {
+                outline.inspector.look_again();
+            }
         }
         if key.modifiers == KeyModifiers::CONTROL && !confirming {
             match key.code {
@@ -1855,7 +2209,10 @@ impl App {
         // A tidy that failed can leave the library closed. Read, Study and a box open over the list
         // do nothing without it. Drafts and forms don't need it to be typed in or left, and the
         // list opens it again itself.
-        let other_view = matches!(self.desk_view, DeskView::Read | DeskView::Study);
+        let other_view = matches!(
+            self.desk_view,
+            DeskView::Read | DeskView::Study | DeskView::Second
+        );
         let boxed = !other_view && self.commonplace.box_open();
         if (boxed || other_view) && self.commonplace.store.is_none() {
             if let Err(error) = self.commonplace.reopen_store() {
@@ -1881,6 +2238,15 @@ impl App {
         }
         if self.desk_view == DeskView::Study {
             self.on_study_key(key);
+            return;
+        }
+        if self.desk_view == DeskView::Second {
+            // No scene is open in it.
+            match key.code {
+                KeyCode::Enter => self.open_secondary_picker(),
+                KeyCode::Esc => self.escape(),
+                _ => {}
+            }
             return;
         }
         #[cfg(target_os = "linux")]
@@ -1960,6 +2326,7 @@ impl App {
             self.open_outline_edition_picker(target);
             return;
         }
+        let width = self.commonplace.outline.as_ref().map_or(0, |o| o.width);
         let draft = self
             .commonplace
             .outline
@@ -2000,7 +2367,7 @@ impl App {
                 KeyCode::Home => editor.place(editor.cy, 0),
                 KeyCode::End => editor.place(editor.cy, editor.lines[editor.cy].chars().count()),
                 KeyCode::Up | KeyCode::Down => {
-                    let rows = editor.layout(usize::from(self.screen.0.saturating_sub(2)).max(1));
+                    let rows = editor.layout(usize::from(width.saturating_sub(2)).max(1));
                     if key.code == KeyCode::Up {
                         editor.up(&rows);
                     } else {
@@ -2014,6 +2381,8 @@ impl App {
             && outline.placing.take().is_some()
         {
             self.msg = "Placing cancelled. Nothing changed.".into();
+        } else if self.on_inspector_key(key.code) {
+            // It was for the details beside the list.
         } else if key.code == KeyCode::Esc {
             if self
                 .commonplace
@@ -2067,6 +2436,22 @@ impl App {
                 self.msg = format!("Could not open Outline notes · {error}");
             } else if let Some(notice) = self.commonplace.notice.take() {
                 self.msg = notice;
+            }
+        }
+    }
+
+    /// A key for the details beside the list.
+    fn on_inspector_key(&mut self, code: KeyCode) -> bool {
+        let done = self.commonplace.inspector_key(code);
+        match done {
+            Ok(true) => {
+                self.msg = self.commonplace.notice.take().unwrap_or_default();
+                true
+            }
+            Ok(false) => false,
+            Err(error) => {
+                self.msg = format!("Could not open it · {error}");
+                true
             }
         }
     }
@@ -2259,6 +2644,10 @@ impl App {
                         .iter()
                         .any(|file| file.sha256 == reference.target.media_sha256)
                     {
+                        let sum = &reference.target.media_sha256;
+                        if self.commonplace.read.is_coming(store, sum) {
+                            return Ok(Err(super::read::STILL_THERE.into()));
+                        }
                         let (note, verified) = match store.prepare_media_read(
                             reference.target.edition,
                             &reference.target.media_sha256,
@@ -2301,6 +2690,9 @@ impl App {
                         .find(|file| file.kind == MediaKind::Pdf)
                         .cloned();
                     match (reattach, alternate) {
+                        (true, Some(file)) if self.commonplace.read.is_coming(store, &file.sha256) => {
+                            Ok(Err(super::read::STILL_THERE.into()))
+                        }
                         (true, Some(file)) => {
                             let pending = super::read::pdf::capture::ReattachPending {
                                 node: row.id,
@@ -2381,6 +2773,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
     let Some(outline) = outline else {
         return;
     };
+    let (area, pane) = outline.inspector.split(area, side);
+    if let Some(pane) = pane {
+        outline.draw_inspector(f, app.commonplace.store.as_mut(), pane, theme);
+    }
+    outline.width = area.width;
     let [title, body, keys] = Layout::vertical([
         Constraint::Length(u16::from(side)),
         Constraint::Min(0),
@@ -2598,7 +2995,11 @@ pub(crate) fn draw(f: &mut Frame, app: &mut App, area: Rect, theme: &Theme, side
                     dim,
                 ),
                 Line::styled(
-                    " / Search   S Save search   R Run   I Details   # Tag   @ Link   Del Remove",
+                    if outline.inspector.shown() {
+                        " I Close details   1-9 Open   PgUp PgDn Details   # Tag   @ Link   F Field"
+                    } else {
+                        " / Search   S Save search   R Run   I Details   # Tag   @ Link   Del Remove"
+                    },
                     dim,
                 ),
             ]
@@ -2738,7 +3139,7 @@ mod tests {
     #[test]
     fn desk_view_labels_follow_the_logo() {
         assert_eq!(
-            DeskView::ALL.map(DeskView::label),
+            DeskView::MAIN.map(DeskView::label),
             ["Write", "read", "Outline", "Study"]
         );
     }
@@ -3395,6 +3796,27 @@ mod tests {
         );
     }
 
+    /// A tab that is behind another is still open: the book in it stays as it is.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_book_behind_a_tab_stays_open_until_its_view_closes() {
+        use super::super::pair::{Command, Layout, Mode};
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.pair.available = true;
+        app.pair.mode = Mode::Pair;
+        app.pair.saved = Some(Layout::pair(DeskView::Read, DeskView::Write));
+        app.desk_view = DeskView::Read;
+        SUSPEND_READ_EPUB_CALLS.with(|c| c.set(0));
+        app.apply_pair_command(Command::NextShow);
+        app.switch_desk_view(DeskView::Write);
+        assert!(!app.desk_view_visible(DeskView::Read), "it is behind Write");
+        assert_eq!(SUSPEND_READ_EPUB_CALLS.with(|c| c.get()), 0);
+        app.switch_desk_view(DeskView::Read);
+        app.apply_pair_command(Command::Close);
+        assert_eq!(SUSPEND_READ_EPUB_CALLS.with(|c| c.get()), 1);
+    }
+
     #[test]
     fn rc36_n142_002_panel_editor_routes_paste_and_counts_as_active_desk_editor() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -3711,7 +4133,7 @@ mod tests {
             |_, _| {},
         )
         .unwrap();
-        {
+        let sum = {
             let store = app.commonplace.store.as_mut().unwrap();
             let ed2 = Edition::new(
                 bibliography_for_work(grimoire_brain::model::Builtin::Book, "Broken Book", &[]),
@@ -3748,7 +4170,8 @@ mod tests {
                     &body,
                 )
                 .unwrap();
-        }
+            m2.sha256
+        };
         {
             let (Some(store), Some(outline)) =
                 (&mut app.commonplace.store, &mut app.commonplace.outline)
@@ -3768,6 +4191,11 @@ mod tests {
             app.pdf_book_open(),
             "a failed PDF reattach must preserve the previously open PDF reader/capture"
         );
+        // One that hasn't come from Google Drive yet isn't called missing.
+        assert_ne!(app.msg, crate::app::read::STILL_THERE);
+        app.commonplace.read.coming = [sum].into_iter().collect();
+        app.open_selected_pdf_source(true);
+        assert_eq!(app.msg, crate::app::read::STILL_THERE);
     }
 
     #[cfg(target_os = "linux")]
@@ -4033,6 +4461,65 @@ mod tests {
         );
     }
 
+    /// The menu and Ctrl-K take back what Ctrl-Z does in the list and in
+    /// Connections, where nothing is typed.
+    #[test]
+    fn undo_in_the_menu_takes_back_a_placement_and_a_connection() {
+        use crate::palette::Action;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        assert!(app.unavailable_action(&Action::Undo).is_some());
+        let date = app.commonplace.outline.as_ref().unwrap().date;
+        let (a, b, undo) = {
+            let store = app.commonplace.open_store().unwrap();
+            let today = store.ensure_today(date).unwrap();
+            let place = Place {
+                parent: Some(today),
+                after: None,
+            };
+            let a = store.create_note_with_text(place, "First note").unwrap();
+            let b = store.create_note_with_text(place, "Moved note").unwrap();
+            (
+                a,
+                b,
+                store.place_existing(b, Some(today), None).unwrap().undo,
+            )
+        };
+        {
+            let (Some(store), Some(outline)) =
+                (&mut app.commonplace.store, &mut app.commonplace.outline)
+            else {
+                panic!("store and outline");
+            };
+            let loc = outline.location.clone();
+            outline.load(store, loc).unwrap();
+            outline.last_change = undo.map(|u| (u, "placing Moved note".to_owned()));
+            outline.last_connection = Some(connections::LastConnection::OldLink { from: a, to: b });
+        }
+        app.run_connection_action(ConnectionAction::Connections);
+        assert!(app.commonplace.outline.as_ref().unwrap().panel.is_some());
+        assert_eq!(app.unavailable_action(&Action::Undo), None);
+        app.run_action(Action::Undo);
+        assert!(app.msg.contains("Undone"), "{}", app.msg);
+        // Nothing of Connections is left, and the list behind it waits.
+        assert!(app.unavailable_action(&Action::Undo).is_some());
+        app.commonplace.outline.as_mut().unwrap().panel = None;
+        assert_eq!(app.unavailable_action(&Action::Undo), None);
+        assert!(app.unavailable_action(&Action::Redo).is_some());
+        // Not under the question what to delete, as with Ctrl-Z.
+        app.run_outline_action(OutlineAction::DeleteEverywhere);
+        let asks = |app: &App| app.commonplace.outline.as_ref().unwrap().confirm.is_some();
+        assert!(asks(&app), "{}", app.msg);
+        assert!(app.unavailable_action(&Action::Undo).is_some());
+        app.on_desk_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!asks(&app));
+        app.run_action(Action::Undo);
+        assert!(app.msg.contains("Undid placing Moved note"), "{}", app.msg);
+        assert!(app.unavailable_action(&Action::Undo).is_some());
+    }
+
     #[test]
     fn rc36_cr258_4958175098_undo_during_running_query_does_not_undo_placement() {
         let dir = tempfile::TempDir::new().unwrap();
@@ -4133,7 +4620,7 @@ mod tests {
         let target = dir.path().join("export_out");
         std::fs::create_dir_all(&target).unwrap();
         app.commonplace.markdown_export = Some(export_markdown::MarkdownExportState::Prompt {
-            editor: Editor::from_text("initial"),
+            editor: Box::new(Editor::from_text("initial")),
             error: None,
         });
         app.on_desk_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
@@ -4377,4 +4864,140 @@ mod tests {
             Some(media_same.sha256.as_str())
         );
     }
+
+    /// What recovery offers for the project.
+    fn recovered(app: &App) -> Vec<String> {
+        let project = grimoire_core::project::Project::load(&app.project.root).unwrap();
+        let found = grimoire_core::recovery::pending(&project);
+        found.into_iter().map(|p| p.text).collect()
+    }
+
+    fn type_in(app: &mut App, text: &str) {
+        for c in text.chars() {
+            app.on_desk_key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE));
+        }
+    }
+
+    /// The notes at the top of Outline, read from the disk.
+    fn saved_notes(app: &mut App) -> Vec<String> {
+        app.commonplace.new_session_for_test();
+        let store = app.commonplace.open_store().unwrap();
+        let today = store
+            .ensure_today(chrono::Local::now().date_naive())
+            .unwrap();
+        let rows = [None, Some(today)].map(|at| store.children(at, 0, 120).unwrap());
+        rows.into_iter().flatten().map(|row| row.body).collect()
+    }
+
+    /// The window goes while a note on a PDF is being edited in one pane, and
+    /// there's a new note in the other.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn notes_that_are_open_in_outline_survive_the_window() {
+        for typed in ["", " oil"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut app = test_app(dir.path());
+            app.switch_desk_view(DeskView::Outline);
+            type_in(&mut app, "nThe tide table");
+            app.commonplace.select_side(true);
+            let today = chrono::Local::now().date_naive();
+            app.commonplace.open_today(today).unwrap();
+            let store = app.commonplace.open_store().unwrap();
+            let note = store
+                .create_note_with_text(Place::default(), "Lamp")
+                .unwrap();
+            let reference = sample_pdf_reference(dummy_edition_key(store), "abc");
+            let form = super::super::read::pdf::capture::CaptureForm::for_existing(
+                note, "Lamp", &reference,
+            );
+            app.commonplace.outline.as_mut().unwrap().pdf_edit = Some(form);
+            type_in(&mut app, typed);
+            // Asking to leave keeps nothing: the note is still open.
+            assert!(!app.try_quit());
+            app.rescue();
+            assert_eq!(recovered(&app), [""; 0]);
+
+            app.prepare_sync_after_close();
+            let saved = saved_notes(&mut app);
+            assert!(saved.iter().any(|n| n == "The tide table"), "{saved:?}");
+            let kept: &[&str] = if typed.is_empty() { &[] } else { &["Lamp oil"] };
+            assert_eq!(recovered(&app), kept);
+        }
+    }
+
+    /// The library can't be written when the window goes.
+    #[test]
+    fn a_note_or_a_card_that_cant_be_saved_survives_the_window() {
+        for key in ["n", "C"] {
+            let dir = tempfile::TempDir::new().unwrap();
+            let mut app = test_app(dir.path());
+            app.switch_desk_view(DeskView::Outline);
+            type_in(&mut app, "nLamp");
+            app.on_desk_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+            type_in(&mut app, key);
+            type_in(&mut app, "The tide table");
+            app.commonplace.store = None;
+            let blocked = dir.path().join("blocked");
+            std::fs::write(&blocked, "A file, not a folder.").unwrap();
+            app.commonplace.set_paths(blocked, dir.path().join("cache"));
+            assert!(!app.prepare_sync_after_close(), "{key}");
+            let found = recovered(&app);
+            assert_eq!(found.len(), 1, "{key}: {found:?}");
+            assert!(found[0].contains("The tide table"), "{key}: {found:?}");
+        }
+    }
+
+    /// A new note on a PDF that was never saved.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_note_on_a_pdf_is_asked_about_and_survives_the_window() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let other = tempfile::TempDir::new().unwrap();
+        grimoire_core::project::scaffold(other.path()).unwrap();
+        let mut app = test_app(dir.path());
+        app.switch_desk_view(DeskView::Outline);
+        let edition = dummy_edition_key(app.commonplace.open_store().unwrap());
+        let sha = "b".repeat(64);
+        let pdf = &mut app.commonplace.read.pdf;
+        pdf.seed_dirty_page_for_test(edition, sha.clone(), 2, &dir.path().join("pdf"));
+        pdf.seed_test_capture(edition, sha.clone(), 2, "");
+        app.switch_desk_view(DeskView::Read);
+        // An empty form keeps nobody here.
+        assert!(app.try_quit(), "{}", app.msg);
+
+        type_in(&mut app, "Lamp oil");
+        let text = |app: &App| app.commonplace.read.pdf.test_capture_text();
+        assert_eq!(text(&app).as_deref(), Some("Lamp oil"));
+        assert!(!app.try_quit(), "the note isn't saved");
+        assert!(app.msg.contains("Finish or cancel"), "{}", app.msg);
+        // Another project closes the PDF.
+        assert!(!app.open_book(other.path()));
+        assert_eq!(text(&app).as_deref(), Some("Lamp oil"));
+        let shutdown = crate::app::wros::PowerWait::Shutdown;
+        assert!(!app.power_off(shutdown));
+        assert!(app.msg.contains("Finish or cancel"), "{}", app.msg);
+        app.rescue();
+        assert_eq!(recovered(&app), [""; 0]);
+
+        app.on_desk_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.try_quit(), "{}", app.msg);
+        assert_eq!(recovered(&app), [""; 0]);
+
+        let pdf = &mut app.commonplace.read.pdf;
+        pdf.seed_test_capture(edition, sha, 2, "");
+        type_in(&mut app, "Lamp oil");
+        assert!(app.prepare_sync_after_close(), "{}", app.msg);
+        assert_eq!(recovered(&app), ["Lamp oil"]);
+    }
+}
+
+#[test]
+fn r3_app_release_outline() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desk = CommonplaceDesk::default();
+    desk.set_paths(dir.path().join("notes"), dir.path().join("cache"));
+    desk.side_visible = true;
+    desk.select_side(true);
+    desk.let_go();
+    assert!(!desk.active_side && !desk.side_visible);
 }

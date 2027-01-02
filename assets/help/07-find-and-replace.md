@@ -20,12 +20,23 @@ If a scene changes while the list or confirmation is open, WrOS refreshes the ma
 
 ## Whole words and capitals
 
+Replacing a name keeps a raised apostrophe like ʼ.
+
 Find matches **whole words in their exact case** unless you say otherwise, so replacing "Ann" never touches "planned".
+It finds a word even when only part of it is italic or bold.
 
 - `Ctrl-W` (or `Alt-W`) switches between whole words and inside words.
 - `Ctrl-E` (or `Alt-C`) switches between exact case and any case.
 
 The bar shows which is on.
+
+## Quotes, dashes and accents
+
+Type them the way your keyboard has them. `don't` finds *don’t* in a draft that came from Word, and `"Stop"` finds *“Stop”*. `...` finds *…*, and `--` finds *—*. An é is an é, however a file spells it.
+
+- What goes in matches what was there. When the match includes curly quotes, WrOS curls quotes in the replacement too.
+- "Don" is not a word of its own in "Don't", so a new name never makes a "Bob't". "Don's" does become "Bob's".
+- A scene break is found only as a whole. Turn every `--` into a long dash, and the `---` between your scenes stays.
 
 ## Undoing a replace
 

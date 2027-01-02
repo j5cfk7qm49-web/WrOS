@@ -115,6 +115,10 @@ impl CardDraftBox {
         self.draft.set_text(self.editor.text(), PREVIEW_OP);
     }
 
+    pub(super) fn unsaved(&self) -> Option<String> {
+        (!self.is_blank()).then(|| self.editor.text())
+    }
+
     pub(super) fn is_blank(&self) -> bool {
         self.editor.text().trim().is_empty()
     }

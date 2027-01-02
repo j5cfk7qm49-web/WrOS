@@ -13,6 +13,8 @@ pub(crate) enum KeptRow {
     SaveCopy,
     ShowCopies,
     MoveHome,
+    Copies,
+    NewFormat,
 }
 
 impl KeptRow {
@@ -22,6 +24,8 @@ impl KeptRow {
             KeptRow::SaveCopy => "Save a copy: the whole project as one file",
             KeptRow::ShowCopies => "Show the copies",
             KeptRow::MoveHome => "Move it to your projects folder",
+            KeptRow::Copies => "Look at the plain copies that were changed",
+            KeptRow::NewFormat => "Move it to the new format",
         }
     }
 
@@ -31,6 +35,8 @@ impl KeptRow {
             KeptRow::SaveCopy => 's',
             KeptRow::ShowCopies => 'c',
             KeptRow::MoveHome => 'm',
+            KeptRow::Copies => 'p',
+            KeptRow::NewFormat => 'n',
         }
     }
 }
@@ -51,6 +57,12 @@ impl App {
         }
         if !self.kept_at_home() {
             rows.push(KeptRow::MoveHome);
+        }
+        if self.changed_copies() > 0 {
+            rows.push(KeptRow::Copies);
+        }
+        if self.can_move_format() {
+            rows.push(KeptRow::NewFormat);
         }
         rows
     }
@@ -95,15 +107,14 @@ impl App {
                 self.show_in_file_manager(&dir, "your copies");
             }
             Some(KeptRow::MoveHome) => self.move_book_home(),
+            Some(KeptRow::Copies) => self.open_changed_copies(),
+            Some(KeptRow::NewFormat) => self.open_new_format(),
             None => {}
         }
     }
 
     fn show_in_file_manager(&mut self, dir: &Path, what: &str) {
-        self.msg = match super::about::open_url(&dir.to_string_lossy()) {
-            Ok(()) => format!("opened {what}"),
-            Err(_) => format!("couldn't open it here · it's {}", books::pretty(dir)),
-        };
+        self.open_external(&dir.to_string_lossy(), &format!("opening {what}"));
     }
 
     /// The whole project as one file, in the copies folder, named for the project
@@ -145,12 +156,35 @@ impl App {
             self.msg = format!("{} · so the project stays where it is", self.msg);
             return;
         }
+        // What would keep the project open afterwards has to say so before it moves.
+        #[cfg(target_os = "linux")]
+        if let Some(notice) =
+            (self.commonplace.read.suspend_epub()).or_else(|| self.commonplace.read.flush_pdf())
+        {
+            self.msg = format!("{notice} · so the project stays where it is");
+            return;
+        }
         let from = self.project.root.clone();
         let home = self.books_home.clone();
-        let dest = match shelf::move_to(&from, &home) {
+        // Its book file mustn't be written while the folder moves.
+        if let Some(book) = self.book_file.take()
+            && !book.finish(crate::book_file::WAIT)
+        {
+            self.msg =
+                "the project's folder doesn't answer · so the project stays where it is".into();
+            self.book_file = crate::book_file::BookFile::start(&from);
+            return;
+        }
+        let dest = match shelf::move_to_with(&from, &home, |from, to| {
+            if let Some(state) = &self.state_file {
+                books::prepare_move(state, from, to)?;
+            }
+            Ok(())
+        }) {
             Ok(d) => d,
             Err(e) => {
                 self.msg = format!("{e:#}");
+                self.book_file = crate::book_file::BookFile::start(&from);
                 return;
             }
         };
@@ -159,15 +193,29 @@ impl App {
             Ok(()) => {
                 self.msg = format!("moved · this project now lives in {}", books::pretty(&dest));
             }
-            Err(why) => {
-                // It moved but won't open from there: put it back, so the
-                // project that's open is still a project that's there.
-                self.msg = match grimoire_core::book_copy::rename_new(&dest, &from) {
-                    Ok(()) => format!("{why} · so it's back where it was"),
-                    Err(e) => format!("{why} · it is now in {} ({e:#})", books::pretty(&dest)),
-                };
-            }
+            Err(why) => self.move_reopen_failed(&from, &dest, &why),
         }
+    }
+
+    /// It moved but won't open from there: put it back, so the project that's
+    /// open is still a project that's there. If that can't be done either, it
+    /// stays open like one whose drive has gone: what's typed is kept on this
+    /// computer, and the projects list has the folder it's in now.
+    pub(crate) fn move_reopen_failed(&mut self, from: &Path, dest: &Path, why: &str) {
+        let Err(e) = grimoire_core::book_copy::rename_new(dest, from) else {
+            self.msg = format!("{why} · so it's back where it was");
+            self.book_file = crate::book_file::BookFile::start(from);
+            return;
+        };
+        self.away = true;
+        if let Some(state) = &self.state_file {
+            books::remember(state, dest);
+        }
+        self.msg = format!(
+            "{why} · it's now in {} and couldn't go back ({e:#}) · open it from there in your projects",
+            books::pretty(dest)
+        );
+        self.deck.shell.notices.push(&self.msg);
     }
 }
 
@@ -222,7 +270,14 @@ pub(super) fn draw_kept(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
     let synced = if app.sync_enabled() {
         ("Synced with Google Drive.".to_string(), dim)
     } else if let Some(client) = app.cloud {
-        (format!("Synced by {}.", client.label()), dim)
+        // Where it is, not that it got there: a paused app looks the same.
+        (
+            format!(
+                "In a {0} folder. Only {0} knows if it's up to date.",
+                client.label()
+            ),
+            dim,
+        )
     } else {
         (
             "Local to this laptop.".to_string(),
@@ -311,6 +366,13 @@ pub(super) fn draw_kept(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
             "Puts this project in {}, with your other projects. Adds a number if the name is taken.",
             books::pretty(&app.books_home)
         ),
+        Some(KeptRow::Copies) => {
+            "Something outside WrOS changed files in the typst folder. Choose whether to take the words in."
+                .to_string()
+        }
+        Some(KeptRow::NewFormat) => {
+            "Makes a new project in the new format beside this one. This one stays as it is.".to_string()
+        }
         None => String::new(),
     };
     let mut said = wrap_to(&says, iw.saturating_sub(2));
@@ -333,7 +395,7 @@ pub(super) fn draw_kept(f: &mut Frame, app: &App, area: Rect, t: &Theme) {
 }
 
 /// Break `text` into lines no wider than `width`, at spaces.
-fn wrap_to(text: &str, width: usize) -> Vec<String> {
+pub(super) fn wrap_to(text: &str, width: usize) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut line = String::new();
     for word in text.split(' ') {
