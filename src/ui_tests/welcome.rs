@@ -115,6 +115,8 @@ fn every_world_fits_over_the_door() {
             for frame in [0, 35, 400] {
                 d.app.frame = frame;
                 d.draw();
+                let screen = d.screen().to_lowercase();
+                assert!(!screen.contains("grimoire"), "{w}x{h}:\n{screen}");
                 for words in WAYS.iter().chain(&["A quiet place"]) {
                     assert!(d.shows(words), "{} {w}x{h}:\n{}", t.name, d.screen());
                 }

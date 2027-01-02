@@ -37,7 +37,7 @@ The writing journal keeps its saved facts and companion footnote counts in `.gri
 
 Before rc22, `.grimoire/project-id` was `.grimoire/book-id`, and `Project-Format.md` was `Novel-Format.md`. WrOS still reads the old names and renames the files when it opens the project. The guide is titled *Project Format* in new projects.
 
-Words you write while a project's folder is away (a stick pulled out, a network drive that dropped) wait in a `recovery` folder in WrOS's data folder: `~/.local/share/grimoire` on Linux (or `grimoire` in the folder `XDG_DATA_HOME` names, if you've set that), `~/Library/Application Support/grimoire` on a Mac, `%APPDATA%\grimoire` on Windows. They're plain files too, and they go once they're back in the project.
+Words you write while a project's folder is away (a stick pulled out, a network drive that dropped), and a note you leave open when the laptop locks or sleeps, wait in a `recovery` folder in WrOS's data folder: `~/.local/share/grimoire` on Linux (or `grimoire` in the folder `XDG_DATA_HOME` names, if you've set that), `~/Library/Application Support/grimoire` on a Mac, `%APPDATA%\grimoire` on Windows. They're plain files too, and they go once they're back in the project.
 
 If WrOS can't check a recovery copy, it can wait to give a project a new ID. Check that the recovery folder can be read and try again.
 

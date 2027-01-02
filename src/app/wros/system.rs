@@ -201,6 +201,7 @@ impl App {
         self.tick_timeline(Instant::now(), now);
         self.tick_book_file(Instant::now());
         self.tick_forget();
+        self.settle_note_copies();
         self.deck.backup_mark = self.read_backup_mark();
         match self.deck.shell.backup.finished.take() {
             Some(backup::Finished::Restore) => self.observe_deck(tutorial::Event::BackupRestored),

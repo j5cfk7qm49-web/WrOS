@@ -441,6 +441,8 @@ impl App {
         }
         self.save_deck();
         self.end_timeline_session(chrono::Local::now());
+        // One that can't be kept doesn't hold up the lock.
+        self.keep_open_notes();
         self.deck.lock_requested = true;
         #[cfg(target_os = "linux")]
         if crate::session::wayland() {

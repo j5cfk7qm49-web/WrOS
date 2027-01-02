@@ -231,9 +231,10 @@ impl ReadDesk {
     /// False if one of them has to stay open.
     #[cfg(target_os = "linux")]
     pub(super) fn put_away_notes(&mut self, keep: &mut impl FnMut(Option<String>) -> bool) -> bool {
-        let pdf = self.pdf.capture().is_none_or(|note| {
-            super::outline::put_away(note, pdf::capture::CaptureForm::unsaved, keep)
-        });
+        let pdf = match self.pdf.capture() {
+            Some(note) => super::outline::put_away(note, pdf::capture::CaptureForm::unsaved, keep),
+            None => keep(None),
+        };
         let form = reader::capture::EpubCaptureForm::unsaved;
         super::outline::put_away(&mut self.epub.capture, form, keep) && pdf
     }

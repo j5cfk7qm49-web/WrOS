@@ -126,6 +126,8 @@ pub struct Deck {
     live_install_prompt_shown: bool,
     /// The welcome page comes when the live stick's question is answered.
     pub(crate) greeting_waits: bool,
+    /// What's kept of the notes that were open when the laptop last locked.
+    pub(super) note_copies: Vec<super::outline::NoteCopy>,
     /// An installed appliance session checks the WrOS update server after login and daily.
     pub online_updates: bool,
     pub lock_requested: bool,
@@ -269,6 +271,7 @@ impl Deck {
             live_session,
             live_install_prompt_shown: false,
             greeting_waits: false,
+            note_copies: Vec::new(),
             lock_available: {
                 #[cfg(target_os = "linux")]
                 {
